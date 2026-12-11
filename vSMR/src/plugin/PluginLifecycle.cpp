@@ -12,6 +12,7 @@
 #include "integrations/CdmBridgeClient.hpp"
 #include "integrations/DmanBridgeClient.hpp"
 #include "integrations/DatalinkBridgeProvider.hpp"
+#include "integrations/NeoChatClient.hpp"
 #include "integrations/PluginBridgeClient.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
 #include "integrations/VsidBridgeClient.hpp"
@@ -192,6 +193,7 @@ CSMRPlugin::~CSMRPlugin()
 	VsmrDatalinkBridge::Shutdown();
 	VsmrPluginBridge::Shutdown();
 	VsmrRdf::Stop();
+	VsmrNeoChat::UnregisterCommands();
 	PrepareDatalinkRuntimeForExit();
 	StopWeatherFetchWorker();
 	StopNetworkWorkers();
