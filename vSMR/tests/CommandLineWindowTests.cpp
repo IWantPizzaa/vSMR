@@ -101,5 +101,33 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 	const int completedBeforeCancel = Completed;
 	PumpFor(100);
 	check(!Adapter::IsBusy() && Completed == completedBeforeCancel, "cancellation removes the native progress timer");
+
+	// NeoChat hides EuroScope's command bar: the hidden command edit (ID 1003)
+	// still receives the command, and a pending mirrored command is never replaced.
+	::ShowWindow(edit, SW_HIDE);
+	HWND hiddenEdit = ::CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
+		10, 560, 700, 24, host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1003)),
+		::GetModuleHandle(nullptr), nullptr);
+	check(hiddenEdit != nullptr, "create hidden EuroScope command edit");
+	if (hiddenEdit != nullptr)
+	{
+		::SetWindowSubclass(hiddenEdit, HostEdit, 1, 0);
+		Completed = 0; Remaining = 1; EnterCount = 0;
+		check(Adapter::Begin(Adapter::Owner::Cdm, ".test hidden", nullptr, Progress),
+			"command adapter uses the command edit hidden by NeoChat");
+		TestOwner = Adapter::Owner::Cdm;
+		PumpFor(300);
+		check(Completed == 1 && EnterCount == 1 && !Adapter::IsBusy(),
+			"hidden command edit runs the command once");
+		::SetWindowTextA(hiddenEdit, ".contactme");
+		std::string error;
+		check(!Adapter::Begin(Adapter::Owner::Cdm, ".test hidden", &error, Progress) &&
+			error.find("NeoChat") != std::string::npos,
+			"pending NeoChat mirrored command is never overwritten");
+		char text[32] = {};
+		::GetWindowTextA(hiddenEdit, text, static_cast<int>(sizeof(text)));
+		check(std::string(text) == ".contactme", "mirrored command left untouched");
+		TestOwner = Adapter::Owner::Vsid;
+	}
 	::DestroyWindow(host);
 }

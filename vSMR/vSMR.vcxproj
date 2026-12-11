@@ -209,6 +209,7 @@
     <ClCompile Include="src\diagnostics\PerformanceDiagnostics.cpp" />
     <ClCompile Include="src\integrations\CdmBridgeClient.cpp" />
     <ClCompile Include="src\integrations\DmanBridgeClient.cpp" />
+    <ClCompile Include="src\integrations\NeoChatClient.cpp" />
     <ClCompile Include="src\integrations\PluginBridgeClient.cpp" />
     <ClCompile Include="src\integrations\PluginBridgeReads.cpp" />
     <ClCompile Include="src\integrations\RampAgentBridgeClient.cpp" />
@@ -345,6 +346,7 @@
     <ClInclude Include="src\integrations\CdmBridgeData.hpp" />
     <ClInclude Include="src\integrations\CdmInterfaceData.hpp" />
     <ClInclude Include="src\integrations\DmanBridgeClient.hpp" />
+    <ClInclude Include="src\integrations\NeoChatClient.hpp" />
     <ClInclude Include="src\integrations\PluginBridgeClient.hpp" />
     <ClInclude Include="src\integrations\PluginBridgeReads.hpp" />
     <ClInclude Include="src\integrations\RampAgentBridgeClient.hpp" />
