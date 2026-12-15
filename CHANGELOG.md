@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [2.0.8] - 2026-12-15
+
+- Fix loading a selected local AVISO GeoJSON through the Control Center (#54).
+- Restore LFPG Real grass surfaces at two taxiway islands and the S3 holding-point label (#57).
+- Use the controller's top-down frequency for PDC next frequency when covering the departure airport (PR #55).
+- Route vSMR commands through EuroScope's hidden command line when NeoChat is active (PR #56).
+
 ## [2.0.7] - 2026-11-25
 
 - Straighten LFPG Real critical-area dashed outlines and the yellow ILS box at runway 08L against the runway axis, keeping their existing position and hatching.

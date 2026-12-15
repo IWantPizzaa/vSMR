@@ -2,7 +2,7 @@
 
 vSMR is a configurable surface-movement radar plug-in for 32-bit EuroScope. It provides airport surface displays, aircraft tags and symbols, AVISO maps, RIMCAS alerts, native inset windows, CDM data, and PDC (departure clearance) and message workflows through the French vACC's PINEDE datalink server.
 
-Current source version: **2.0.7**. Release artifacts are prepared from clean committed source. Bundled third-party assets retain the licenses and attributions in `vSMR/data/Licenses/`.
+Current source version: **2.0.8**. Release artifacts are prepared from clean committed source. Bundled third-party assets retain the licenses and attributions in `vSMR/data/Licenses/`.
 
 > Verify the active airport, profile, AVISO map, runway configuration, and alerts before controlling. Development and validation-only packages are not official releases.
 
@@ -267,9 +267,9 @@ After building the native test executable, run the regression suite independentl
 powershell -NoProfile -ExecutionPolicy Bypass -File .\vSMR\tests\run_tests.ps1
 ```
 
-Release-input checks enforce matching 2.0.7 versions, the reviewed hashes of all 161 AVISO files (including the separate LFPO_Work variant), and an update policy that never deletes a bundled airport. The hash manifest records the committed geometries, including LFPG's Real palette and its independently controlled groups.
+Release-input checks enforce matching 2.0.8 versions, the reviewed hashes of all 161 AVISO files (including the separate LFPO_Work variant), and an update policy that never deletes a bundled airport. The hash manifest records the committed geometries, including LFPG's Real palette and its independently controlled groups.
 
-Publishable artifacts require a clean source commit and passing release checks. Signing is optional; configuring a signing certificate/pin or `-RequireSignature` enforces signed binaries and the matching detached update signature. The packager, binary product versions, and AppVeyor settings target 2.0.7; loader version remains 1.3.0 and runtime ABI remains 1. Local validation packages are not distributable releases. Publication of the GitHub release and update feed remains an explicit maintainer action.
+Publishable artifacts require a clean source commit and passing release checks. Signing is optional; configuring a signing certificate/pin or `-RequireSignature` enforces signed binaries and the matching detached update signature. The packager, binary product versions, and AppVeyor settings target 2.0.8; loader version remains 1.3.0 and runtime ABI remains 1. Local validation packages are not distributable releases. Publication of the GitHub release and update feed remains an explicit maintainer action.
 
 ### Per-file update feed
 

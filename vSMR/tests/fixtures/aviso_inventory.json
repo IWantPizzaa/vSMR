@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release": "2.0.7",
+  "release": "2.0.8",
   "source": "dev PR #34: official GNG layouts and current settings (4819ea1); LFPG LVP groups from the supplied local map",
   "imported": "2026-09-25",
   "file_count": 161,
