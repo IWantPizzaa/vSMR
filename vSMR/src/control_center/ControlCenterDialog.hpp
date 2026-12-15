@@ -96,7 +96,8 @@ private:
 	void BeginNativeWindowDrag();
 	void RequestComputerResource(
 		const std::string& resource,
-		const std::string& requestId);
+		const std::string& requestId,
+		const std::string& path = {});
 	void RequestResetDefaults(const std::string& requestId);
 	void RequestGithubResource(
 		const std::string& resource,

@@ -257,8 +257,10 @@ bool VsmrControlCenterBridgeImpl::Dispatch(
 	{
 		const std::string resource =
 			RuntimeResourceFromType(envelope.type, envelope.payload);
+		const std::string path = envelope.payload != nullptr
+			? ReadString(*envelope.payload, "path") : "";
 		if (Callbacks.requestComputerLoad)
-			Callbacks.requestComputerLoad(resource, envelope.id);
+			Callbacks.requestComputerLoad(resource, envelope.id, path);
 		return true;
 	}
 	case VsmrBridgeAction::ResourceGithubLoad:

@@ -367,7 +367,7 @@
     const avisoColorPalette = normalizeAvisoColorPalette(settings.avisoColorPalette);
     syncToggleButtons('[data-aviso-color-palette]', avisoColorPalette, "avisoColorPalette");
     if (HOST_MODE) {
-      ["#settingsProfileFile", "#settingsAvisoFile", "#settingsAliasFile"].forEach(selector => {
+      ["#settingsProfileFile", "#settingsAliasFile"].forEach(selector => {
         const control = $(selector);
         if (control) control.readOnly = true;
       });

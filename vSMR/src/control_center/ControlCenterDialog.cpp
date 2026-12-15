@@ -91,8 +91,8 @@ BOOL CVsmrControlCenterDialog::OnInitDialog()
 		BeginNativeWindowDrag();
 	};
 	callbacks.requestComputerLoad =
-		[this](const std::string& resource, const std::string& requestId) {
-			RequestComputerResource(resource, requestId);
+		[this](const std::string& resource, const std::string& requestId, const std::string& path) {
+			RequestComputerResource(resource, requestId, path);
 		};
 	callbacks.requestResetDefaults =
 		[this](const std::string& requestId) {
