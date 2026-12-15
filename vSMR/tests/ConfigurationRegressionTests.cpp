@@ -547,7 +547,7 @@ namespace
 			}
 			if (airport == "LFPG")
 			{
-				Expect(model.FeatureCount() == 3241U, "LFPG restores line-only critical areas and keeps 48 holding-point labels");
+				Expect(model.FeatureCount() == 3244U, "LFPG includes both Real grass islands and the S3 holding-point label");
 				Expect(document["metadata"]["color_palettes"].Size() == 3U, "Unified LFPG exposes Dark, Light and Real palettes");
 				unsigned originalCount = 0, realCount = 0, sharedCount = 0, restoredLabels = 0;
 				for (const auto& feature : document["features"].GetArray())
@@ -559,8 +559,8 @@ namespace
 					for (const auto& group : feature["properties"]["vsmr_group_ids"].GetArray())
 						if (std::string(group.GetString()) == "labels-holding-points") ++restoredLabels;
 				}
-				Expect(originalCount == 1505U && realCount == 1550U && sharedCount == 186U && restoredLabels == 48U,
-					"Dark/Light and Real retain their geometry and share all restored holding-point labels");
+				Expect(originalCount == 1505U && realCount == 1552U && sharedCount == 187U && restoredLabels == 49U,
+					"Dark/Light and Real retain their geometry and share all holding-point labels including S3");
 				unsigned a380Count = 0, b748Count = 0, b744Count = 0;
 				for (const auto& feature : document["features"].GetArray())
 					for (const auto& group : feature["properties"]["vsmr_group_ids"].GetArray())
