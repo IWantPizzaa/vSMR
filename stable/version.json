@@ -1,7 +1,7 @@
 {
     "schema":  1,
-    "version":  "2.0.7",
-    "content_commit":  "50fec86ab14c01e440ae6e2cb7fa12ff2a53913d",
+    "version":  "2.0.8",
+    "content_commit":  "4584c41c9bb517fb16f4c9050b4cb0b13ec8e35f",
     "minimum_loader_version":  "1.3.0",
     "runtime_abi":  1,
     "files":  {
@@ -1094,15 +1094,15 @@
                                                    "size":  97716
                                                },
                   "vSMR_Data/AVISO-UPDATE-POLICY.json":  {
-                                                             "sha256":  "8db2026b693570d28ce0bbcacb99793cd1719bd5c1c15cdf2adbb3e7513d536c",
+                                                             "sha256":  "9e62548be62343379638cfb784b3d78e17efab9672a112cf83c25035ae52e074",
                                                              "size":  5641
                                                          },
                   "vSMR_Data/CrashReporter/vSMRCrashHandler.dll":  {
-                                                                       "sha256":  "d84c7fb90649180fd6020b5994a6cacd34a4a9eed06188d58844a2ac885e08b4",
+                                                                       "sha256":  "f420ccb79417697f5641b9a5dcb1c0733b54bb2403b41f16cda2b62b16a152e1",
                                                                        "size":  158208
                                                                    },
                   "vSMR_Data/default.json":  {
-                                                 "sha256":  "fe6c28c6017807f61d140c6b4c978e0debd5cf3a1db5757db98eadc979bc6597",
+                                                 "sha256":  "89767d6d18e70343b7eca0a2615708c4c0db945502774eb310f6f6d7454edb22",
                                                  "size":  66035
                                              },
                   "vSMR_Data/ICAO_Aircraft.json":  {
@@ -1138,8 +1138,8 @@
                                                       "size":  35816
                                                   },
                   "vSMR_Data/Runtime/vSMR.Runtime.dll":  {
-                                                             "sha256":  "fdf367ca5aaf3818b1a3843b053094d4f4433bf468be1a34910dc12cd51f417a",
-                                                             "size":  2633728
+                                                             "sha256":  "f6f1d4b721421a61061d58f75f1be6aa5aed072e579fa31a0dfa0ad856e24757",
+                                                             "size":  2637312
                                                          },
                   "vSMR_Data/Tools/install_vsmr.ps1":  {
                                                            "sha256":  "6844c8c4915c5b835d024a4b0689c8497cfbefd673daa710a339ac8175c84cec",
@@ -1162,12 +1162,12 @@
                                                                   "size":  18268
                                                               },
                   "vSMR_Data/Tools/vSMR.ApplyUpdate.exe":  {
-                                                               "sha256":  "dd6ffed9e36263dd9f5aee0fc7b93cb0e16814b0a2e3943c72e7058dc043e66c",
+                                                               "sha256":  "5bde862db349d8cd9f5e5e8400df6c0d10cab03f8294238716074e7e1d25dbcb",
                                                                "size":  463872
                                                            },
                   "vSMR_Data/vSMR_webUI/app-bundle.js":  {
-                                                             "sha256":  "f3c1c93b423e544aecf4570f3397baca849688000f7c33d3f4d7b29e86153b77",
-                                                             "size":  370390
+                                                             "sha256":  "ac950555094a52e0b5a94496ee4805bcbd8d3365fd84816ab2b9e754a5bb2db0",
+                                                             "size":  364011
                                                          },
                   "vSMR_Data/vSMR_webUI/data.js":  {
                                                        "sha256":  "cc1598da56ee05566f6cc6371e026dc2b922ab2152c31c92c52aeb5cf26c7c19",
