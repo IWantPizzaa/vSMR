@@ -31,6 +31,42 @@ namespace
 		blob.cbData = static_cast<DWORD>(strlen(entropy));
 		return blob;
 	}
+
+	// The origin airport, or one of its runways, is active in the user's
+	// EuroScope: the station is providing (top-down) control there.
+	bool OwnStationCoversAirport(EuroScopePlugIn::CPlugIn* plugIn, const std::string& rawAirport)
+	{
+		const std::string airport = NormalizeAirportCodeCopy(TrimAsciiWhitespaceCopy(rawAirport));
+		if (airport.empty())
+			return false;
+		using EuroScopePlugIn::CSectorElement;
+		std::size_t guard = 0;
+		for (CSectorElement element = plugIn->SectorFileElementSelectFirst(EuroScopePlugIn::SECTOR_ELEMENT_AIRPORT);
+			element.IsValid() && guard < 65536;
+			element = plugIn->SectorFileElementSelectNext(element, EuroScopePlugIn::SECTOR_ELEMENT_AIRPORT), ++guard)
+		{
+			const char* name = element.GetName();
+			if (name == nullptr ||
+				!VsmrPdcFrequencyPolicy::Detail::PdcControllerMatchesAirport(name, airport))
+				continue;
+			if (element.IsElementActive(true, 0) || element.IsElementActive(false, 0))
+				return true;
+		}
+		guard = 0;
+		for (CSectorElement element = plugIn->SectorFileElementSelectFirst(EuroScopePlugIn::SECTOR_ELEMENT_RUNWAY);
+			element.IsValid() && guard < 65536;
+			element = plugIn->SectorFileElementSelectNext(element, EuroScopePlugIn::SECTOR_ELEMENT_RUNWAY), ++guard)
+		{
+			const char* name = element.GetAirportName();
+			if (name == nullptr ||
+				!VsmrPdcFrequencyPolicy::Detail::PdcControllerMatchesAirport(name, airport))
+				continue;
+			if (element.IsElementActive(true, 0) || element.IsElementActive(true, 1) ||
+				element.IsElementActive(false, 0) || element.IsElementActive(false, 1))
+				return true;
+		}
+		return false;
+	}
 }
 
 namespace VsmrDatalinkProtocol
@@ -93,7 +129,8 @@ PdcFrequencySelection ResolvePdcNextFrequency(
 	{
 		snapshot(controller);
 	}
-	return VsmrPdcFrequencyPolicy::Resolve(origin, runway, controllers);
+	return VsmrPdcFrequencyPolicy::Resolve(
+		origin, runway, controllers, OwnStationCoversAirport(plugIn, origin));
 }
 
 bool ProtectDatalinkSecret(

@@ -164,10 +164,14 @@ namespace VsmrPdcFrequencyPolicy
 		return std::isfinite(frequency) && frequency >= 118.0 && frequency <= 136.990;
 	}
 
+	// ownStationCoversOrigin: the user's own station has the origin airport
+	// active (top-down coverage). Only then may an own APP/DEP/CTR frequency
+	// stand in when no departure-airport position is connected.
 	inline Selection Resolve(
 		const std::string& rawOrigin,
 		const std::string& rawRunway,
-		const std::vector<Controller>& controllers)
+		const std::vector<Controller>& controllers,
+		bool ownStationCoversOrigin = false)
 	{
 		Selection selection;
 		const std::string origin = NormalizeAirportCodeCopy(TrimAsciiWhitespaceCopy(rawOrigin));
@@ -206,8 +210,33 @@ namespace VsmrPdcFrequencyPolicy
 				selection.source = std::string("lowest connected origin ") + Detail::PdcFacilityName(facility);
 			}
 		}
-		// No local position was identified: leave the field for explicit input,
-		// rather than silently sending the issuer's or a foreign handoff frequency.
+		if (bestScore >= 0 || !ownStationCoversOrigin)
+		{
+			// No local position was identified and the issuer does not cover the
+			// origin: leave the field for explicit input rather than sending a
+			// foreign frequency.
+			return selection;
+		}
+		// Top-down: the issuer's own enroute/approach station provides control
+		// of the origin airport, so it is the next frequency.
+		for (const Controller& candidate : controllers)
+		{
+			if (!candidate.isOwn || !candidate.isController || !IsUsableFrequency(candidate.frequency))
+				continue;
+			const std::string callsign = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(candidate.callsign));
+			const std::string position = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(candidate.positionId));
+			auto facility = Detail::DetectPdcControllerFacility(callsign);
+			if (facility == Detail::PdcControllerFacility::Unknown)
+				facility = Detail::DetectPdcControllerFacility(position);
+			if (facility != Detail::PdcControllerFacility::Approach &&
+				facility != Detail::PdcControllerFacility::Departure &&
+				facility != Detail::PdcControllerFacility::Center)
+				continue;
+			selection.frequency = candidate.frequency;
+			selection.controller = callsign.empty() ? position : callsign;
+			selection.source = std::string("own top-down ") + Detail::PdcFacilityName(facility);
+			break;
+		}
 		return selection;
 	}
 }

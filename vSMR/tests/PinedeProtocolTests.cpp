@@ -143,6 +143,20 @@ std::vector<std::string> RunPinedeProtocolTests()
 	Check(resolveFrequency("LFPO", "24", equal).controller == "LFPO_A_GND",
 		"PDC frequency: own station is a tie-breaker only inside the departure airport", failures);
 
+	const std::vector<FrequencyController> ownCenter = {
+		{ "LFFF_E_CTR", "FE", 128.300, true, true, false },
+		{ "LFPG_GND", "PGG", 121.605 },
+	};
+	frequency = VsmrPdcFrequencyPolicy::Resolve("LFPO", "24", ownCenter, true);
+	Check(frequency.controller == "LFFF_E_CTR" && frequency.frequency == 128.300,
+		"PDC frequency: own CTR covering an unstaffed origin supplies its own frequency", failures);
+	Check(VsmrPdcFrequencyPolicy::Resolve("LFPO", "24", ownCenter, false).frequency == 0.0,
+		"PDC frequency: own CTR not covering the origin leaves the frequency empty", failures);
+	Check(VsmrPdcFrequencyPolicy::Resolve("LFPG", "26R", ownCenter, true).controller == "LFPG_GND",
+		"PDC frequency: a connected origin controller still wins over own top-down CTR", failures);
+	Check(VsmrPdcFrequencyPolicy::Resolve("LFPO", "24", { { "LFPG_GND", "PGG", 121.605, true, true } }, true).frequency == 0.0,
+		"PDC frequency: own ground of another airport is never a top-down fallback", failures);
+
 	// ----- Addresses -----
 	Check(JoinUrl("https://api.cpdlc.vatsim.fr", "/v1/dcl/poll") == "https://api.cpdlc.vatsim.fr/v1/dcl/poll",
 		"PINEDE: routes join the base address", failures);
