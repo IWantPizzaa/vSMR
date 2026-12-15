@@ -20,7 +20,8 @@ namespace VsmrEuroScopeCommandLine
 
 	// EuroScope does not expose command dispatch through its plug-in API. This
 	// adapter targets only the empty command edit in the main bottom strip and
-	// allows one pending submission at a time across all vSMR features.
+	// allows one pending submission at a time across all vSMR features. When
+	// NeoChat hides EuroScope's command bar, the hidden command edit is used.
 	// Optional UI-thread progress pump, called every 50 ms only while pending.
 	// The callback requests any host refresh itself and returns whether state
 	// changed. Never called inline; no raw window invalidation is performed here.

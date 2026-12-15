@@ -12,6 +12,7 @@
 #include "insets/InsetWindow.hpp"
 #include "integrations/CdmBridgeClient.hpp"
 #include "integrations/DmanBridgeClient.hpp"
+#include "integrations/NeoChatClient.hpp"
 #include "integrations/PluginBridgeClient.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
 #include "integrations/VsidBridgeClient.hpp"
@@ -128,6 +129,8 @@ void CSMRPlugin::OnTimerImpl(int Counter)
 	BLINK = (::GetTickCount64() / 1000U) % 2U != 0; // common phase across same-PC instances
 	SynchronizeProxyRuntime();
 	VsmrRdf::OnTimer();
+	// NeoChat autocomplete for .smr commands; survives NeoChat loading late or reloading.
+	VsmrNeoChat::RegisterCommandsIfNeeded();
 
 	// Consume runway notifications after EuroScope's dialog callback has returned.
 	// Coalesce notifications and read the latest committed state for every ASR;
