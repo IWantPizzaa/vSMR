@@ -117,9 +117,10 @@ namespace
 					!original["targets"]["trail_enabled"].GetBool(), "LFBO uses compact, trail-free white targets");
 				Expect(original["rules"]["items"].Empty(), "LFBO does not inherit LFPG CDM text-colour overrides");
 				const auto& labels = original["labels"];
-				Expect(labels["departure"]["text_on_ground_color"]["b"].GetInt() == 207 &&
-					labels["arrival"]["text_on_ground_color"]["r"].GetInt() == 205,
-					"LFBO has blue departure and mauve arrival labels");
+				for (const char* color : { "text_on_ground_color", "text_airborne_color" })
+					Expect(labels["arrival"][color]["b"].GetInt() == 207 &&
+						labels["departure"][color]["r"].GetInt() == 205,
+						"LFBO/LFLL has blue arrival and red departure labels");
 				for (const char* family : { "departure", "arrival" })
 				{
 					const auto& lines = labels[family]["definition"];
