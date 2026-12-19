@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Send CDM and vSID button commands through NeoChat when it supports it (NeoChat API version 4), so the buttons also work while a dot-command is pending in NeoChat. Older NeoChat versions and EuroScope alone keep the current behaviour.
+
 ## [2.0.8] - 2026-12-15
 
 - Fix loading a selected local AVISO GeoJSON through the Control Center (#54).

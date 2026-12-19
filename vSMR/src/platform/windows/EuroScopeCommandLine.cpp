@@ -1,4 +1,5 @@
 #include "platform/windows/PrecompiledHeader.hpp"
+#include "integrations/NeoChatClient.hpp"
 #include "platform/windows/EuroScopeCommandLine.hpp"
 
 #include <algorithm>
@@ -15,7 +16,10 @@ namespace
 	struct PendingSubmission
 	{
 		Owner owner = Owner::Vsid;
+		// Command edit, or our own message-only window when NeoChat submits
 		HWND editControl = nullptr;
+		bool viaNeoChat = false;
+		bool neoChatDone = false;
 		std::string command;
 		std::chrono::steady_clock::time_point startedAt;
 		VsmrEuroScopeCommandLine::ProgressCallback progress = nullptr;
@@ -25,6 +29,7 @@ namespace
 	bool SubmissionActive = false;
 	constexpr UINT_PTR QuietCommandEnterSubclassId = 0x56534944U;
 	constexpr UINT_PTR CommandProgressTimerId = 0x56534350U;
+	constexpr UINT NeoChatDoneMessage = WM_APP + 1U;
 
 	LRESULT CALLBACK QuietCommandEnterSubclass(
 		HWND window,
@@ -47,6 +52,12 @@ namespace
 					VsmrEuroScopeCommandLine::Cancel(ActiveSubmission.owner);
 				}
 			}
+			return 0;
+		}
+		if (message == NeoChatDoneMessage && SubmissionActive &&
+			ActiveSubmission.viaNeoChat && ActiveSubmission.editControl == window)
+		{
+			ActiveSubmission.neoChatDone = true;
 			return 0;
 		}
 		if (message == WM_CHAR && wParam == VK_RETURN &&
@@ -212,6 +223,14 @@ namespace
 
 	void ClearActiveSubmission(bool removeInsertedText) noexcept
 	{
+		if (SubmissionActive && ActiveSubmission.viaNeoChat)
+		{
+			const HWND window = ActiveSubmission.editControl;
+			ActiveSubmission = {};
+			SubmissionActive = false;
+			::DestroyWindow(window); // also drops its timer and subclass
+			return;
+		}
 		if (SubmissionActive &&
 			ActiveSubmission.editControl != nullptr &&
 			::IsWindow(ActiveSubmission.editControl))
@@ -234,6 +253,40 @@ namespace
 		}
 		ActiveSubmission = {};
 		SubmissionActive = false;
+	}
+
+	// NeoChat only reports that it queued the line, as a message posted to this
+	// thread. Posted messages are delivered in order, so one posted to our own
+	// window right after it arrives once NeoChat has processed the line.
+	bool BeginViaNeoChat(
+		Owner owner,
+		const std::string& command,
+		VsmrEuroScopeCommandLine::ProgressCallback progress)
+	{
+		const HWND window = ::CreateWindowExA(0, "STATIC", "", 0, 0, 0, 0, 0,
+			HWND_MESSAGE, nullptr, ::GetModuleHandleA(nullptr), nullptr);
+		if (window == nullptr)
+			return false;
+		if (!::SetWindowSubclass(
+				window, QuietCommandEnterSubclass, QuietCommandEnterSubclassId, 0U) ||
+			!VsmrNeoChat::Submit(command))
+		{
+			::DestroyWindow(window);
+			return false;
+		}
+
+		ActiveSubmission.owner = owner;
+		ActiveSubmission.editControl = window;
+		ActiveSubmission.viaNeoChat = true;
+		ActiveSubmission.command = command;
+		ActiveSubmission.startedAt = std::chrono::steady_clock::now();
+		ActiveSubmission.progress = progress;
+		SubmissionActive = true;
+		if (progress != nullptr)
+			::SetTimer(window, CommandProgressTimerId, 50U, nullptr);
+		// If this fails, the submission ends as Ambiguous: the line is already queued.
+		(void)::PostMessageA(window, NeoChatDoneMessage, 0, 0);
+		return true;
 	}
 }
 
@@ -259,6 +312,9 @@ bool VsmrEuroScopeCommandLine::Begin(
 	{
 		return fail("The generated EuroScope command is invalid.");
 	}
+
+	if (BeginViaNeoChat(owner, command, progress))
+		return true;
 
 	HWND editControl = ResolveCommandEdit();
 	std::string existingText;
@@ -313,6 +369,22 @@ VsmrEuroScopeCommandLine::Poll(Owner owner)
 {
 	if (!SubmissionActive || ActiveSubmission.owner != owner)
 		return SubmissionStatus::Idle;
+
+	if (ActiveSubmission.viaNeoChat)
+	{
+		if (ActiveSubmission.neoChatDone)
+		{
+			ClearActiveSubmission(false);
+			return SubmissionStatus::Confirmed;
+		}
+		if (std::chrono::steady_clock::now() - ActiveSubmission.startedAt <
+			std::chrono::seconds(4))
+		{
+			return SubmissionStatus::Pending;
+		}
+		ClearActiveSubmission(false);
+		return SubmissionStatus::Ambiguous;
+	}
 
 	std::string currentText;
 	if (!ReadWindowText(ActiveSubmission.editControl, currentText))

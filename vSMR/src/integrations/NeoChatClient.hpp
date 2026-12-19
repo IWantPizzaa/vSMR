@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 // Optional NeoChat integration (lib/include/NeoChatApi.h). No link dependency:
@@ -7,6 +8,11 @@
 // after vSMR, or unloaded/reloaded at any time. EuroScope UI thread only.
 namespace VsmrNeoChat
 {
+	// Sends one dot-command line (ANSI) through NeoChat (API version 4). True means
+	// NeoChat queued it, to run right after the current plug-in callback: do not
+	// send it another way. False when NeoChat is absent, too old or inactive.
+	bool Submit(const std::string& command);
+
 	// Every dot-command vSMR handles in OnCompileCommand, sub-commands included,
 	// so NeoChat autocompletes them and never flags them as invalid.
 	const std::vector<const char*>& Commands();
