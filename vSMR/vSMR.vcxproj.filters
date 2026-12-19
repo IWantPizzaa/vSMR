@@ -85,12 +85,16 @@
     <ClCompile Include="src\crash\CrashReporter.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\datalink\CpdlcSettingsDialog.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\datalink\DatalinkProtocolSupport.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\datalink\PinedeProtocol.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\datalink\DatalinkDialog.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\diagnostics\PerformanceDiagnostics.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\integrations\CdmBridgeClient.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\integrations\DmanBridgeClient.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\integrations\NeoChatClient.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\integrations\PluginBridgeClient.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\integrations\PluginBridgeReads.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\integrations\RampAgentBridgeClient.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\integrations\DatalinkBridgeProvider.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\integrations\VsidBridgeClient.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\insets\InsetWindow.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\insets\InsetWindow.Aviso.cpp"><Filter>Source</Filter></ClCompile>
@@ -112,6 +116,8 @@
     <ClCompile Include="src\plugin\PluginLifecycle.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\plugin\PluginRuntimeAudio.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\plugin\PluginTimer.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\plugin\PluginStandTracking.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\aircraft\StandArrival.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\plugin\PluginControllerCallbacks.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\plugin\PluginCommandHandler.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\plugin\PluginTagCallbacks.cpp"><Filter>Source</Filter></ClCompile>
@@ -137,6 +143,7 @@
     <ClCompile Include="src\radar\RadarScreen.Refresh.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\radar\RadarScreen.RuntimeMenu.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\radar\RadarScreen.RuntimeMenuActions.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\radar\RadarScreen.RuntimeInlineEdit.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\radar\RadarScreen.TargetFiltering.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\rdf\RdfOverlay.cpp"><Filter>Source</Filter></ClCompile>
     <ClCompile Include="src\safety\Rimcas.cpp"><Filter>Source</Filter></ClCompile>
@@ -155,7 +162,12 @@
     <ClInclude Include="src\tags\TagDataFormatting.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\aircraft\CallsignLookup.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\aircraft\GroundState.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\aircraft\StandArrival.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\aviso\StandHighlight.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\aviso\AvisoPaletteGeometry.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\aircraft\HoldingPoint.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\aircraft\Language.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\aircraft\Released.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\app\PluginEntry.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\bootstrap\RuntimeApi.hpp"><Filter>Bootstrap</Filter></ClInclude>
     <ClInclude Include="src\bootstrap\RuntimeContext.hpp"><Filter>Bootstrap</Filter></ClInclude>
@@ -192,13 +204,20 @@
     <ClInclude Include="src\crash\CrashRuntime.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\datalink\CpdlcSettingsDialog.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\datalink\DatalinkProtocolSupport.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\datalink\PinedeProtocol.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\datalink\PdcFrequencyPolicy.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\datalink\DatalinkDialog.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\diagnostics\PerformanceDiagnostics.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\CdmBridgeClient.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\CdmBridgeData.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\integrations\CdmInterfaceData.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\integrations\DmanBridgeClient.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\integrations\NeoChatClient.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\PluginBridgeClient.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\PluginBridgeReads.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\RampAgentBridgeClient.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\integrations\DatalinkBridgeProvider.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\integrations\DatalinkBridgeData.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\RampAgentBridgeData.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\VsidBridgeClient.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\VsidBridgeData.hpp"><Filter>Headers</Filter></ClInclude>
@@ -207,7 +226,6 @@
     <ClInclude Include="src\insets\TimerCountdownState.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\insets\WeatherInsetLayout.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\insets\AvisoViewportCenter.hpp"><Filter>Headers</Filter></ClInclude>
-    <ClInclude Include="src\datalink\PdcLogonSync.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\integrations\VsidConfigurationData.hpp"><Filter>Headers</Filter></ClInclude>
     <ClInclude Include="src\insets\InsetWindow.Internal.hpp"><Filter>Headers</Filter></ClInclude>
 	<ClInclude Include="src\platform\windows\EuroScopeCommandLine.hpp"><Filter>Headers</Filter></ClInclude>
@@ -394,5 +412,22 @@
     <ResourceCompile Include="resources\PluginResources.rc">
       <Filter>Resources</Filter>
     </ResourceCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\integrations\SmartGroundIntegration.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\smart_ground\SmartGroundData.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\smart_ground\SmartGroundRouting.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\smart_ground\SmartGroundTracking.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\smart_ground\SmartGroundCollision.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\smart_ground\SmartGroundEditing.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\plugin\PluginSmartGround.cpp"><Filter>Source</Filter></ClCompile>
+    <ClCompile Include="src\radar\RadarScreen.SmartGround.cpp"><Filter>Source</Filter></ClCompile>
+    <ClInclude Include="src\integrations\SmartGroundIntegration.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\plugin\SmartGroundListLogic.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\radar\SmartGroundOverlayLogic.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\smart_ground\SmartGroundEngine.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\smart_ground\SmartGroundActivation.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\smart_ground\SmartGroundInternal.hpp"><Filter>Headers</Filter></ClInclude>
+    <ClInclude Include="src\smart_ground\TagAlerts.hpp"><Filter>Headers</Filter></ClInclude>
   </ItemGroup>
 </Project>

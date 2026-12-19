@@ -3,6 +3,7 @@
 #include "radar/SmartGroundOverlayLogic.hpp"
 #include "insets/InsetWindow.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
+#include "integrations/SmartGroundIntegration.hpp"
 
 #include <cmath>
 #include <utility>
@@ -48,6 +49,14 @@ namespace
         result.m_Longitude = point.longitude;
         return result;
     }
+}
+
+void CSMRRadar::ResetSmartGroundInteraction()
+{
+    ClearSmartGroundDrag();
+    PendingSmartGroundAlertCallsign.clear();
+    SmartGroundUnproject.clear();
+    SmartGroundViewAreas.clear();
 }
 
 void CSMRRadar::ClearSmartGroundDrag()
@@ -105,7 +114,7 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
     const std::function<POINT(const CPosition&)>& project,
     const std::function<CPosition(POINT)>& unproject)
 {
-    if (!project || !unproject || getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return; }
+    if (!VsmrSmartGroundBridge::IsEnabled() || !project || !unproject || getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return; }
     const std::string callsign = SelectedSmartGroundCallsign(*this, scene);
     if (callsign.empty())
     {
@@ -199,7 +208,7 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
 {
     (void)area;
     if (objectType != VsmrSmartGroundOverlay::RoutePointObjectType) return false;
-    if (getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return true; }
+    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return true; }
     VsmrSmartGroundOverlay::HandleIdentity handle;
     if (!VsmrSmartGroundOverlay::DecodeHandle(objectId, handle)) { ClearSmartGroundDrag(); return true; }
     const auto inverse = SmartGroundUnproject.find(handle.viewportId);
@@ -247,7 +256,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
     (void)point; (void)area;
     if (objectType == VsmrSmartGroundOverlay::OffTrackAlertObjectType)
     {
-        if (getActiveAirport() != "LFPG" || objectId == nullptr || *objectId == '\0') return true;
+        if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" || objectId == nullptr || *objectId == '\0') return true;
         const auto snapshot = VsmrSmartGround::Service().GetSnapshot(objectId, SmartGroundNow());
         if (!snapshot.offTrackAlert) return true;
         PendingSmartGroundAlertCallsign = objectId;
@@ -259,7 +268,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
         return true;
     }
     if (objectType != VsmrSmartGroundOverlay::RoutePointObjectType) return false;
-    if (getActiveAirport() != "LFPG") return true;
+    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") return true;
     if (button == BUTTON_RIGHT)
     {
         VsmrSmartGroundOverlay::HandleIdentity handle;
@@ -282,7 +291,7 @@ bool CSMRRadar::HandleSmartGroundFunction(int functionId, const char* itemString
     // controller finally chooses an item. Close consumes the same context.
     const std::string callsign = std::move(PendingSmartGroundAlertCallsign);
     PendingSmartGroundAlertCallsign.clear();
-    if (callsign.empty() || itemString == nullptr) return true;
+    if (!VsmrSmartGroundBridge::IsEnabled() || callsign.empty() || itemString == nullptr) return true;
     if (strcmp(itemString, "Disregard") == 0)
         VsmrSmartGround::Service().DisregardOffTrack(callsign, false);
     else if (strcmp(itemString, "Disregard permanently") == 0)

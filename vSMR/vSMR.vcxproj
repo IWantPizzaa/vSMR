@@ -202,12 +202,18 @@
     <ClCompile Include="src\crash\CrashReporter.cpp" />
     <ClCompile Include="src\datalink\CpdlcSettingsDialog.cpp" />
     <ClCompile Include="src\datalink\DatalinkProtocolSupport.cpp" />
+    <ClCompile Include="src\datalink\PinedeProtocol.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="src\datalink\DatalinkDialog.cpp" />
     <ClCompile Include="src\diagnostics\PerformanceDiagnostics.cpp" />
     <ClCompile Include="src\integrations\CdmBridgeClient.cpp" />
+    <ClCompile Include="src\integrations\DmanBridgeClient.cpp" />
+    <ClCompile Include="src\integrations\NeoChatClient.cpp" />
     <ClCompile Include="src\integrations\PluginBridgeClient.cpp" />
     <ClCompile Include="src\integrations\PluginBridgeReads.cpp" />
     <ClCompile Include="src\integrations\RampAgentBridgeClient.cpp" />
+    <ClCompile Include="src\integrations\DatalinkBridgeProvider.cpp" />
     <ClCompile Include="src\integrations\VsidBridgeClient.cpp" />
     <ClCompile Include="src\insets\InsetWindow.cpp" />
     <ClCompile Include="src\insets\InsetWindow.Aviso.cpp" />
@@ -238,6 +244,8 @@
     <ClCompile Include="src\plugin\PluginLifecycle.cpp" />
     <ClCompile Include="src\plugin\PluginRuntimeAudio.cpp" />
     <ClCompile Include="src\plugin\PluginTimer.cpp" />
+    <ClCompile Include="src\plugin\PluginStandTracking.cpp" />
+    <ClCompile Include="src\aircraft\StandArrival.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="src\plugin\PluginControllerCallbacks.cpp" />
     <ClCompile Include="src\plugin\PluginCommandHandler.cpp" />
     <ClCompile Include="src\plugin\PluginTagCallbacks.cpp" />
@@ -265,6 +273,7 @@
     <ClCompile Include="src\radar\RadarScreen.SmartGround.cpp" />
     <ClCompile Include="src\radar\RadarScreen.RuntimeMenu.cpp" />
     <ClCompile Include="src\radar\RadarScreen.RuntimeMenuActions.cpp" />
+    <ClCompile Include="src\radar\RadarScreen.RuntimeInlineEdit.cpp" />
     <ClCompile Include="src\radar\RadarScreen.TargetFiltering.cpp" />
     <ClCompile Include="src\rdf\RdfOverlay.cpp" />
     <ClCompile Include="src\safety\Rimcas.cpp" />
@@ -282,6 +291,7 @@
     <ClInclude Include="src\plugin\SmartGroundListLogic.hpp" />
     <ClInclude Include="src\radar\SmartGroundOverlayLogic.hpp" />
     <ClInclude Include="src\smart_ground\SmartGroundEngine.hpp" />
+    <ClInclude Include="src\smart_ground\SmartGroundActivation.hpp" />
     <ClInclude Include="src\smart_ground\SmartGroundInternal.hpp" />
     <ClInclude Include="src\smart_ground\TagAlerts.hpp" />
     <ClInclude Include="src\config\ProfileNormalization.hpp" />
@@ -296,7 +306,12 @@
     <ClInclude Include="..\lib\include\rapidjson\writer.h" />
     <ClInclude Include="src\aircraft\CallsignLookup.hpp" />
     <ClInclude Include="src\aircraft\GroundState.hpp" />
+    <ClInclude Include="src\aircraft\StandArrival.hpp" />
+    <ClInclude Include="src\aviso\StandHighlight.hpp" />
+    <ClInclude Include="src\aviso\AvisoPaletteGeometry.hpp" />
     <ClInclude Include="src\aircraft\HoldingPoint.hpp" />
+    <ClInclude Include="src\aircraft\Language.hpp" />
+    <ClInclude Include="src\aircraft\Released.hpp" />
     <ClInclude Include="src\app\PluginEntry.hpp" />
     <ClInclude Include="src\bootstrap\RuntimeApi.hpp" />
     <ClInclude Include="src\bootstrap\RuntimeContext.hpp" />
@@ -337,14 +352,21 @@
     <ClInclude Include="src\crash\CrashRuntime.hpp" />
     <ClInclude Include="src\datalink\CpdlcSettingsDialog.hpp" />
     <ClInclude Include="src\datalink\DatalinkProtocolSupport.hpp" />
+    <ClInclude Include="src\datalink\PinedeProtocol.hpp" />
+    <ClInclude Include="src\datalink\PdcFrequencyPolicy.hpp" />
     <ClInclude Include="src\datalink\DatalinkDialog.hpp" />
     <ClInclude Include="src\diagnostics\PerformanceDiagnostics.hpp" />
     <ClInclude Include="src\diagnostics\ZoomDiagnostics.hpp" />
     <ClInclude Include="src\integrations\CdmBridgeClient.hpp" />
     <ClInclude Include="src\integrations\CdmBridgeData.hpp" />
+    <ClInclude Include="src\integrations\CdmInterfaceData.hpp" />
+    <ClInclude Include="src\integrations\DmanBridgeClient.hpp" />
+    <ClInclude Include="src\integrations\NeoChatClient.hpp" />
     <ClInclude Include="src\integrations\PluginBridgeClient.hpp" />
     <ClInclude Include="src\integrations\PluginBridgeReads.hpp" />
     <ClInclude Include="src\integrations\RampAgentBridgeClient.hpp" />
+    <ClInclude Include="src\integrations\DatalinkBridgeProvider.hpp" />
+    <ClInclude Include="src\integrations\DatalinkBridgeData.hpp" />
     <ClInclude Include="src\integrations\RampAgentBridgeData.hpp" />
     <ClInclude Include="src\integrations\VsidBridgeClient.hpp" />
     <ClInclude Include="src\integrations\VsidBridgeData.hpp" />
@@ -355,7 +377,6 @@
     <ClInclude Include="src\insets\ProxyTimerState.hpp" />
     <ClInclude Include="src\insets\WeatherInsetLayout.hpp" />
     <ClInclude Include="src\insets\AvisoViewportCenter.hpp" />
-    <ClInclude Include="src\datalink\PdcLogonSync.hpp" />
     <ClInclude Include="src\insets\InsetWindow.Internal.hpp" />
 	<ClInclude Include="src\platform\windows\EuroScopeCommandLine.hpp" />
     <ClInclude Include="src\platform\windows\GdiColorUtils.hpp" />

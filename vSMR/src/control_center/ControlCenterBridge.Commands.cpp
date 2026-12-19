@@ -543,7 +543,7 @@ bool VsmrControlCenterBridgeImpl::HandleAvisoGroups(
 	}
 
 	std::unordered_map<std::string, bool> existingVisibility;
-	for (const CSMRRadar::AvisoGroup& existing : Owner->GetAvisoGroups())
+	for (const CSMRRadar::AvisoGroup& existing : Owner->GetAvisoGroups(true))
 		existingVisibility[existing.id] = existing.visible;
 
 	std::vector<CSMRRadar::AvisoGroup> groups;
@@ -572,6 +572,7 @@ bool VsmrControlCenterBridgeImpl::HandleAvisoGroups(
 			return false;
 		}
 
+		group.folder = ReadString(item, "folder");
 		group.name = ReadString(item, "name");
 		if (group.name.empty())
 			group.name = group.id;

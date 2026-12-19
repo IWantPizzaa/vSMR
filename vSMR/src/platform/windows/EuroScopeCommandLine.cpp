@@ -23,10 +23,10 @@ namespace
 
 	PendingSubmission ActiveSubmission;
 	bool SubmissionActive = false;
-	constexpr UINT_PTR QuietVsidEnterSubclassId = 0x56534944U;
+	constexpr UINT_PTR QuietCommandEnterSubclassId = 0x56534944U;
 	constexpr UINT_PTR CommandProgressTimerId = 0x56534350U;
 
-	LRESULT CALLBACK QuietVsidEnterSubclass(
+	LRESULT CALLBACK QuietCommandEnterSubclass(
 		HWND window,
 		UINT message,
 		WPARAM wParam,
@@ -44,13 +44,13 @@ namespace
 				try { (void)ActiveSubmission.progress(); }
 				catch (...)
 				{
-					VsmrEuroScopeCommandLine::Cancel(Owner::Vsid);
+					VsmrEuroScopeCommandLine::Cancel(ActiveSubmission.owner);
 				}
 			}
 			return 0;
 		}
 		if (message == WM_CHAR && wParam == VK_RETURN &&
-			SubmissionActive && ActiveSubmission.owner == Owner::Vsid &&
+			SubmissionActive &&
 			ActiveSubmission.editControl == window)
 		{
 			// EuroScope consumes the posted key-down. Do not pass the translated
@@ -60,18 +60,20 @@ namespace
 		if (message == WM_NCDESTROY)
 		{
 			::KillTimer(window, CommandProgressTimerId);
-			::RemoveWindowSubclass(window, QuietVsidEnterSubclass, subclassId);
+			::RemoveWindowSubclass(window, QuietCommandEnterSubclass, subclassId);
 		}
 		return ::DefSubclassProc(window, message, wParam, lParam);
 	}
 
-	bool IsLikelyCommandEditControl(HWND window)
+	// EuroScope 3.2 main dialog: control ID of its command line Edit. NeoChat
+	// hides the whole command bar (prompt, edit, status), but EuroScope still
+	// runs commands entered in the hidden edit, as CoFrance relies on too.
+	constexpr int EuroScopeCommandLineId = 1003;
+
+	bool IsUsableEditControl(HWND window)
 	{
-		if (window == nullptr || !::IsWindow(window) ||
-			!::IsWindowVisible(window) || !::IsWindowEnabled(window))
-		{
+		if (window == nullptr || !::IsWindow(window) || !::IsWindowEnabled(window))
 			return false;
-		}
 
 		char className[64] = {};
 		if (::GetClassNameA(window, className, static_cast<int>(sizeof(className))) <= 0)
@@ -83,7 +85,12 @@ namespace
 			return false;
 
 		const LONG style = ::GetWindowLong(window, GWL_STYLE);
-		if ((style & ES_READONLY) != 0 || (style & ES_MULTILINE) != 0)
+		return (style & ES_READONLY) == 0 && (style & ES_MULTILINE) == 0;
+	}
+
+	bool IsLikelyCommandEditControl(HWND window)
+	{
+		if (!IsUsableEditControl(window) || !::IsWindowVisible(window))
 			return false;
 
 		RECT rect = {};
@@ -172,7 +179,15 @@ namespace
 			return nullptr;
 		::EnumChildWindows(mainSearch.bestWindow, FindCommandEdit,
 			reinterpret_cast<LPARAM>(&editSearch));
-		return editSearch.bestEdit;
+		if (editSearch.bestEdit != nullptr)
+			return editSearch.bestEdit;
+
+		// No visible command line: NeoChat hid EuroScope's command bar. Use
+		// EuroScope's own (hidden) command edit instead.
+		const HWND hiddenEdit = ::GetDlgItem(mainSearch.bestWindow, EuroScopeCommandLineId);
+		if (hiddenEdit != nullptr && !::IsWindowVisible(hiddenEdit) && IsUsableEditControl(hiddenEdit))
+			return hiddenEdit;
+		return nullptr;
 	}
 
 	bool ReadWindowText(HWND window, std::string& outText)
@@ -197,15 +212,15 @@ namespace
 
 	void ClearActiveSubmission(bool removeInsertedText) noexcept
 	{
-		if (SubmissionActive && ActiveSubmission.owner == Owner::Vsid &&
+		if (SubmissionActive &&
 			ActiveSubmission.editControl != nullptr &&
 			::IsWindow(ActiveSubmission.editControl))
 		{
 			::KillTimer(ActiveSubmission.editControl, CommandProgressTimerId);
 			::RemoveWindowSubclass(
 				ActiveSubmission.editControl,
-				QuietVsidEnterSubclass,
-				QuietVsidEnterSubclassId);
+				QuietCommandEnterSubclass,
+				QuietCommandEnterSubclassId);
 		}
 		if (removeInsertedText && SubmissionActive &&
 			ActiveSubmission.editControl != nullptr && ::IsWindow(ActiveSubmission.editControl))
@@ -250,13 +265,19 @@ bool VsmrEuroScopeCommandLine::Begin(
 	if (editControl == nullptr || !ReadWindowText(editControl, existingText))
 		return fail("EuroScope's command line is unavailable.");
 	if (!existingText.empty())
-		return fail("Clear EuroScope's command line before using this button.");
+	{
+		// A hidden command line only holds text while NeoChat mirrors a pending
+		// dot-command there: replacing it would make NeoChat show ours instead.
+		return fail(::IsWindowVisible(editControl)
+			? "Clear EuroScope's command line before using this button."
+			: "Clear the pending command in NeoChat before using this button.");
+	}
 	if (!::SetWindowTextA(editControl, command.c_str()))
 		return fail("EuroScope's command line could not be updated.");
-	if (owner == Owner::Vsid && !::SetWindowSubclass(
+	if (!::SetWindowSubclass(
 		editControl,
-		QuietVsidEnterSubclass,
-		QuietVsidEnterSubclassId,
+		QuietCommandEnterSubclass,
+		QuietCommandEnterSubclassId,
 		0U))
 	{
 		::SetWindowTextA(editControl, "");

@@ -1,6 +1,7 @@
 #pragma once
 #include "EuroScopePlugIn.h"
 #include "diagnostics/PerformanceDiagnostics.hpp"
+#include "insets/InsetSnapFeedback.hpp"
 #include "rendering/TagRenderer.hpp"
 #include <array>
 #include <string>
@@ -85,6 +86,7 @@ public:
 	std::map<std::string, POINT> m_TargetPoints;
 	std::map<std::string, CRect> m_TagAreas;
 	VsmrTagRendering::ScreenHitMap m_AvisoTagHits;
+	VsmrTagRendering::ScreenHitMap m_SrwTagHits;
 	std::string m_TagBeingDragged;
 	std::set<std::string> m_DetailedTagCallsigns;
 
@@ -119,8 +121,10 @@ public:
 	void CancelWindowInteraction();
 	bool GetSnapPreviewRect(CRect& preview) const;
 	void RenderSnapPreview(Gdiplus::Graphics& graphics) const;
+	bool SnapPreviewNeedsTimer(std::uint64_t now) const noexcept;
+	bool SnapPreviewIsAnimating(std::uint64_t now) const noexcept;
 	void ApplyAvisoLayoutBounds(const RECT* layoutBounds);
-	void SnapAvisoLayoutToPoint(POINT Pt, const RECT* layoutBounds);
+	void SnapAvisoLayoutToFrame(const RECT* layoutBounds);
 	void UpdateAvisoScreenArea(HWND hwnd);
 	bool TryMapAvisoScreenPoint(POINT screenPoint, POINT& avisoPoint) const;
 	void BeginAvisoPan(POINT Pt);
@@ -193,4 +197,5 @@ private:
 	bool m_SnapPreviewValid = false;
 	AvisoLayoutMode m_SnapPreviewMode = AvisoLayoutMode::Floating;
 	RECT m_SnapPreviewArea = { 0, 0, 0, 0 };
+	VsmrInsetSnap::Feedback m_SnapFeedback;
 };

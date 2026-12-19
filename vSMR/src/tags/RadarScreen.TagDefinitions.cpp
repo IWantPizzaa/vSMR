@@ -66,7 +66,9 @@ std::vector<std::string> CSMRRadar::GetTagDefinitionTokens() const
 		"uk_stand",
 		"remark",
 		"scratchpad",
-		"holdingpoint"
+		"holdingpoint",
+		"language",
+		"released"
 	};
 }
 
@@ -855,7 +857,7 @@ VsmrTags::TokenValues CSMRRadar::BuildTagDefinitionPreviewMap(const std::string&
 	previewMap["vsid_sid"] = "LAM1X";
 	previewMap["vsid_rwy"] = "26R";
 	previewMap["vsid_cfl"] = "A50";
-	previewMap["ready_startup"] = "RDY";
+	previewMap["ready_startup"] = "RLD";
 	previewMap["origin"] = "LFPG";
 	previewMap["dest"] = "EGKK";
 	previewMap["groundstatus"] = "TAXI";
@@ -865,6 +867,8 @@ VsmrTags::TokenValues CSMRRadar::BuildTagDefinitionPreviewMap(const std::string&
 	previewMap["remark"] = "RMK";
 	previewMap["scratchpad"] = "...";
 	previewMap["holdingpoint"] = "A3";
+	previewMap["language"] = "/FR";
+	previewMap["released"] = "REL";
 
 	// Keep the preview self-contained. Older EuroScope builds can crash when
 	// radar-target APIs are queried during detached dialog initialization.

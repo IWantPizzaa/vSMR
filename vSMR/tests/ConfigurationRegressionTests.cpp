@@ -3,10 +3,12 @@
 
 #include "ConfigurationRegressionTests.hpp"
 #include "aviso/AvisoDocumentModel.hpp"
+#include "aviso/AvisoBundledGroups.hpp"
 #include "aviso/AvisoPolygonOutline.hpp"
 #include "config/RuntimeConfig.hpp"
 #include "config/ProfileNormalization.hpp"
 #include "control_center/RuntimeResourceFiles.hpp"
+#include "datalink/PdcTsatPrefill.hpp"
 
 #include "rapidjson/document.h"
 #include "rapidjson/stringbuffer.h"
@@ -14,6 +16,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 namespace
@@ -36,6 +39,49 @@ namespace
 
 	void TestProfiles(const std::filesystem::path& repositoryRoot)
 	{
+		const auto matchesLfpgDetailedRows = [](const rapidjson::Value& profile)
+		{
+			if (!profile.IsObject() || !profile.HasMember("labels") ||
+				!profile["labels"].IsObject() || !profile["labels"].HasMember("departure"))
+				return false;
+			const auto& departure = profile["labels"]["departure"];
+			const auto matchesRows = [](const rapidjson::Value& rows)
+			{
+				const auto isToken = [](const rapidjson::Value& value, const char* expected)
+				{
+					return value.IsString() && std::string(value.GetString()) == expected;
+				};
+				return rows.IsArray() && rows.Size() == 3U &&
+					rows[0].IsArray() && rows[0].Size() == 1U && isToken(rows[0][0], "b:callsign") &&
+					rows[1].IsArray() && rows[1].Size() == 2U && isToken(rows[1][0], "actype") && isToken(rows[1][1], "deprwy") &&
+					rows[2].IsArray() && rows[2].Size() == 2U && isToken(rows[2][0], "ready_startup") && isToken(rows[2][1], "scratchpad");
+			};
+			return departure.IsObject() && departure.HasMember("definition_detailed") &&
+				departure.HasMember("status_definitions") &&
+				departure["status_definitions"].IsObject() &&
+				departure["status_definitions"].HasMember("stup") &&
+				departure["status_definitions"]["stup"].IsObject() &&
+				departure["status_definitions"]["stup"].HasMember("definition_detailed") &&
+				matchesRows(departure["definition_detailed"]) &&
+				matchesRows(departure["status_definitions"]["stup"]["definition_detailed"]);
+		};
+		const auto matchesLfmnArrivalStand = [](const rapidjson::Value& profile)
+		{
+			if (!profile.IsObject() || !profile.HasMember("labels") || !profile["labels"].IsObject() ||
+				!profile["labels"].HasMember("arrival") || !profile["labels"]["arrival"].IsObject())
+				return false;
+			const auto& arrival = profile["labels"]["arrival"];
+			for (const char* key : { "definition", "definition_detailed" })
+			{
+				if (!arrival.HasMember(key) || !arrival[key].IsArray()) return false;
+				bool found = false;
+				for (const auto& row : arrival[key].GetArray())
+					if (row.IsArray()) for (const auto& token : row.GetArray())
+						found = found || (token.IsString() && std::string(token.GetString()) == "uk_stand");
+				if (!found) return false;
+			}
+			return true;
+		};
 		const std::filesystem::path profilePath = repositoryRoot / "vSMR" / "data" / "profile_templates.json";
 		const std::string profileJson = ReadTextFile(profilePath);
 		Expect(!profileJson.empty(), "default profiles file is readable");
@@ -91,7 +137,11 @@ namespace
 				Expect(name != "LFLL" && name.find("Custom LF") != 0,
 					"No standalone LFLL or Custom-prefixed airport profiles remain");
 				lfpgProfileFound = lfpgProfileFound || name == "LFPG";
+				if (name == "LFPG")
+					Expect(matchesLfpgDetailedRows(original), "LFPG template shows Ready Startup in Default and Startup detailed tags");
 				lfmnProfileFound = lfmnProfileFound || name == "LFMN";
+				if (name == "LFMN")
+					Expect(matchesLfmnArrivalStand(original), "LFMN arrival tags display the Ramp Agent stand");
 			}
 			rapidjson::Document normalized;
 			normalized.CopyFrom(original, normalized.GetAllocator());
@@ -103,6 +153,33 @@ namespace
 		}
 		Expect(lfboProfileFound, "LFBO / LFLL retains the LFBO profile configuration");
 		Expect(lfpgProfileFound && lfmnProfileFound, "Airport profiles use LFPG and LFMN names");
+		const std::string managedProfileJson = ReadTextFile(repositoryRoot / "vSMR" / "data" / "default.json");
+		rapidjson::Document managedProfiles;
+		managedProfiles.Parse<0>(managedProfileJson.c_str());
+		Expect(!managedProfiles.HasParseError() && managedProfiles.IsObject() &&
+			managedProfiles.HasMember("profiles") && managedProfiles["profiles"].IsObject() &&
+			managedProfiles["profiles"].HasMember("builtin-lfpg") &&
+			matchesLfpgDetailedRows(managedProfiles["profiles"]["builtin-lfpg"]),
+			"Managed LFPG profile matches the Ready Startup template");
+		Expect(!managedProfiles.HasParseError() && managedProfiles.IsObject() &&
+			managedProfiles.HasMember("profiles") && managedProfiles["profiles"].IsObject() &&
+			managedProfiles["profiles"].HasMember("builtin-lfmn") &&
+			matchesLfmnArrivalStand(managedProfiles["profiles"]["builtin-lfmn"]),
+			"Managed LFMN profile displays the arrival stand");
+		const rapidjson::Value* pdc = !managedProfiles.HasParseError() && managedProfiles.IsObject() &&
+			managedProfiles.HasMember("pdc") ? &managedProfiles["pdc"] : nullptr;
+		const bool sixAirports = pdc != nullptr && pdc->IsObject() &&
+			pdc->HasMember("tsat_prefill_airports") &&
+			(*pdc)["tsat_prefill_airports"].IsArray() &&
+			(*pdc)["tsat_prefill_airports"].Size() == 6U;
+		Expect(sixAirports, "Managed PDC defaults list six TSAT prefill airports");
+		for (const char* airport : { "LFPG", "LFPO", "LFML", "LFMN", "LFBO", "LFLL" })
+			Expect(VsmrPdcTsatPrefill::Allowed(pdc, airport),
+				std::string("TSAT prefill is enabled for ") + airport);
+		Expect(VsmrPdcTsatPrefill::Allowed(pdc, "lfpg") &&
+			!VsmrPdcTsatPrefill::Allowed(pdc, "EGKK") &&
+			!VsmrPdcTsatPrefill::Allowed(nullptr, "LFPG"),
+			"PDC TSAT prefill follows configured departure airports only");
 
 		bool migrated = false;
 		std::string error;
@@ -285,7 +362,8 @@ namespace
 			if (!loaded) continue;
 			Expect(model.FeatureCount() > 0, "AVISO has features: " + airport);
 			const auto& document = model.GetDocument();
-			if (!document.HasMember("metadata") || !document["metadata"].HasMember("geometry_source")) continue;
+			if (!document.HasMember("metadata") ||
+				(airport != "LFPG" && !document["metadata"].HasMember("geometry_source"))) continue;
 			const auto& metadata = document["metadata"];
 			const bool hasReal = airport == "LFPG" || airport == "LFPO" || airport == "LFPO_Work" || airport == "LFML" || airport == "LFMN" || airport == "LFBO" || airport == "LFLL" || airport == "LFSB";
 			const auto& palettes = metadata["color_palettes"];
@@ -446,65 +524,170 @@ namespace
 						"LFBO Real gate colours follow the supplied reference legend");
 				}
 			}
+			if (airport == "LFMN")
+			{
+				Expect(model.FeatureCount() == 803U, "LFMN retains its layout and adds 11 aircraft restriction traces");
+				unsigned a380 = 0, b748 = 0, b744 = 0;
+				for (const auto& feature : document["features"].GetArray())
+					for (const auto& group : feature["properties"]["vsmr_group_ids"].GetArray())
+					{
+					const std::string id = group.GetString();
+						if (id == "wb-a380") ++a380;
+						else if (id == "wb-b748") ++b748;
+						else if (id == "wb-b744") ++b744;
+						if (id == "wb-a380" || id == "wb-b748" || id == "wb-b744")
+							Expect(std::string(feature["geometry"]["type"].GetString()) == "LineString" ||
+								std::string(feature["geometry"]["type"].GetString()) == "MultiLineString",
+								"LFMN aircraft restrictions use line traces");
+					}
+				Expect(a380 == 3U && b748 == 5U && b744 == 3U,
+					"LFMN includes each supplied aircraft restriction profile");
+				for (const auto& group : document["vsmr_groups"].GetArray())
+					Expect(!group["visible"].GetBool(), "LFMN aircraft restrictions start hidden");
+			}
 			if (airport == "LFPG")
 			{
-				bool east = false, west = false;
-				Expect(document["vsmr_groups"].Size() == 2U, "LFPG has two independent arrow groups");
+				Expect(model.FeatureCount() == 3244U, "LFPG includes both Real grass islands and the S3 holding-point label");
+				Expect(document["metadata"]["color_palettes"].Size() == 3U, "Unified LFPG exposes Dark, Light and Real palettes");
+				unsigned originalCount = 0, realCount = 0, sharedCount = 0, restoredLabels = 0;
+				for (const auto& feature : document["features"].GetArray())
+				{
+					const auto& variantPalettes = feature["properties"]["geometry_palettes"];
+					if (variantPalettes.Size() == 2U) ++originalCount;
+					else if (variantPalettes.Size() == 1U) ++realCount;
+					else ++sharedCount;
+					for (const auto& group : feature["properties"]["vsmr_group_ids"].GetArray())
+						if (std::string(group.GetString()) == "labels-holding-points") ++restoredLabels;
+				}
+				Expect(originalCount == 1505U && realCount == 1552U && sharedCount == 187U && restoredLabels == 49U,
+					"Dark/Light and Real retain their geometry and share all holding-point labels including S3");
+				unsigned a380Count = 0, b748Count = 0, b744Count = 0;
+				for (const auto& feature : document["features"].GetArray())
+					for (const auto& group : feature["properties"]["vsmr_group_ids"].GetArray())
+					{
+						const std::string id = group.GetString();
+						if (id == "wb-a380") ++a380Count;
+						else if (id == "wb-b748") ++b748Count;
+						else if (id == "wb-b744") ++b744Count;
+					}
+				Expect(a380Count == 20U && b748Count == 21U && b744Count == 18U,
+					"LFPG aircraft restriction traces remain complete and separate");
+				for (const auto& feature : document["features"].GetArray())
+				{
+					bool restriction = false;
+					for (const auto& group : feature["properties"]["vsmr_group_ids"].GetArray())
+						restriction = restriction || std::string(group.GetString()).rfind("wb-", 0) == 0;
+					if (restriction)
+						Expect(std::string(feature["geometry"]["type"].GetString()) == "MultiLineString",
+							"LFPG restriction geometry uses the supplied line traces without obsolete fills");
+				}
+				unsigned criticalGroups = 0;
+				for (const auto& group : document["vsmr_groups"].GetArray())
+				{
+					const std::string id = group["id"].GetString();
+					if (id == "lvp-critical-east" || id == "lvp-critical-west") ++criticalGroups;
+					if (id == "wb-a380" || id == "wb-b748" || id == "wb-b744")
+						Expect(!group["visible"].GetBool(),
+							"LFPG aircraft restrictions start hidden");
+					if (id == "simple-axis" || id == "double-axis")
+						Expect(std::string(group["folder"].GetString()) == "Base map",
+							"LFPG centreline groups belong to Base map");
+					Expect(id != "restricted-area", "LFPG has no separate Restricted Area toggle");
+				}
+				Expect(criticalGroups == 2U, "LFPG has both critical-area groups");
+				// The Real 08L critical-area contours must follow the runway axis.
+				const double referenceLon = 2.552743889;
+				const double referenceLat = 48.995685833;
+				const double lonScale = 111320.0 * std::cos(referenceLat * 3.141592653589793 / 180.0);
+				const double latScale = 111320.0;
+				const double dx = (2.602010833 - referenceLon) * lonScale;
+				const double dy = (48.998318889 - referenceLat) * latScale;
+				const double axisLength = std::hypot(dx, dy);
+				auto lateral = [&](const rapidjson::Value& point) {
+					const double x = (point[0].GetDouble() - referenceLon) * lonScale;
+					const double y = (point[1].GetDouble() - referenceLat) * latScale;
+					return (-x * dy + y * dx) / axisLength;
+				};
+				for (const auto& feature : document["features"].GetArray())
+				{
+					const std::string id = feature["id"].GetString();
+					const bool red = id == "real-LFPG-AVISO-V11-CRIT-W-26R-S";
+					const bool white = id == "real-LFPG-AVISO-V11-CRIT-W-26R-GHK";
+					const bool yellow = id == "real-LFPG-AVISO-V11-CRIT-W-26R-ILS-BORDER";
+					if (!red && !white && !yellow) continue;
+					const auto& segments = feature["geometry"]["coordinates"];
+					const auto& top = segments[0];
+					const double reference = lateral(top[0]);
+					if (yellow)
+						Expect(std::abs(lateral(top[1]) - reference) < 0.05 &&
+							std::abs(lateral(top[2]) - lateral(top[3])) < 0.05,
+							"Real 08L yellow critical-area border is runway-aligned");
+					else
+					{
+						const unsigned topSegmentCount = red ? 9U : 6U;
+						bool straight = true;
+						for (unsigned index = 0; index < topSegmentCount; ++index)
+							for (const auto& point : segments[index].GetArray())
+								straight = straight && std::abs(lateral(point) - reference) < 0.05;
+						Expect(straight, "Real 08L dashed critical-area edge is runway-aligned");
+					}
+				}
+				for (const auto& feature : document["features"].GetArray())
+					for (const auto& group : feature["properties"]["vsmr_group_ids"].GetArray())
+						if (std::string(group.GetString()) == "lvp-critical-east" ||
+							std::string(group.GetString()) == "lvp-critical-west")
+							Expect(std::string(feature["properties"]["object_type"].GetString()) == "Line",
+								"LFPG critical areas contain no text labels");
+				for (const char* label : { "W2", "W3", "W4", "W5", "T9", "T10" })
+				{
+				bool found = false;
+				for (const auto& feature : document["features"].GetArray())
+					if (feature["properties"].HasMember("text-field") &&
+						std::string(feature["properties"]["text-field"].GetString()) == label)
+						found = true;
+				Expect(found, std::string("LFPG keeps holding-point text ") + label);
+				}
+				Expect(std::string(document["metadata"]["geometry_mode"].GetString()) == "palette_specific",
+					"Loading and normalizing the editor preserves explicit geometry variants");
+				bool east = false, west = false, gates = false;
 				for (const auto& group : document["vsmr_groups"].GetArray())
 				{
 					const std::string id = group["id"].GetString();
 					east = east || id == "ground-layout-east";
 					west = west || id == "ground-layout-west";
-					Expect(group["visible"].GetBool(), "LFPG arrow groups are available and initially visible");
+					gates = gates || id == "display-gates";
+					Expect(id.rfind("real-", 0) != 0, "LFPG group identifiers are common across palettes");
+					Expect(id != "dgv-labels-north" && id != "dgv-labels-south", "Rapid exit groups have been removed");
+					for (const char* field : { "name", "folder" })
+						for (const unsigned char c : std::string(group[field].GetString()))
+							Expect(c < 128U, "LFPG group names and folders use plain English UTF-8 text");
+					for (const char* paletteName : { "dark", "light", "real" })
+					{
+						if (group.HasMember("geometry_palettes") && std::string(paletteName) != "real") continue;
+						unsigned affected = 0;
+						for (const auto& feature : document["features"].GetArray())
+						{
+							const auto& props = feature["properties"];
+							bool paletteMatches = false, groupMatches = false;
+							for (const auto& paletteEntry : props["geometry_palettes"].GetArray())
+								paletteMatches = paletteMatches || std::string(paletteEntry.GetString()) == paletteName;
+							for (const auto& groupEntry : props["vsmr_group_ids"].GetArray())
+								groupMatches = groupMatches || std::string(groupEntry.GetString()) == id;
+							if (paletteMatches && groupMatches) ++affected;
+						}
+						Expect(affected > 0U, "Each LFPG group toggles actual geometry in every palette: " + id + "/" + paletteName);
+					}
+
 				}
-				Expect(east && west, "LFPG exposes East Arrows and West Arrows separately");
-				// The 18-airport refresh added the two named 60 m limit lines.
-				Expect(model.FeatureCount() == 1476U, "LFPG retains 1470 supplied features plus six grouped arrow features");
-				bool eastLimit = false, westLimit = false;
-				int eastArrows = 0, westArrows = 0, ungroupedFeatures = 0;
+				Expect(east && west && gates, "Unified LFPG preserves arrow and stand visibility controls");
+				const auto& grass = document["styles"]["polygon.grassurface.00512f"]["paint"];
+				Expect(std::string(grass["fill"].GetString()) == "#010D19" &&
+					std::string(grass["palette-overrides"]["light"]["fill"].GetString()) == "#00512F" &&
+					std::string(document["styles"]["real-polygon.grassurface.00512f"]["paint"]["palette-overrides"]["real"]["fill"].GetString()) == "#90D8D0",
+					"Unified LFPG preserves the three source grass colours");
 				for (const auto& feature : document["features"].GetArray())
-				{
-					const auto& properties = feature["properties"];
-					const std::string featureId = feature["id"].GetString();
-					eastLimit = eastLimit || featureId == "LFPG-3111b389fe7400785d03";
-					westLimit = westLimit || featureId == "LFPG-341594b8aadf72cf5869";
-					const auto& groups = properties["vsmr_group_ids"];
-					if (groups.Empty()) { ++ungroupedFeatures; continue; }
-					Expect(groups.Size() == 1U, "Each LFPG arrow belongs to only one direction group");
-					Expect(properties.HasMember("geometry_role") &&
-						std::string(properties["geometry_role"].GetString()) == "directional_arrows",
-						"LFPG arrow groups do not hide unrelated airport geometry");
-					const auto& geometry = feature["geometry"];
-					const bool multiLine = std::string(geometry["type"].GetString()) == "MultiLineString";
-					Expect(multiLine, "LFPG arrows use the updated grouped MultiLineString geometry");
-					const int arrowCount = multiLine ? static_cast<int>(geometry["coordinates"].Size()) : 1;
-					for (const auto& group : groups.GetArray())
-					{
-						const std::string id = group.GetString();
-						Expect(id == "ground-layout-east" || id == "ground-layout-west", "LFPG arrow membership is valid");
-						if (id == "ground-layout-east") eastArrows += arrowCount;
-						if (id == "ground-layout-west") westArrows += arrowCount;
-					}
-				}
-				Expect(eastArrows == 89 && westArrows == 97 && ungroupedFeatures == 1470,
-					"LFPG preserves the original East/West arrow sets and ungrouped airport layout");
-				Expect(eastLimit && westLimit, "LFPG preserves both supplied East/West 60 m limit lines");
-				bool grassPaletteFound = false;
-				for (auto style = document["styles"].MemberBegin(); style != document["styles"].MemberEnd(); ++style)
-				{
-					const auto& paint = style->value["paint"];
-					if (paint.HasMember("text-halo-width"))
-						Expect(paint["text-halo-width"].GetDouble() == 1.0, "LFPG labels retain one-pixel halos");
-					if (std::string(style->name.GetString()).find("polygon.grassurface.") == 0)
-					{
-						grassPaletteFound = true;
-						const auto& overrides = paint["palette-overrides"];
-						Expect(std::string(overrides["light"]["fill"].GetString()) == "#00512F" &&
-							std::string(overrides["real"]["fill"].GetString()) == "#6A958B",
-							"LFPG uses pack Light and preserved GeoJSON Real grass colors");
-					}
-				}
-				Expect(grassPaletteFound, "LFPG includes sector-pack grass geometry");
+					Expect(document["styles"].HasMember(feature["properties"]["style_id"].GetString()),
+						"Every unified LFPG feature resolves its shared style");
 			}
 		}
 		Expect(!std::filesystem::exists(avisoRoot / "LFPG_Custom.geojson"),
@@ -595,6 +778,22 @@ namespace
 			"AVISO feature limit is enforced before DOM construction");
 		std::error_code cleanupError;
 		std::filesystem::remove(featureLimitPath, cleanupError);
+	}
+
+	void TestLfpgBundledOverlay()
+	{
+		rapidjson::Document remote, bundled;
+		remote.Parse(R"({"features":[{"id":"upstream","properties":{"name":"New AIRAC geometry"}}],"styles":{},"vsmr_groups":[]})");
+		bundled.Parse(R"({"vsmr_groups":[{"id":"lvp-loc-markers"},{"id":"lvp-hp-cat1-cat3"},{"id":"lvp-critical-east"},{"id":"lvp-critical-west"}],"styles":{"lvp":{"paint":{"stroke":"#ff0000"}}},"features":[{"id":"upstream","properties":{"style_id":"lvp","vsmr_group_ids":["lvp-loc-markers"]},"geometry":{"type":"Point","coordinates":[1,2]}},{"id":"hp","properties":{"style_id":"lvp","vsmr_group_ids":["lvp-hp-cat1-cat3"]},"geometry":{"type":"Point","coordinates":[4,5]}},{"id":"critical-east","properties":{"style_id":"lvp","vsmr_group_ids":["lvp-critical-east"]},"geometry":{"type":"LineString","coordinates":[[1,2],[2,3]]}},{"id":"critical-west","properties":{"style_id":"lvp","vsmr_group_ids":["lvp-critical-west"]},"geometry":{"type":"LineString","coordinates":[[4,5],[5,6]]}}]})");
+		std::string error;
+		Expect(VsmrAvisoBundledGroups::MergeLfpgLvp(remote, bundled, error) &&
+			remote["features"].Size() == 4U && remote["vsmr_groups"].Size() == 4U &&
+			remote["styles"].MemberCount() == 1U &&
+			std::string(remote["features"][0]["properties"]["name"].GetString()) == "New AIRAC geometry",
+			"bundled LVP geometry supplements the current AIRAC without replacing matching upstream IDs");
+		Expect(VsmrAvisoBundledGroups::MergeLfpgLvp(remote, bundled, error) &&
+			remote["features"].Size() == 4U && remote["vsmr_groups"].Size() == 4U,
+			"loading LFPG LVP overlay repeatedly does not duplicate its features or groups");
 	}
 
 	void TestUnicodeResourcePaths(const std::filesystem::path& repositoryRoot)
@@ -715,6 +914,7 @@ std::vector<std::string> RunConfigurationRegressionTests(
 	TestProfiles(repositoryRoot);
 	TestIndependentProfileSelections();
 	TestAviso(repositoryRoot);
+	TestLfpgBundledOverlay();
 	TestUnicodeResourcePaths(repositoryRoot);
 	return Failures;
 }

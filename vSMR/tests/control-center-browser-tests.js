@@ -438,6 +438,16 @@
     const newGroupButton = document.querySelector('[data-action="new-aviso-group"]');
     expect(Boolean(newGroupButton), "AVISO group action is rendered");
     newGroupButton?.click();
+    const folderInput = document.querySelector("#avisoGroupFolder");
+    expect(Boolean(folderInput), "AVISO groups expose an optional folder");
+    folderInput.value = "LVP <test>";
+    folderInput.focus();
+    folderInput.dispatchEvent(new Event("input", { bubbles: true }));
+    folderInput.dispatchEvent(new Event("change", { bubbles: true }));
+    folderInput.blur();
+    await waitFor(() => api.getState().aviso.vsmr_groups.some(group => group.folder === "LVP <test>"),
+      "Folder edits are staged into the AVISO state");
+
     await waitFor(
       () => outbound.some(message => message.type === "state.save" &&
         message.payload?.aviso?.type === "FeatureCollection"),
@@ -877,6 +887,19 @@
       "UI theme changes shared design colors without changing the AVISO palette");
 
     const rdfToggle = document.querySelector("#settingsRdfEnabled");
+    for (const [id, key] of [["settingsHighlightArrivalStand", "highlightArrivalStand"],
+      ["settingsResetStatusAtStand", "resetStatusAtStand"]]) {
+      const toggle = document.getElementById(id);
+      expect(toggle?.checked, `${key} is available and enabled by default`);
+      for (const enabled of [false, true]) {
+        const saveStart = outbound.length;
+        toggle.checked = enabled;
+        toggle.dispatchEvent(new Event("change", { bubbles: true }));
+        expect(api.getState().settings?.[key] === enabled, `${key} stages immediately`);
+        await waitFor(() => outbound.slice(saveStart).some(message => message.type === "state.save" &&
+          message.payload?.settings?.[key] === enabled), `${key} is included in automatic settings saves`);
+      }
+    }
 	const weatherAirports = document.querySelector("#settingsWeatherAirports");
 	expect(!document.querySelector("#settingsWeatherDisplayMode") && !("weatherDisplayMode" in api.getState().settings),
 	  "METAR detail is automatic with no manual mode setting");
@@ -919,8 +942,43 @@
     expect(document.documentElement.dataset.uiTheme === originalUiTheme,
       "switching back restores the original UI theme");
 
-    const settingsLeft = document.querySelector(".settings-page .display-group")
-      ?.getBoundingClientRect().left;
+    const settingsLayout = document.querySelector(".settings-page .settings-layout");
+    const displayBounds = document.querySelector(".settings-page .display-group")
+      ?.getBoundingClientRect();
+    const filesBounds = document.querySelector(".settings-page .files-group")
+      ?.getBoundingClientRect();
+    const updaterBounds = document.querySelector(".settings-page .updater-general-group")
+      ?.getBoundingClientRect();
+    const settingsLeft = displayBounds?.left;
+    expect(Boolean(displayBounds && filesBounds && updaterBounds) &&
+      Math.abs(displayBounds.top - filesBounds.top) < 1 &&
+      Math.abs(displayBounds.width - filesBounds.width) < 1 &&
+      Math.abs(displayBounds.height - filesBounds.height) < 1,
+      "Display and Data files form equal-sized cards on the top row");
+    expect(Boolean(displayBounds && filesBounds && updaterBounds) &&
+      updaterBounds.top >= Math.max(displayBounds.bottom, filesBounds.bottom) &&
+      Math.abs(updaterBounds.left - displayBounds.left) < 1 &&
+      Math.abs(updaterBounds.right - filesBounds.right) < 1,
+      "Automatic updates spans the full row below Display and Data files");
+    const displayLabel = document.querySelector(".settings-page .display-group .check-field");
+    const updaterLabel = document.querySelector(".settings-page .updater-general-group .check-field");
+    const updaterVersion = document.querySelector(".settings-page .updater-general-heading > span");
+    const updaterNotice = document.querySelector(".settings-page .update-notice");
+    const displayTextSize = displayLabel
+      ? Number.parseFloat(getComputedStyle(displayLabel).fontSize) : NaN;
+    expect(Boolean(displayLabel && updaterLabel && updaterVersion && updaterNotice) &&
+      [updaterLabel, updaterVersion, updaterNotice].every(element =>
+      Math.abs(Number.parseFloat(getComputedStyle(element).fontSize) - displayTextSize) < .5),
+      "Automatic update labels, version and notice match the Settings text size");
+    if (settingsLayout) {
+      settingsLayout.scrollTop = settingsLayout.scrollHeight;
+      const actionsBottom = document.querySelector(".settings-page .updater-general-actions")
+        ?.getBoundingClientRect().bottom;
+      expect(Number.isFinite(actionsBottom) &&
+        actionsBottom <= settingsLayout.getBoundingClientRect().bottom + 1,
+        "Automatic update actions remain reachable when Settings scrolls");
+      settingsLayout.scrollTop = 0;
+    }
     groupsButton?.click();
     const groupsLeft = document.querySelector(".groups-page .master-panel")
       ?.getBoundingClientRect().left;
@@ -1081,6 +1139,8 @@
         ?.targets?.symbol_scale === expectedDefault.targets.symbol_scale, "icons reset uses bundled profile defaults");
       await waitFor(() => outbound.slice(sectionStart).some(message => message.type === "state.save"),
         "scoped reset is automatically saved");
+      await waitFor(() => !document.querySelector("#reloadButton")?.disabled,
+        "icons reset save is acknowledged");
       expect(JSON.stringify(api.getState().profiles.find(profile => profile.name === defaultProfile.name)?.labels) === preservedLabels,
         "icons reset preserves tag customizations");
       expect(JSON.stringify(api.getState().aviso) === JSON.stringify(resetFixture.aviso),
@@ -1121,8 +1181,9 @@
       document.querySelector('[data-editor="alerts"][data-action="reset-editor-section"]').click();
       await waitFor(() => outbound.slice(alertResetStart).some(message => message.type === "state.save"), "alert reset is saved");
       await waitFor(() => !document.querySelector("#reloadButton")?.disabled, "alert reset save is acknowledged");
+      await waitFor(() => JSON.stringify(api.getState().profiles.find(profile => profile.name === defaultProfile.name).rimcas.timer)
+        === JSON.stringify(expectedDefault.rimcas.timer), "alert reset restores default timers");
       const afterAlertReset = api.getState().profiles.find(profile => profile.name === defaultProfile.name).rimcas;
-      expect(JSON.stringify(afterAlertReset.timer) === JSON.stringify(expectedDefault.rimcas.timer), "alert reset restores default timers");
       expect(JSON.stringify(afterAlertReset.runways) === JSON.stringify(beforeAlertReset.runways) &&
         afterAlertReset.visibility === beforeAlertReset.visibility, "alert reset preserves runway closures, assignments and LVP");
 

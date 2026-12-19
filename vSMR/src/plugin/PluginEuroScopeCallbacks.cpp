@@ -4,6 +4,7 @@
 
 #include "aircraft/GroundState.hpp"
 #include "aircraft/HoldingPoint.hpp"
+#include "aircraft/Released.hpp"
 #include "crash/CrashReporter.hpp"
 #include "crash/CrashRuntime.hpp"
 #include "integrations/PluginBridgeClient.hpp"
@@ -22,6 +23,19 @@ void CSMRPlugin::OnRadarTargetPositionUpdate(CRadarTarget target)
 {
 	VsmrCrashRuntime::RecordEuroScopeCallback("CSMRPlugin::OnRadarTargetPositionUpdate");
 	if (PluginShutdownRequested.load(std::memory_order_relaxed)) return;
+	// Gate-arrival detection remains independent of the optional Smart Ground
+	// observer. Both consume fresh SDK reports without moving displayed targets.
+	if (ResetStatusAtStand && target.IsValid())
+	{
+		try
+		{
+			const char* rawCallsign = target.GetCallsign();
+			const auto callsign = VsmrPluginBridge::NormalizeCallsign(rawCallsign ? rawCallsign : "");
+			if (!callsign.empty()) StandPositionReports[callsign] = ++StandReportSerial;
+		}
+		catch (...) { Logger::info("Stand position report could not be recorded"); }
+	}
+	if (!VsmrSmartGroundBridge::IsEnabled()) return;
 	VsmrSmartGroundBridge::Observe(target);
 	FlightDataRefreshPending.store(true, std::memory_order_release);
 }
@@ -45,7 +59,6 @@ void CSMRPlugin::OnFunctionCall(
 	RECT Area)
 {
 	VsmrCrashRuntime::RecordEuroScopeCallback("CSMRPlugin::OnFunctionCall");
-	(void)Pt;
 	if (Logger::is_verbose_mode())
 		Logger::info(std::string(__FUNCSIG__));
 	if (PluginShutdownRequested.load(std::memory_order_relaxed))
@@ -61,6 +74,8 @@ void CSMRPlugin::OnFunctionCall(
 		}
 		return;
 	}
+	if (HandleLanguageFunctionCall(FunctionId, sItemString, Area)) return;
+	if (HandleReleasedFunctionCall(FunctionId, Pt, Area)) return;
 	if (HandleHoldingPointFunctionCall(FunctionId, sItemString, Area))
 		return;
 	if (HandleSmartGroundRouteFunctionCall(FunctionId, sItemString, Area))
@@ -85,8 +100,11 @@ void CSMRPlugin::OnFlightPlanDisconnect(CFlightPlan FlightPlan)
 	if (normalizedCallsign.empty())
 		return;
 	VsmrGroundState::ForgetAircraft(normalizedCallsign.c_str());
+	StandArrivals.Forget(normalizedCallsign);
+	StandPositionReports.erase(normalizedCallsign);
 	VsmrRdf::ForgetAircraft(normalizedCallsign.c_str());
 	VsmrHoldingPoint::ForgetPending(normalizedCallsign);
+	VsmrReleased::ForgetPending(normalizedCallsign);
 	VsmrPluginBridge::ForgetAircraft(normalizedCallsign);
 	VsmrSmartGroundBridge::Forget(normalizedCallsign);
 	ForgetSmartGroundRouteMenus(normalizedCallsign);
@@ -137,6 +155,9 @@ void CSMRPlugin::OnFlightPlanFlightPlanDataUpdate(CFlightPlan FlightPlan)
 			callsign != nullptr ? callsign : "",
 			remarks != nullptr ? remarks : "");
         VsmrSmartGroundBridge::UpdateHoldingPoint(callsign != nullptr ? callsign : "", holdingPoint);
+		(void)VsmrReleased::Resolve(
+			callsign != nullptr ? callsign : "",
+			remarks != nullptr ? remarks : "");
 	}
 
 	// Flight-plan amendments are synchronized between controllers. Defer the

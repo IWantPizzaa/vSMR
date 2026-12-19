@@ -39,9 +39,11 @@ namespace VsmrSmartGround
 
 	inline TagAlerts ResolveTagAlerts(
 		const TagAlertState& state,
-		const std::unordered_set<std::string>& inactive)
+		const std::unordered_set<std::string>& inactive,
+		bool enabled = true)
 	{
 		TagAlerts result;
+		if (!enabled) return result;
 		const bool showCollision = state.collision && inactive.count(CollisionAlertSetting) == 0;
 		const bool showOffTrack = state.offTrack && inactive.count(OffTrackAlertSetting) == 0;
 		if (showCollision)

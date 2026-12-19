@@ -5,10 +5,14 @@
 
 #include "aircraft/GroundState.hpp"
 #include "aircraft/HoldingPoint.hpp"
+#include "aircraft/Released.hpp"
 #include "bootstrap/RuntimeContext.hpp"
 #include "crash/CrashReporter.hpp"
 #include "crash/CrashRuntime.hpp"
 #include "integrations/CdmBridgeClient.hpp"
+#include "integrations/DmanBridgeClient.hpp"
+#include "integrations/DatalinkBridgeProvider.hpp"
+#include "integrations/NeoChatClient.hpp"
 #include "integrations/PluginBridgeClient.hpp"
 #include "integrations/SmartGroundIntegration.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
@@ -86,9 +90,12 @@ CSMRPlugin::CSMRPlugin(void) :CPlugIn(
 	FlightDataRefreshPending.store(false, std::memory_order_relaxed);
 	AirportRunwayRefreshPending.store(false, std::memory_order_relaxed);
 	VsmrHoldingPoint::ClearPending();
+	VsmrReleased::ClearPending();
 	VsmrCdm::Shutdown();
 	VsmrRampAgent::Shutdown();
+	VsmrDman::Shutdown();
 	VsmrVsid::Shutdown();
+	VsmrDatalinkBridge::Shutdown();
 	VsmrPluginBridge::Shutdown();
 	NetworkCancellationRequested.store(false, std::memory_order_relaxed);
 	ResetDatalinkRuntime();
@@ -104,6 +111,10 @@ CSMRPlugin::CSMRPlugin(void) :CPlugIn(
 	RegisterTagItemFunction("Datalink menu", TAG_FUNC_DATALINK_MENU);
 	RegisterTagItemType("Holding Point", TAG_ITEM_HOLDING_POINT);
 	RegisterTagItemFunction("Holding Point", TAG_FUNC_HOLDING_POINT_EDIT);
+	RegisterTagItemType("Language", TAG_ITEM_LANGUAGE);
+	RegisterTagItemFunction("Language", TAG_FUNC_LANGUAGE_EDIT);
+	RegisterTagItemType("Released", TAG_ITEM_RELEASED);
+	RegisterTagItemFunction("Toggle released", TAG_FUNC_RELEASED_TOGGLE);
 	RegisterTagItemType("RDF", TAG_ITEM_RDF);
 	RegisterTagItemFunction("RDF reset", TAG_FUNC_RDF_RESET);
 	RegisterTagItemType("Route", TAG_ITEM_ROUTE);
@@ -145,6 +156,10 @@ CSMRPlugin::CSMRPlugin(void) :CPlugIn(
 
 	bool rdfEnabled = true;
 	const char* p_value = nullptr;
+	if ((p_value = GetDataFromSettings("HighlightArrivalStand")) != nullptr)
+		HighlightArrivalStand = strcmp(p_value, "0") != 0;
+	if ((p_value = GetDataFromSettings("ResetStatusAtStand")) != nullptr)
+		ResetStatusAtStand = strcmp(p_value, "0") != 0;
 	if ((p_value = GetDataFromSettings("rdf_enabled")) != NULL)
 		rdfEnabled = atoi(p_value) != 0;
 	VsmrRdf::Start(this, rdfEnabled);
@@ -154,6 +169,13 @@ CSMRPlugin::CSMRPlugin(void) :CPlugIn(
 	// to runtime callbacks or shutdown recovery.
 	ActivePluginInstance.store(this, std::memory_order_release);
 	VsmrVsid::SetUiRefreshCallback([] {
+		if (PluginShutdownRequested.load(std::memory_order_relaxed))
+			return;
+		for (CSMRRadar* radar : RadarScreensOpened)
+			if (radar != nullptr && !radar->IsShutdownRequested())
+				radar->RequestRefresh();
+	});
+	VsmrCdm::SetUiRefreshCallback([] {
 		if (PluginShutdownRequested.load(std::memory_order_relaxed))
 			return;
 		for (CSMRRadar* radar : RadarScreensOpened)
@@ -171,9 +193,12 @@ CSMRPlugin::~CSMRPlugin()
 	VsmrSmartGroundBridge::Shutdown();
 	VsmrCdm::Shutdown();
 	VsmrRampAgent::Shutdown();
+	VsmrDman::Shutdown();
 	VsmrVsid::Shutdown();
+	VsmrDatalinkBridge::Shutdown();
 	VsmrPluginBridge::Shutdown();
 	VsmrRdf::Stop();
+	VsmrNeoChat::UnregisterCommands();
 	PrepareDatalinkRuntimeForExit();
 	StopWeatherFetchWorker();
 	StopNetworkWorkers();
@@ -197,7 +222,9 @@ bool VsmrShutdownPlugin()
 	VsmrGroundState::ForgetAllAircraft();
 	VsmrCdm::Shutdown();
 	VsmrRampAgent::Shutdown();
+	VsmrDman::Shutdown();
 	VsmrVsid::Shutdown();
+	VsmrDatalinkBridge::Shutdown();
 	VsmrPluginBridge::Shutdown();
 	CSMRPlugin::PrepareDatalinkRuntimeForExit();
 	VsmrRdf::Stop();

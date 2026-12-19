@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 
 using VsmrDatalinkProtocol::EncodeUrlQueryComponent;
 using VsmrDatalinkProtocol::RedactSensitiveValue;
@@ -229,17 +230,17 @@ bool CSMRPlugin::WriteDiagnosticsReport(
 		std::filesystem::create_directories(diagnosticsDirectory, pathError);
 		if (pathError)
 		{
-			wchar_t temporaryPath[32768] = {};
+			std::vector<wchar_t> temporaryPath(32768, L'\0');
 			const DWORD length = ::GetTempPathW(
 				static_cast<DWORD>(std::size(temporaryPath)),
-				temporaryPath);
+				temporaryPath.data());
 			if (length == 0 || length >= std::size(temporaryPath))
 			{
 				error = "Unable to resolve a writable diagnostics folder.";
 				return false;
 			}
 			diagnosticsDirectory =
-				std::filesystem::path(temporaryPath) / "vSMR_Diagnostics";
+				std::filesystem::path(temporaryPath.data()) / "vSMR_Diagnostics";
 			pathError.clear();
 			std::filesystem::create_directories(
 				diagnosticsDirectory,
@@ -339,11 +340,13 @@ bool CSMRPlugin::WriteDiagnosticsReport(
 		report << "crash_report_directory="
 			<< singleLine(VsmrCrashReporter::GetReportDirectory()) << "\n";
 		report << "active_airport=" << singleLine(datalink.activeAirport) << "\n";
-		report << "cpdlc_connected=" << yesNo(datalink.connected) << "\n";
-		report << "cpdlc_connecting=" << yesNo(datalink.connecting) << "\n";
-		report << "cpdlc_polling=" << yesNo(datalink.pollInProgress) << "\n";
-		report << "cpdlc_has_protected_code=" << yesNo(datalink.hasPassword) << "\n";
-		report << "cpdlc_status=" << singleLine(datalink.statusMessage) << "\n";
+		report << "pdc_connected=" << yesNo(datalink.connected) << "\n";
+		report << "pdc_connecting=" << yesNo(datalink.connecting) << "\n";
+		report << "pdc_polling=" << yesNo(datalink.pollInProgress) << "\n";
+		report << "pdc_handled_by_dman=" << yesNo(datalink.yieldedToDman) << "\n";
+		report << "pdc_has_protected_key=" << yesNo(datalink.hasKey) << "\n";
+		report << "pdc_status=" << singleLine(datalink.statusMessage) << "\n";
+		report << "pdc_server=" << singleLine(datalink.serverUrl) << "\n";
 		report << "cdm_bridge_loaded=" << yesNo(datalink.cdmBridgeLoaded) << "\n";
 		report << "cdm_bridge_ready=" << yesNo(datalink.cdmBridgeReady) << "\n";
 		report << "network_workers=" << workerQueues.networkWorkers << "\n";

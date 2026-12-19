@@ -4,6 +4,7 @@
 #include "plugin/SmartGroundListLogic.hpp"
 #include "radar/RadarScreen.Registry.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
+#include "integrations/SmartGroundIntegration.hpp"
 #include "shared/TextUtils.hpp"
 
 namespace
@@ -31,6 +32,7 @@ bool CSMRPlugin::HandleSmartGroundRouteFunctionCall(int functionId, const char* 
     };
     if (functionId == TAG_FUNC_ROUTE_MENU)
     {
+        if (!VsmrSmartGroundBridge::IsEnabled()) return true;
         const auto flightPlan = FlightPlanSelectASEL();
         if (!flightPlan.IsValid()) return true;
         const char* raw = flightPlan.GetCallsign();
@@ -48,7 +50,7 @@ bool CSMRPlugin::HandleSmartGroundRouteFunctionCall(int functionId, const char* 
         std::lock_guard<std::mutex> guard(SmartGroundRouteActionsMutex);
         if (!SmartGroundRouteActions.Take(functionId, pending)) return false;
     }
-    if (pending.action == Action::Close) return true;
+    if (!VsmrSmartGroundBridge::IsEnabled() || pending.action == Action::Close) return true;
     // The initial click captured this aircraft; a later ASEL change must not
     // redirect either the popup input or a reset to another aircraft.
     const auto flightPlan = FlightPlanSelect(pending.callsign.c_str());

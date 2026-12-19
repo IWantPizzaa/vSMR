@@ -75,6 +75,7 @@ bool VsmrControlCenterBridgeImpl::Dispatch(
 		if (Callbacks.cancelPendingResources)
 			Callbacks.cancelPendingResources();
 		const bool configReloaded = Owner->ReloadConfig();
+		Owner->ClearAvisoGroupVisibilityChoices();
 		const bool avisoReloaded = Owner->ForceReloadAvisoGeoJson();
 		if (!configReloaded || !avisoReloaded)
 		{
@@ -256,8 +257,10 @@ bool VsmrControlCenterBridgeImpl::Dispatch(
 	{
 		const std::string resource =
 			RuntimeResourceFromType(envelope.type, envelope.payload);
+		const std::string path = envelope.payload != nullptr
+			? ReadString(*envelope.payload, "path") : "";
 		if (Callbacks.requestComputerLoad)
-			Callbacks.requestComputerLoad(resource, envelope.id);
+			Callbacks.requestComputerLoad(resource, envelope.id, path);
 		return true;
 	}
 	case VsmrBridgeAction::ResourceGithubLoad:

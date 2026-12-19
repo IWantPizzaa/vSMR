@@ -253,13 +253,20 @@ namespace
 			::ClientToScreen(view, &screenPoint);
 			Check(pointer.Resolve(screenPoint, view, frame, result) && result.x == 100 && result.y == 130,
 				"moving the frame preserves the calibrated radar origin", failures);
+			Check(!pointer.Resolve(screenPoint, view, otherFrame, result) &&
+				pointer.ResolveOwnedMessage(screenPoint, view, result) && result.x == 100 && result.y == 130,
+				"a radar-targeted first click maps correctly before Alt+Tab foreground activation", failures);
+			Check(!pointer.ResolveOwnedMessage(screenPoint, sibling, result) &&
+				!pointer.ResolveOwnedMessage(screenPoint, otherFrame, result),
+				"owned clicks never map a sibling radar view or another application", failures);
 			Check(!pointer.Resolve(screenPoint, sibling, frame, result) &&
 				!pointer.Resolve(screenPoint, otherFrame, frame, result) &&
 				!pointer.Resolve(screenPoint, view, otherFrame, result) &&
 				!pointer.Resolve(screenPoint, nullptr, frame, result),
 				"other views, covered radar and focus loss cannot retain hover", failures);
 			::DestroyWindow(view);
-			Check(!pointer.Resolve(screenPoint, view, frame, result),
+			Check(!pointer.Resolve(screenPoint, view, frame, result) &&
+				!pointer.ResolveOwnedMessage(screenPoint, view, result),
 				"destroyed radar window cannot retain hover", failures);
 		}
 		if (frame) ::DestroyWindow(frame);
@@ -336,6 +343,7 @@ namespace
 			const RECT viewport{ 13, 11, 77, 59 };
 			AvisoFeature feature;
 			feature.polygon = true;
+			feature.geometryPalettes = 3U;
 			feature.fillColor = Gdiplus::Color(255, 255, 255, 255);
 			feature.groupIds = { "surface" };
 			feature.minLongitude = feature.minLatitude = 0.25;
@@ -346,6 +354,8 @@ namespace
 			AvisoLabel label;
 			label.position = { 0.85, 0.5 };
 			label.text = L"O";
+			label.geometryPalettes = 3U;
+			label.standKey = "LFPG:B8";
 			label.groupIds = { "surface" };
 			label.textColor = Gdiplus::Color(255, 240, 40, 40);
 			request.labels = std::make_shared<const std::vector<AvisoLabel>>(std::vector<AvisoLabel>{label});
@@ -381,6 +391,33 @@ namespace
 				const auto settled = renderer.Draw(graphics, dc, viewport, request, paintBackground);
 				Check(settled.drawn && settled.cacheHit && !settled.buildAttempted && backgrounds == 0,
 					"Settled opaque AVISO reuses exact pixels without a background fill", failures);
+				::GdiFlush();
+				const std::vector<std::uint32_t> ordinaryPixels(canvas.Pixels(), canvas.Pixels() + 96 * 72);
+				request.highlightedStand = "LFPG:B8";
+				const auto highlighted = renderer.Draw(graphics, dc, viewport, request, paintBackground);
+				::GdiFlush();
+				Check(highlighted.drawn && highlighted.buildAttempted && !highlighted.cacheHit &&
+					!std::equal(ordinaryPixels.begin(), ordinaryPixels.end(), canvas.Pixels()),
+					"Selecting an arrival stand changes its native label pixels without panning", failures);
+				const auto steadyHighlight = renderer.Draw(graphics, dc, viewport, request, paintBackground);
+				Check(steadyHighlight.drawn && steadyHighlight.cacheHit,
+					"A stable arrival selection retains the warm native map cache", failures);
+				request.highlightedStand.clear();
+				const auto unselected = renderer.Draw(graphics, dc, viewport, request, paintBackground);
+				::GdiFlush();
+				Check(unselected.drawn && unselected.buildAttempted &&
+					std::equal(ordinaryPixels.begin(), ordinaryPixels.end(), canvas.Pixels()),
+					"Clearing arrival selection restores the original map pixels", failures);
+				request.colorPalette = "real";
+				const auto realView = renderer.Draw(graphics, dc, viewport, request, paintBackground);
+				::GdiFlush();
+				Check(realView.drawn && ::GetPixel(dc, 31, 35) == RGB(0, 0, 0) && renderer.LastVisibleLabelCount() == 0,
+					"Real excludes original-only geometry and labels instead of recoloring them", failures);
+				request.colorPalette = "dark";
+				const auto originalView = renderer.Draw(graphics, dc, viewport, request, paintBackground);
+				::GdiFlush();
+				Check(originalView.drawn && std::equal(ordinaryPixels.begin(), ordinaryPixels.end(), canvas.Pixels()),
+					"Returning to Dark restores the original geometry and label pixels", failures);
 				request.preciseProjection = mapping(8.25);
 				const auto moved = renderer.Draw(graphics, dc, viewport, request, paintBackground);
 				::GdiFlush();
@@ -455,12 +492,16 @@ namespace
 	{
 		Gdiplus::Bitmap bitmap(160, 100, PixelFormat32bppARGB);
 		Gdiplus::Graphics graphics(&bitmap);
+		Check(VsmrRendering::TagFontPixels(6) == 6 && VsmrRendering::TagFontPixels(5) == 6,
+			"tag font sizes are literal screen pixels with a six-pixel minimum", failures);
 		for (const char* preset : { "1080p", "2k", "4k" })
 		{
 			const double scale = VsmrRendering::ResolutionScale(preset);
-			Gdiplus::Font font(L"Arial", static_cast<Gdiplus::REAL>(10 * scale), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+			Gdiplus::Font font(L"Arial", static_cast<Gdiplus::REAL>(VsmrRendering::TagFontPixels(6)),
+				Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 			VsmrTagRendering::FontContext fonts(graphics, &font);
-			// Tag text and its mouse bounds scale without transforming the UI canvas.
+			Check(font.GetSize() == 6.0f, "resolution presets do not enlarge the configured tag font", failures);
+			// Tag hit bounds retain their resolution-scaled padding around literal-pixel text.
 			VsmrTagRendering::Layout layout;
 			layout.width = fonts.Measure("AFR123").Width;
 			layout.height = fonts.LineHeight();
@@ -471,7 +512,7 @@ namespace
 			options.tagCenter = {80, 50};
 			const CRect bounds = VsmrTagRendering::CalculateBounds(fonts, layout, options);
 			Check(bounds.Width() == layout.width + 2 * VsmrRendering::ScalePixels(1, scale),
-				"tag bounds include scaled padding around scaled text", failures);
+				"tag bounds include scaled padding around literal-pixel text", failures);
 			Gdiplus::Matrix transform;
 			graphics.GetTransform(&transform);
 			Check(transform.IsIdentity(), "aircraft text scaling leaves the UI canvas unchanged", failures);

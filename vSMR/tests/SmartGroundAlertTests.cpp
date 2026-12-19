@@ -16,6 +16,11 @@ std::vector<std::string> RunSmartGroundAlertTests(const std::filesystem::path& r
 	TagAlertState state;
 	expect(ResolveTagAlerts(state, {}).text.empty(), "Smart Ground has no tag band without an active alert");
 	state = { true, true, true, "afr123", "Aircraft envelopes may conflict." };
+	const auto sessionDisabled = ResolveTagAlerts(state, {}, false);
+	expect(sessionDisabled.text.empty() && sessionDisabled.tooltip.empty() && !sessionDisabled.warning,
+		"Disabled Smart Ground hides even previously cached collision and Off Track alerts");
+	expect(AppendTagAlertText("RWY INCURSION", sessionDisabled) == "RWY INCURSION",
+		"Disabling Smart Ground preserves independent RIMCAS alerts");
 	const auto both = ResolveTagAlerts(state, {});
 	expect(both.text == "SG COLL AFR123 | OFF TRACK" && both.warning, "Smart Ground displays both independently active alerts and the opposing callsign");
 	expect(AppendTagAlertText("NO TAXI CLR", both) == "NO TAXI CLR | SG COLL AFR123 | OFF TRACK", "Smart Ground preserves the existing RIMCAS alert band");

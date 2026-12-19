@@ -50,6 +50,7 @@ void CSMRRadar::OnFunctionCall(int FunctionId, const char * sItemString, POINT P
 	if (FunctionId == VSMR_GROUND_STATUS_SELECT)
 	{
 		const bool selectLineup = _stricmp(itemString, "Line Up") == 0;
+		const bool selectCrossing = _stricmp(itemString, "Cross") == 0;
 		const char* euroScopeStatus = nullptr;
 		if (_stricmp(itemString, "No Status") == 0)
 			euroScopeStatus = "NSTS";
@@ -57,6 +58,8 @@ void CSMRRadar::OnFunctionCall(int FunctionId, const char * sItemString, POINT P
 			euroScopeStatus = "STUP";
 		else if (_stricmp(itemString, "Push") == 0)
 			euroScopeStatus = "PUSH";
+		else if (selectCrossing)
+			euroScopeStatus = "TAXI";
 		else if (selectLineup)
 			// Written as a pair with the reserved assigned speed, so every client
 			// can tell a vSMR line up from a status set outside vSMR.
@@ -108,7 +111,7 @@ void CSMRRadar::OnFunctionCall(int FunctionId, const char * sItemString, POINT P
 		// assigned speed the other clients read back. A real speed assignment is
 		// left alone; only a reserved value is cleared.
 		const int sharedAssignedSpeed = VsmrGroundStateSync::AssignedSpeedForCategory(
-			selectLineup ? GroundStateCategory::Lnup : GroundStateCategory::Unknown);
+			selectCrossing ? GroundStateCategory::Cross : selectLineup ? GroundStateCategory::Lnup : GroundStateCategory::Unknown);
 		const int previousAssignedSpeed = assignedData.GetAssignedSpeed();
 		if (sharedAssignedSpeed != 0 && !VsmrGroundStateSync::CanWriteSharedState(previousAssignedSpeed))
 		{
@@ -198,45 +201,6 @@ void CSMRRadar::OnFunctionCall(int FunctionId, const char * sItemString, POINT P
 			setActiveAirport(airport);
 			RequestRefresh();
 		}
-		return;
-	}
-
-	if (FunctionId == RUNTIME_DATALINK_CALLSIGN_EDIT)
-	{
-		if (!hasItemString)
-			return;
-		const std::string callsign = NormalizeAirportInput(itemString);
-		const bool callsignValid =
-			!callsign.empty() &&
-			callsign.size() <= 16 &&
-			std::all_of(callsign.begin(), callsign.end(), [](unsigned char value)
-			{
-				return std::isalnum(value) != 0 || value == '_' || value == '-';
-			});
-		if (!callsignValid)
-		{
-			showConfigError("Enter a login callsign of 1 to 16 letters, numbers, underscores or hyphens.");
-			return;
-		}
-
-		CSMRPlugin* plugin = static_cast<CSMRPlugin*>(GetPlugIn());
-		if (plugin == nullptr)
-		{
-			showConfigError("The CPDLC service is unavailable.");
-			return;
-		}
-		std::string error;
-		if (!plugin->UpdateDatalinkControlSettings(
-			callsign,
-			"",
-			false,
-			error,
-			true))
-		{
-			showConfigError(error.c_str());
-			return;
-		}
-		RequestRefresh();
 		return;
 	}
 

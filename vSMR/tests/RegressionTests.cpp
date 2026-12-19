@@ -2,8 +2,11 @@
 #include <objidl.h>
 
 #include "aircraft/GroundState.hpp"
+#include "aircraft/Language.hpp"
 #include "aircraft/HoldingPoint.hpp"
+#include "aircraft/Released.hpp"
 #include "aviso/AvisoDocumentModel.hpp"
+#include "aviso/AvisoPalettePreference.hpp"
 #include "aviso/AvisoRunwayVisibility.hpp"
 #include "bootstrap/loader/RuntimeReleaseState.hpp"
 #include "config/RuntimeConfig.hpp"
@@ -16,12 +19,14 @@
 #include "integrations/VsidBridgeData.hpp"
 #include "integrations/ProxyBridgeSnapshot.hpp"
 #include "insets/TimerCountdownState.hpp"
+#include "insets/InsetSnapFeedback.hpp"
+#include "insets/InsetSnapGeometry.hpp"
 #include "insets/ProxyTimerState.hpp"
 #include "insets/AvisoViewportCenter.hpp"
-#include "datalink/PdcLogonSync.hpp"
 #include "datalink/ProxyDatalinkView.hpp"
 #include "insets/WeatherInsetLayout.hpp"
 #include "radar/RecentAirports.hpp"
+#include "radar/RuntimeMenuInputPolicy.hpp"
 #include "radar/DisplayModeVisibility.hpp"
 #include "radar/RadarScreenTypes.hpp"
 #include "radar/RadarGeometry.hpp"
@@ -44,6 +49,8 @@
 #include "AuditRegressionTests.hpp"
 #include "PluginBridgeTests.hpp"
 #include "TagColorRuleTests.hpp"
+#include "StandArrivalTests.hpp"
+#include "PinedeProtocolTests.hpp"
 #include "SmartGroundAlertTests.hpp"
 #include "SmartGroundOverlayTests.hpp"
 #include "SmartGroundReplayTests.hpp"
@@ -69,6 +76,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -85,6 +93,40 @@ namespace
 
 		++FailureCount;
 		std::cerr << "FAILED: " << name << '\n';
+	}
+
+	void TestAirportPaletteAndEditorInput()
+	{
+		// A previously saved Dark choice wins even when the bundled airport
+		// default was changed to Real after that ASR was written.
+		Expect(VsmrAvisoPalettePreference::InitialPalette("dark", "real") == "dark",
+			"saved AVISO palette takes priority over a newer airport default");
+		Expect(VsmrAvisoPalettePreference::InitialPalette(nullptr, "real") == "real" &&
+			VsmrAvisoPalettePreference::InitialPalette("", "light") == "light",
+			"new AVISO views use the configured airport palette");
+		Expect(VsmrAvisoPalettePreference::ForAirport("real", nullptr, "light") == "real" &&
+			VsmrAvisoPalettePreference::ForAirport("", "real", "light") == "real" &&
+			VsmrAvisoPalettePreference::ForAirport("", nullptr, "light") == "light",
+			"returning to an airport restores its own palette before using its default");
+		Expect(VsmrRuntimeMenuInput::IsRepeatedWindowOpen(1200, 1000, 500) &&
+			!VsmrRuntimeMenuInput::IsRepeatedWindowOpen(1600, 1000, 500) &&
+			!VsmrRuntimeMenuInput::IsRepeatedWindowOpen(1200, 0, 500),
+			"runtime editors open once per double-click interval");
+		for (const auto id : { "runtime.airport",
+			"runtime.datalink.credentials", "runtime.preset.rename", "runtime.button.control-center" })
+		{
+			Expect(VsmrRuntimeMenuInput::NeedsHostClickContext(id) &&
+				VsmrRuntimeMenuInput::OpensWindow(id),
+				std::string("runtime window requires EuroScope's click context: ") + id);
+		}
+		Expect(VsmrRuntimeMenuInput::NeedsHostClickContext("runtime.cdm.airport.LFPG") &&
+			!VsmrRuntimeMenuInput::OpensWindow("runtime.cdm.airport.LFPG") &&
+			VsmrRuntimeMenuInput::NeedsHostClickContext("runtime.cdm.capacity"),
+			"CDM command actions use EuroScope's screen-object callback and host window context");
+		Expect(VsmrRuntimeMenuInput::NeedsHostClickContext("runtime.vsid.sync") &&
+			!VsmrRuntimeMenuInput::OpensWindow("runtime.vsid.sync") &&
+			!VsmrRuntimeMenuInput::NeedsHostClickContext("runtime.datalink.poll"),
+			"host command-line actions use EuroScope's click context without window debouncing");
 	}
 
 	std::string ReadTextFile(const std::filesystem::path& path)
@@ -310,6 +352,31 @@ namespace
 		AssignedData rejected;
 		rejected.reject = true;
 		Expect(!VsmrGroundStateSync::SetTaxiForHoldingPoint(rejected) && rejected.status == "PUSH" && rejected.scratchpad == "KEEP", "rejected HP Taxi is not reported as successful");
+		Expect(VsmrRimcasLogic::RunwayHalfWidth("LFLB", "18", "36") == 22.5f &&
+			VsmrRimcasLogic::RunwayHalfWidth("LFLB", "18L", "36R") == 30.0f,
+			"LFLB paved and grass runway footprints use their distinct published widths");
+		Expect(55.0 > VsmrRimcasLogic::RunwayHalfWidth("LFLB", "18", "36") &&
+			VsmrRimcasLogic::RunwayHalfWidth("LFPG", "08L", "26R") == 92.5f,
+			"LFLB parallel taxiway is outside occupancy without changing other airport corridors");
+		Expect(VsmrTargetRoleLogic::HasUnknownAirportGroundRole(false, true, true, false, false),
+			"LFNM-to-LSZH at LFMN is an unknown local role and uses the gray palette");
+		Expect(!VsmrTargetRoleLogic::HasUnknownAirportGroundRole(false, true, true, true, false) &&
+			!VsmrTargetRoleLogic::HasUnknownAirportGroundRole(false, true, true, false, true) &&
+			!VsmrTargetRoleLogic::HasUnknownAirportGroundRole(true, true, true, false, false) &&
+			!VsmrTargetRoleLogic::HasUnknownAirportGroundRole(false, false, true, false, false),
+			"valid local flights, airborne traffic and uncorrelated targets retain their configured palettes");
+		Expect(classifyGroundStateWithSharedState("TAXI", 10, true, 11) == GroundStateCategory::Cross &&
+			classifyGroundStateWithSharedState("NSTS", 10, false, 11) == GroundStateCategory::Nsts,
+			"Cross is shared through TAXI plus reserved marker and revoked by a foreign status change");
+		Expect(VsmrRimcasLogic::IsRunwayEntryAuthorized(GroundStateCategory::Cross) &&
+			!VsmrRimcasLogic::IsRunwayEntryAuthorized(GroundStateCategory::Taxi),
+			"only an explicit crossing clearance suppresses runway incursion, ordinary taxi does not");
+		Expect(VsmrLanguage::Read("PBN/A1 RMK/TCAS /fr") == "/FR" &&
+			VsmrLanguage::Read("RMK/EN") == "/EN" && VsmrLanguage::Read("REG/FRENCH /FRA").empty(),
+			"language reads only complete markers from shared flight plan remarks");
+		Expect(VsmrLanguage::Write("PBN/A1 RMK/TCAS /EN HP/N4", "/FR") == "PBN/A1 RMK/TCAS HP/N4 /FR" &&
+			VsmrLanguage::Write("/FR /EN RMK/TCAS", "") == "RMK/TCAS",
+			"language replacement and clear preserve PBN, holding point and unrelated remarks");
 		Expect(classifyGroundState("ST-UP", 0, false) == GroundStateCategory::Stup, "ground state startup alias");
 		Expect(classifyGroundState("P/B", 3, false) == GroundStateCategory::Push, "ground state push alias");
 		Expect(classifyGroundState("LINE UP", 0, true) == GroundStateCategory::Lnup, "ground state lineup alias");
@@ -435,6 +502,72 @@ namespace
 		Expect(VsmrHoldingPoint::Read(replaced) == "A3", "holding point reads synchronized marker");
 		Expect(VsmrHoldingPoint::Write(replaced, "A3") == replaced, "holding point write is idempotent");
 		Expect(VsmrHoldingPoint::Write(replaced, "") == "RMK OTHER", "holding point None removes the marker");
+	}
+
+	void TestReleasedRemarks()
+	{
+		Expect(VsmrReleased::IsReleaseTime("0000") && VsmrReleased::IsReleaseTime("2359") &&
+			VsmrReleased::IsReleaseTime("1432"), "released time accepts every UTC HHMM");
+		Expect(!VsmrReleased::IsReleaseTime("2400") && !VsmrReleased::IsReleaseTime("1260") &&
+			!VsmrReleased::IsReleaseTime("143") && !VsmrReleased::IsReleaseTime("14321") &&
+			!VsmrReleased::IsReleaseTime("14:3") && !VsmrReleased::IsReleaseTime("") &&
+			!VsmrReleased::IsReleaseTime("-123"), "released time rejects out-of-range, short, long and non-digit values");
+		std::tm utc{};
+		utc.tm_hour = 7; utc.tm_min = 5;
+		Expect(VsmrReleased::FormatReleaseTime(utc) == "0705", "released time is zero-padded HHMM");
+		utc.tm_hour = 23; utc.tm_min = 59;
+		Expect(VsmrReleased::FormatReleaseTime(utc) == "2359", "released time formats the last minute of the day");
+		utc.tm_hour = 24;
+		Expect(VsmrReleased::FormatReleaseTime(utc).empty(), "released time refuses an invalid clock");
+
+		Expect(VsmrReleased::Read("").empty() && VsmrReleased::Read("PBN/A1 RMK/TCAS VSMRHP/A3").empty(),
+			"no VSMRREL/ token means not released, a holding point is not a release");
+		Expect(VsmrReleased::Read("PBN/A1 VSMRHP/A3 VSMRREL/1432 RMK/TCAS") == "1432",
+			"released reads the token among other remarks");
+		Expect(VsmrReleased::Read("vsmrrel/0915") == "0915", "released marker is case-insensitive");
+		Expect(VsmrReleased::Read("VSMRREL/2460").empty() && VsmrReleased::Read("VSMRREL/").empty() &&
+			VsmrReleased::Read("VSMRREL/14321").empty() && VsmrReleased::Read("VSMRREL/ABCD").empty() &&
+			VsmrReleased::Read("XVSMRREL/1432").empty() && VsmrReleased::Read("VSMRREL 1432").empty(),
+			"a malformed token does not read as released");
+		Expect(VsmrReleased::Read("VSMRREL/1000 VSMRREL/1005") == "1005", "the newest of duplicate tokens wins");
+
+		const std::string released = VsmrReleased::Write("PBN/A1 VSMRREL/0900 VSMRHP/A3 VSMRREL/99 RMK/TCAS", "1432");
+		Expect(released == "PBN/A1 VSMRHP/A3 RMK/TCAS VSMRREL/1432",
+			"writing replaces every current and malformed token and keeps the holding point and other remarks");
+		Expect(VsmrReleased::Read(released) == "1432" && VsmrHoldingPoint::Read(released) == "A3",
+			"released and holding point tokens coexist");
+		Expect(VsmrReleased::Write(released, "1432") == released, "released write is idempotent");
+		Expect(VsmrReleased::Write("", "0001") == "VSMRREL/0001", "released write on empty remarks");
+		Expect(VsmrReleased::Write(released, "") == "PBN/A1 VSMRHP/A3 RMK/TCAS", "un-release removes the token");
+		Expect(VsmrReleased::Write("RMK/TCAS VSMRREL/ABCD", "") == "RMK/TCAS", "un-release also removes a malformed token");
+		Expect(VsmrReleased::Write("RMK/TCAS", "2500") == "RMK/TCAS", "an invalid time is never written");
+		Expect(VsmrHoldingPoint::Write(released, "B2") == "PBN/A1 RMK/TCAS VSMRREL/1432 VSMRHP/B2",
+			"a holding point change keeps the released token");
+
+		Expect(VsmrReleased::DecideToggle(true, true) == VsmrReleased::ToggleAction::Unrelease &&
+			VsmrReleased::DecideToggle(true, false) == VsmrReleased::ToggleAction::Unrelease,
+			"un-release never touches the ASRT, with or without one");
+		Expect(VsmrReleased::DecideToggle(false, true) == VsmrReleased::ToggleAction::Release,
+			"releasing a ready flight only writes the token");
+		Expect(VsmrReleased::DecideToggle(false, false) == VsmrReleased::ToggleAction::ReadyThenRelease,
+			"releasing a flight without ASRT makes it ready through CDM first");
+
+		VsmrReleased::ClearPending();
+		VsmrReleased::RememberPending("afr 123", "1432");
+		Expect(VsmrReleased::Resolve("AFR123", "RMK/TCAS") == "1432",
+			"a local release stays visible until EuroScope echoes the remarks");
+		Expect(VsmrReleased::KnownCallsigns() == std::vector<std::string>({ "AFR123" }),
+			"a released callsign is kept for the airborne cleanup");
+		Expect(VsmrReleased::Resolve("AFR123", "RMK/TCAS VSMRREL/1432") == "1432" &&
+			VsmrReleased::Resolve("AFR123", "RMK/TCAS").empty(),
+			"once echoed, the synchronized remarks decide, including another controller's removal");
+		Expect(VsmrReleased::KnownCallsigns().empty(), "an un-released callsign leaves the cleanup list");
+		VsmrReleased::RememberPending("AFR123", "");
+		Expect(VsmrReleased::Resolve("AFR123", "VSMRREL/1432").empty(), "a local un-release stays visible while syncing");
+		VsmrReleased::ForgetPending("AFR123");
+		Expect(VsmrReleased::Resolve("AFR123", "VSMRREL/1432") == "1432", "a forgotten flight reads its remarks again");
+		VsmrReleased::ClearPending();
+		Expect(VsmrReleased::KnownCallsigns().empty(), "clearing pending state empties the cleanup list");
 	}
 
 	void TestTagTokens()
@@ -724,7 +857,7 @@ namespace
 		std::map<std::string, std::string> tokens;
 		VsmrCdm::AddTagTokens(tokens, &data);
 		Expect(
-			tokens["ready_startup"] == "RDY" &&
+			tokens["ready_startup"] == "RLD" &&
 			tokens["tobt"] == "0705" &&
 			tokens["tsat"] == "0710" &&
 			tokens["ttot"] == "0720" &&
@@ -737,7 +870,7 @@ namespace
 			"selected CDM bridge fields use concise public tag tokens");
 		VsmrCdm::AddTagTokens(tokens, nullptr);
 		Expect(
-			tokens["ready_startup"] == "RDY" &&
+			tokens["ready_startup"] == "RLD" &&
 			tokens["tobt"].empty() &&
 			tokens.find("cdm_deice") == tokens.end(),
 			"missing CDM bridge data keeps the red Ready Start-up indicator visible");
@@ -762,6 +895,17 @@ namespace
 		Expect(!VsmrRimcasLogic::IsRunwayOccupancyMonitored(false, false), "RIMCAS ignores disabled runway");
 		Expect(VsmrRimcasLogic::HasApproachingConflict(1), "RIMCAS detects occupied approach conflict");
 		Expect(!VsmrRimcasLogic::HasApproachingConflict(0), "RIMCAS accepts empty runway");
+		using VsmrRimcasLogic::ResolveRunwayMovementState;
+		Expect(ResolveRunwayMovementState("TAXI", 10, "TAXI", 10, true, 70, true) == GroundStateCategory::Lnup,
+			"RIMCAS keeps an on-runway lineup clearance after the tag airborne speed threshold");
+		Expect(ResolveRunwayMovementState("TAXI", 10, "TAXI", 10, true, 70, false) == GroundStateCategory::Taxi,
+			"RIMCAS does not extend an old lineup marker off the runway");
+		Expect(ResolveRunwayMovementState("TAXI", 0, "DEPA", 0, true, 25, true) == GroundStateCategory::Depa,
+			"RIMCAS follows the visible departure status during a flight-plan handle mismatch");
+		Expect(ResolveRunwayMovementState("DEPA", 0, "TAXI", 0, true, 25, true) == GroundStateCategory::Taxi,
+			"RIMCAS does not suppress an incursion when the visible status changes back to taxi");
+		Expect(ResolveRunwayMovementState("DEPA", 0, "", 0, true, 25, true) == GroundStateCategory::Depa,
+			"RIMCAS retains the correlated departure status if the selected plan has no status");
 	}
 
 	void TestTargetRoleThresholds()
@@ -778,32 +922,6 @@ namespace
 		Expect(
 			VsmrTargetRoleLogic::IsAirborneForTagRole(false, 51),
 			"departure above 50 kt remains airborne");
-	}
-
-	void TestPdcLogonSynchronization()
-	{
-		PdcLogonSync sync;
-		for (int facility : { 2, 3, 4 })
-			Expect(sync.Resolve(true, facility, "LFPG_N_TWR", 1) == "LFPG",
-				"single AVISO logon follows delivery, ground and tower position airport");
-		Expect(sync.Resolve(true, 4, "lfbo_twr", 1) == "LFBO", "logon ICAO is normalized");
-		for (int facility : { 0, 1, 5, 6 })
-			Expect(sync.Resolve(true, facility, "LFPG_APP", 1).empty(),
-				"observer, FSS, approach and center positions do not synchronize PDC logon");
-		Expect(sync.Resolve(false, 4, "LFPG_TWR", 1).empty(), "disconnected positions do not synchronize");
-		for (std::size_t count : { 0U, 2U, 3U })
-			Expect(sync.Resolve(true, 4, "LFPG_TWR", count).empty(), "only one AVISO context permits synchronization");
-		for (const char* position : { "", "LFPG", "LFPG-TWR", "LFP_TWR", "12PG_TWR" })
-			Expect(sync.Resolve(true, 4, position, 1).empty(), "invalid position airport prefixes are rejected");
-		Expect(sync.Resolve(true, 4, "LFSB_TWR", 1) == "LFSB", "position changes synchronize before manual edit");
-		sync.MarkManualEdit();
-		Expect(sync.Resolve(true, 4, "LFBO_TWR", 1).empty(), "manual edit locks logon synchronization");
-		(void)sync.Resolve(false, 4, "LFBO_TWR", 1);
-		Expect(sync.Resolve(true, 3, "LFPG_GND", 1).empty(), "manual override survives network reconnects");
-		(void)sync.Resolve(true, 4, "LFBO_TWR", 2);
-		Expect(sync.Resolve(true, 4, "LFBO_TWR", 1).empty(), "closing other AVISOs does not clear manual override");
-		PdcLogonSync newSession;
-		Expect(newSession.Resolve(true, 4, "LFBO_TWR", 1) == "LFBO", "a new plugin session permits synchronization again");
 	}
 
 	void TestAvisoViewportCenters()
@@ -1388,6 +1506,31 @@ namespace
 			"METAR parser handles CAVOK and negative temperatures");
 	}
 
+	void TestAtisFeed()
+	{
+		std::vector<VsmrWeather::AtisSnapshot> atis;
+		const std::string feed = R"([{"callsign":"LFPG_D_ATIS","atis_code":"B","frequency":"127.455"},{"callsign":"LFPG_ATIS","atis_code":"A","frequency":"125.125"},{"callsign":"LFPG_A_ATIS","atis_code":"B","frequency":"124.250"},{"callsign":"LFLL_ATIS","atis_code":"C","frequency":"126.180"},{"callsign":"BAD_ATIS","atis_code":"D"}])";
+		Expect(VsmrWeather::ParseAtisFeed(feed, atis, std::time(nullptr)),
+			"official ATIS feed parses without touching METAR snapshots");
+		Expect(atis.size() == 2 && atis[0].icao == "LFLL" && atis[0].information == "C" &&
+			atis[1].icao == "LFPG" && atis[1].information == "A/B" &&
+			atis[1].frequencyMHz == "125.125",
+			"ATIS letters are airport-scoped, deduplicated and prefer the airport-wide frequency");
+		VsmrWeather::ReplaceAtis(atis);
+		VsmrWeather::AtisSnapshot selected;
+		Expect(VsmrWeather::TryGetAtis("lfpg", selected) && selected.information == "A/B",
+			"Weather can read the currently published airport ATIS");
+		Expect(!VsmrWeather::ParseAtisFeed("not JSON", atis),
+			"invalid ATIS feed cannot clear valid cached information");
+		Expect(VsmrWeather::TryGetAtis("LFPG", selected),
+			"previous ATIS remains available after a malformed response");
+		Expect(VsmrWeather::ParseAtisFeed("[]", atis) && atis.empty(),
+			"a valid empty feed explicitly reports no online ATIS");
+		VsmrWeather::ReplaceAtis(atis);
+		Expect(!VsmrWeather::TryGetAtis("LFPG", selected),
+			"offline ATIS is removed from the Weather panel");
+	}
+
 
 
 	void TestSharedRenderingProjectIntegration(const std::filesystem::path& repositoryRoot)
@@ -1656,6 +1799,17 @@ void TestRunwayVisibilityRules(const std::filesystem::path& repositoryRoot)
 	RestoreRunwayVisibilityChoices(reloadedGroups, memory);
 	Expect(reloadedGroups[0].visible && !reloadedGroups[1].visible,
 		"Reloaded map groups restore remembered manual choices rather than their file defaults");
+	RunwayVisibilityMemory ordinaryGroupMemory;
+	ordinaryGroupMemory.manualVisibility["custom"] = false;
+	auto ordinaryReload = groups;
+	RestoreRunwayVisibilityChoices(ordinaryReload, ordinaryGroupMemory);
+	Expect(!ordinaryReload[2].visible,
+		"Control Center reload restores a manually hidden group without a runway rule");
+	ApplyRunwayVisibilityRules(nullptr, activity, ordinaryReload, error, nullptr, &ordinaryGroupMemory);
+	ordinaryReload[2].visible = true;
+	RestoreRunwayVisibilityChoices(ordinaryReload, ordinaryGroupMemory);
+	Expect(!ordinaryReload[2].visible,
+		"Airports without runway rules keep ordinary manual group choices across reloads");
 	std::map<std::string, RunwayVisibilityMemory> airportMemories;
 	airportMemories["LFPG"] = memory;
 	ApplyRunwayVisibilityRules(nullptr, activity, reloadedGroups, error, nullptr, &airportMemories["LFBO"]);
@@ -1727,6 +1881,7 @@ void TestWeatherInsetLayout()
 	VsmrWeather::Snapshot weather;
 	Expect(VsmrWeather::ParseReport("LFPG", "LFPG 041200Z 03009KT CAVOK 18/09 Q1027", weather), "parse compact METAR fixture");
 	Expect(CompactText("LFPG", weather) == "LFPG 03009KT Q1027", "compact METAR contains only ICAO, wind and QNH");
+	Expect(CompactText("LFPG", weather, "A") == "LFPG ATIS A 03009KT Q1027", "compact Weather shows the ATIS information letter");
 	weather.windVariable = true;
 	weather.hasWindGust = true;
 	weather.windGustKnots = 22;
@@ -1764,6 +1919,66 @@ void TestWeatherInsetLayout()
 	const auto clipped = AnchorContent(Layout::CornerBottomRight, minimum, tinyBounds, 15);
 	Expect(clipped.left == 0 && clipped.top == 15 && clipped.right == 100 && clipped.bottom == 30,
 		"weather stays inside a host smaller than its preferred minimum");
+}
+
+void TestInsetSnapFeedback()
+{
+	using namespace VsmrInsetSnap;
+	Feedback cue;
+	constexpr std::uint64_t start = 1000;
+	cue.SetTarget(true, 1, start);
+	Expect(cue.CanSnap(start) && cue.Opacity(start) == 0.0f && cue.NeedsTimer(start),
+		"new edge arms snap while its blue cue begins transparent");
+	Expect(cue.Opacity(start + FadeMilliseconds / 2) > 0.0f &&
+		cue.Opacity(start + FadeMilliseconds / 2) < 1.0f &&
+		cue.Opacity(start + FadeMilliseconds) == 1.0f,
+		"snap cue eases into its full rectangle");
+	cue.SetTarget(true, 1, start + HoldMilliseconds - 1);
+	Expect(cue.CanSnap(start + HoldMilliseconds - 1),
+		"repeated drag callbacks at the same edge do not restart its dwell time");
+	Expect(!cue.CanSnap(start + HoldMilliseconds) && cue.Opacity(start + HoldMilliseconds) == 1.0f &&
+		cue.Opacity(start + HoldMilliseconds + FadeMilliseconds / 2) < 1.0f &&
+		cue.Opacity(start + HoldMilliseconds + FadeMilliseconds) == 0.0f,
+		"holding at an edge dismisses both snap and the cue with a reverse fade");
+	cue.SetTarget(true, 1, start + HoldMilliseconds + FadeMilliseconds + 1);
+	Expect(!cue.CanSnap(start + HoldMilliseconds + FadeMilliseconds + 1),
+		"remaining on the edge cannot rearm an expired snap");
+	cue.SetTarget(false, 0, start + HoldMilliseconds + FadeMilliseconds + 2);
+	cue.SetTarget(true, 1, start + HoldMilliseconds + FadeMilliseconds + 3);
+	Expect(cue.CanSnap(start + HoldMilliseconds + FadeMilliseconds + 3),
+		"leaving and reentering the edge permits a fresh snap");
+	cue.SetTarget(false, 0, start + HoldMilliseconds + FadeMilliseconds + 3 + FadeMilliseconds / 2);
+	Expect(!cue.CanSnap(start + HoldMilliseconds + FadeMilliseconds + 3 + FadeMilliseconds / 2) &&
+		cue.Opacity(start + HoldMilliseconds + FadeMilliseconds + 3 + FadeMilliseconds / 2) > 0.0f &&
+		cue.Opacity(start + HoldMilliseconds + FadeMilliseconds + 3 + FadeMilliseconds * 3 / 2) == 0.0f,
+		"leaving an edge fades out the current cue instead of snapping");
+	cue.SetTarget(true, 2, start + 2000);
+	Expect(cue.CanSnap(start + 2000), "another edge starts a new snap opportunity");
+	cue.Reset();
+	Expect(!cue.CanSnap(start + 2000) && !cue.NeedsTimer(start + 2000),
+		"ending the drag clears the cue and its refresh timer");
+}
+
+void TestInsetSnapGeometry()
+{
+	using namespace VsmrInsetSnap;
+	constexpr Frame bounds{0, 0, 1200, 800};
+	constexpr int edge = 28;
+	constexpr int corner = 48;
+	Expect(EdgeForFrame({300, 200, 700, 500}, bounds, edge, corner) == Edge::None,
+		"AVISO stays floating while every frame edge is distant from the viewport");
+	Expect(EdgeForFrame({300, 20, 700, 320}, bounds, edge, corner) == Edge::Top &&
+		EdgeForFrame({300, 480, 700, 780}, bounds, edge, corner) == Edge::Bottom,
+		"AVISO top and bottom frame borders trigger snap independently of the grab point");
+	Expect(EdgeForFrame({20, 200, 420, 500}, bounds, edge, corner) == Edge::Left &&
+		EdgeForFrame({780, 200, 1180, 500}, bounds, edge, corner) == Edge::Right,
+		"AVISO side borders trigger snap independently of the grab point");
+	Expect(EdgeForFrame({40, 40, 440, 340}, bounds, edge, corner) == Edge::TopLeft &&
+		EdgeForFrame({760, 460, 1160, 760}, bounds, edge, corner) == Edge::BottomRight,
+		"AVISO frame corner proximity retains corner snap priority");
+	Expect(EdgeForFrame({0, 200, 1200, 500}, bounds, edge, corner) == Edge::Left &&
+		EdgeForFrame({15, 200, 1200, 500}, bounds, edge, corner) == Edge::Right,
+		"an inset near both sides chooses the closer frame border");
 }
 
 void TestSharedTimerCountdowns()
@@ -1808,16 +2023,28 @@ void TestRdfCallAcknowledgements()
 	VsmrRdf::TransmissionState calls;
 	constexpr std::int64_t ground = 121800000;
 	constexpr std::int64_t tower = 119250000;
+	const std::set<std::int64_t> groundOnly{ ground };
+	const std::set<std::int64_t> towerOnly{ tower };
+	const std::set<std::int64_t> anotherFrequency{ 123000000 };
 	Expect(!calls.End("AFR101", ground), "RDF ignores an unmatched transmission end");
 	Expect(calls.Begin("AFR101", ground) && calls.Begin("EZY202", ground) &&
 		calls.Begin("BAW303", tower) && calls.PendingCalls().size() == 3 && calls.ActiveCalls().size() == 3,
 		"RDF remembers three simultaneous speakers independently across frequencies");
 	Expect(calls.End("AFR101", ground) && calls.IsPending("AFR101"),
 		"RDF retains even a short call after reception ends before the next UI tick");
+	Expect(calls.IsPending("AFR101", groundOnly) && !calls.IsPending("AFR101", towerOnly) &&
+		!calls.IsPending("AFR101", anotherFrequency) && calls.PendingCalls(towerOnly).size() == 1 &&
+		calls.Transmitting(groundOnly).size() == 1 && calls.Transmitting(towerOnly).size() == 1,
+		"RDF displays only calls heard on this EuroScope instance's open receive frequencies");
 	Expect(calls.Acknowledge("EZY202") && !calls.IsPending("EZY202") && calls.ActiveCalls().count("EZY202") == 1,
 		"RDF reset acknowledges only selected speaker and never hides its live ring");
 	Expect(!calls.Begin("EZY202", ground) && calls.Begin("EZY202", tower) && !calls.IsPending("EZY202"),
 		"RDF duplicate or second receiver does not relatch an acknowledged ongoing call");
+	Expect(calls.Begin("BAW303", ground) && calls.IsPending("BAW303", groundOnly) &&
+		calls.IsPending("BAW303", towerOnly),
+		"A pending call is attributed to a second receiver without forgetting its first frequency");
+	Expect(calls.End("BAW303", ground) && calls.IsPending("BAW303", groundOnly),
+		"RDF retains the received frequency after reception ends");
 	Expect(calls.End("EZY202", ground) && calls.ActiveCalls().count("EZY202") == 1 &&
 		!calls.End("EZY202", ground) && !calls.End("EZY202", 123000000),
 		"RDF receiver end and unknown ends do not stop another active receiver");
@@ -1844,10 +2071,6 @@ int RunProxyChild(const std::wstring& identity, const std::wstring& mode)
 		if (!view.Open(identity)) return 60;
 		view.Poll();
 		return view.remote && view.connected && !view.connecting && view.logon == "LFPG" && view.Flags("TEST123") == 3 ? 0 : 61;
-	}
-	if (mode == L"hoppie-busy") {
-		VsmrProcessSync::Mutex lease;
-		return lease.Open(L"Hoppie", identity) && !lease.Lock(0) ? 0 : 62;
 	}
 	if (mode == L"bridge-read") {
 		ProxyBridgeSnapshot bridge;
@@ -1957,17 +2180,43 @@ void TestProxyProcesses(const std::filesystem::path& repositoryRoot)
 	Expect(timers.Poll(::GetTickCount64(), snapshot, alarm) && snapshot.Expired(2) && !alarm, "Other instance sees expired timer without replaying the alarm");
 	VsmrProcessSync::Mutex mutex;
 	Expect(mutex.Open(L"Test", identity) && mutex.Lock(), "Cross-process test mutex locks");
-	Expect(spawn(identity, L"mutex-busy", child) && finish(child), "A second process cannot enter a held writer/Hoppie mutex");
+	Expect(spawn(identity, L"mutex-busy", child) && finish(child), "A second process cannot enter a held writer mutex");
 	mutex.Unlock();
 	ProxyRdfState rdf;
 	Expect(rdf.Open(identity) && rdf.BecomePublisher(), "Shared RDF state elects the test publisher");
 	rdf.SetConnected(true);
 	Expect(rdf.Event("TEST123", 121700000, true) && rdf.Pending("TEST123"), "RDF reception is pending in shared state");
+	Expect(rdf.Pending("TEST123", { 121700000 }) && !rdf.Pending("TEST123", { 119250000 }) &&
+		rdf.PendingCalls({ 121700000 }).size() == 1 && rdf.PendingCalls({ 119250000 }).empty() &&
+		rdf.Transmitting({ 121700000 }).size() == 1 && rdf.Transmitting({ 119250000 }).empty(),
+		"Proxy RDF reports TX only on a frequency opened in this EuroScope instance");
 	Expect(spawn(identity, L"rdf-reset", child) && finish(child) && !rdf.Pending("TEST123") && rdf.Transmitting().size() == 1,
 		"Reset from the second process clears TX everywhere without ending live reception");
 	Expect(spawn(identity, L"rdf-deny-write", child) && finish(child), "A follower process cannot duplicate a publisher's audio event");
 	Expect(rdf.Event("TEST123", 121700000, false) && rdf.Event("TEST123", 121700000, true) && rdf.Pending("TEST123"),
 		"A genuinely new transmission reactivates TX after cross-process reset");
+	{
+		ProxyRdfState boundedRdf;
+		Expect(boundedRdf.Open(identity + L"-rdf-pending-capacity") && boundedRdf.BecomePublisher(),
+			"Shared RDF history-capacity test has its own publisher");
+		boundedRdf.SetConnected(true);
+		constexpr std::int64_t ongoingFrequency = 121700000;
+		Expect(boundedRdf.Event("MIX123", ongoingFrequency, true),
+			"RDF keeps an original receiver active while other frequencies cycle");
+		for (int index = 0; index < 24; ++index) {
+			const std::int64_t frequency = 118000000 + static_cast<std::int64_t>(index) * 5000;
+			Expect(boundedRdf.Event("MIX123", frequency, true) &&
+				boundedRdf.Pending("MIX123", { frequency }) &&
+				boundedRdf.Transmitting({ frequency }).size() == 1 &&
+				boundedRdf.Event("MIX123", frequency, false) &&
+				boundedRdf.Pending("MIX123", { frequency }) &&
+				boundedRdf.Transmitting({ frequency }).empty(),
+				"RDF bounds pending frequency history while retaining the latest receiver");
+		}
+		Expect(boundedRdf.Pending("MIX123", { ongoingFrequency }) &&
+			boundedRdf.Transmitting({ ongoingFrequency }).size() == 1,
+			"RDF never evicts a still-active receiver when pending history fills");
+	}
 	Expect(spawn(identity, L"mutex-abandon", child) && finish(child) && mutex.Lock(), "An abandoned inter-process lease recovers after owner process exit");
 	mutex.Unlock();
 	{
@@ -1998,8 +2247,6 @@ void TestProxyProcesses(const std::filesystem::path& repositoryRoot)
 		Expect(primary.Open(identity), "Primary CPDLC display channel opens");
 		primary.Publish(true, false, false, "LFPG", {{"TEST123", 3}});
 		Expect(spawn(identity, L"datalink-read", child) && finish(child), "Secondary sees CPDLC demand/standby flags and primary connection state without credentials");
-		VsmrProcessSync::Mutex hoppie;
-		Expect(hoppie.Open(L"Hoppie", identity) && hoppie.Lock(0) && spawn(identity, L"hoppie-busy", child) && finish(child), "Second process cannot consume Hoppie messages for a logon already leased by the primary");
 	}
 	const auto root = std::filesystem::temp_directory_path() / (L"vSMR-proxy-tests-" + identity);
 	try {
@@ -2041,6 +2288,8 @@ int wmain(int argc, wchar_t** argv)
 	TestSharedTimerCountdowns();
 	TestProxyProcesses(repositoryRoot);
 	TestWeatherInsetLayout();
+	TestInsetSnapFeedback();
+	TestInsetSnapGeometry();
 	TestRunwayVisibilityRules(repositoryRoot);
 	TestZoomDiagnostics();
 	for (const std::string& failure : RunPerformanceDiagnosticsTests())
@@ -2053,16 +2302,20 @@ int wmain(int argc, wchar_t** argv)
 	TestRapidJsonUtilities();
 	TestJsonInputLimitBoundaries();
 	TestHoldingPointRemarks();
+	TestReleasedRemarks();
 	TestTagTokens();
 	TestVsidBridgeData();
 	TestRecentAirports();
+	TestAirportPaletteAndEditorInput();
 	TestCdmBridgeData();
 	TestRimcasRules();
 	TestTargetRoleThresholds();
 	TestDisplayModeStatusVisibility();
 	TestAvisoViewportCenters();
-	TestPdcLogonSynchronization();
+	for (const std::string& failure : RunPinedeProtocolTests())
+		Expect(false, failure);
 	TestWeatherParsing();
+	TestAtisFeed();
 	TestRuntimeReleaseLifecycle();
 	for (const std::string& failure : RunAvisoRasterPipelineTests())
 		Expect(false, failure);
@@ -2077,6 +2330,8 @@ int wmain(int argc, wchar_t** argv)
 	for (const std::string& failure : RunSharedRenderingBehaviorTests())
 		Expect(false, failure);
 	for (const std::string& failure : RunTagColorRuleTests())
+		Expect(false, failure);
+	for (const std::string& failure : RunStandArrivalTests())
 		Expect(false, failure);
 	for (const std::string& failure : RunSmartGroundAlertTests(repositoryRoot))
 		Expect(false, failure);

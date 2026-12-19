@@ -6,6 +6,8 @@
 #include "config/LayeredConfig.hpp"
 #include "radar/RadarScreen.hpp"
 #include "radar/RadarScreen.Registry.hpp"
+#include "insets/AvisoWindowPlacement.hpp"
+#include "plugin/Plugin.hpp"
 #include "rdf/RdfOverlay.hpp"
 #include "control_center/ControlCenterDialog.hpp"
 #include "shared/logging/Logger.hpp"
@@ -47,8 +49,14 @@ bool VsmrControlCenterBridgeImpl::SaveAll(
 
 	bool hasStagedShowNorthIndicator = false;
 	bool stagedShowNorthIndicator = Owner->ShowNorthIndicator;
+	bool hasStagedKeepAvisoWindowPlacement = false;
+	bool stagedKeepAvisoWindowPlacement = Owner->KeepAvisoWindowPlacement;
 	bool hasStagedRdfEnabled = false;
 	bool stagedRdfEnabled = VsmrRdf::GetStatus().enabled;
+	const auto* standPlugin = OwnerPlugin();
+	bool stagedHighlightArrivalStand = standPlugin == nullptr || standPlugin->HighlightArrivalStandEnabled();
+	bool stagedResetStatusAtStand = standPlugin == nullptr || standPlugin->ResetStatusAtStandEnabled();
+	bool hasStagedStandOptions = false;
 	bool hasStagedAvisoColorPalette = false;
 	std::string stagedAvisoColorPalette = Owner->GetAvisoColorPalette();
 	bool hasStagedUiColorTheme = false;
@@ -81,6 +89,16 @@ bool VsmrControlCenterBridgeImpl::SaveAll(
 			hasStagedShowNorthIndicator = true;
 			stagedShowNorthIndicator = settings["showNorthIndicator"].GetBool();
 		}
+		if (settings.HasMember("keepAvisoWindowPlacement"))
+		{
+			if (!settings["keepAvisoWindowPlacement"].IsBool())
+			{
+				error = "AVISO window placement must be a boolean setting.";
+				return false;
+			}
+			hasStagedKeepAvisoWindowPlacement = true;
+			stagedKeepAvisoWindowPlacement = settings["keepAvisoWindowPlacement"].GetBool();
+		}
 		if (settings.HasMember("rdfEnabled"))
 		{
 			if (!settings["rdfEnabled"].IsBool())
@@ -90,6 +108,14 @@ bool VsmrControlCenterBridgeImpl::SaveAll(
 			}
 			hasStagedRdfEnabled = true;
 			stagedRdfEnabled = settings["rdfEnabled"].GetBool();
+		}
+		for (const char* key : { "highlightArrivalStand", "resetStatusAtStand" })
+		{
+			if (!settings.HasMember(key)) continue;
+			if (!settings[key].IsBool()) { error = "Stand options must be boolean settings."; return false; }
+			hasStagedStandOptions = true;
+			if (strcmp(key, "highlightArrivalStand") == 0) stagedHighlightArrivalStand = settings[key].GetBool();
+			else stagedResetStatusAtStand = settings[key].GetBool();
 		}
 		if (settings.HasMember("avisoColorPalette"))
 		{
@@ -499,10 +525,30 @@ bool VsmrControlCenterBridgeImpl::SaveAll(
 	// live or persisted display state.
 	if (hasStagedRdfEnabled)
 		ApplyRdfEnabled(stagedRdfEnabled);
+	if (hasStagedStandOptions)
+		if (auto* plugin = OwnerPlugin()) plugin->SetStandOptions(stagedHighlightArrivalStand, stagedResetStatusAtStand);
 	if (hasStagedShowNorthIndicator)
 	{
 		Owner->ShowNorthIndicator = stagedShowNorthIndicator;
 		Owner->SaveNorthIndicatorStateToAsr();
+	}
+	if (hasStagedKeepAvisoWindowPlacement &&
+		stagedKeepAvisoWindowPlacement != Owner->KeepAvisoWindowPlacement)
+	{
+		if (CSMRPlugin* plugin = OwnerPlugin())
+			plugin->SaveDataToSettings(
+				"KeepAvisoWindowPlacement",
+				"Keep AVISO window placement across airports and views",
+				stagedKeepAvisoWindowPlacement ? "1" : "0");
+		for (CSMRRadar* radar : RadarScreensOpened)
+			if (radar != nullptr)
+				radar->KeepAvisoWindowPlacement = stagedKeepAvisoWindowPlacement;
+		if (stagedKeepAvisoWindowPlacement)
+		{
+			const auto aviso = Owner->appWindows.find(APPWINDOW_AVISO - APPWINDOW_BASE);
+			if (aviso != Owner->appWindows.end() && aviso->second != nullptr)
+				VsmrAvisoWindowPlacement::Remember(*aviso->second);
+		}
 	}
 	// A full editor snapshot contains the displayed fallback palette too.
 	// Saving unrelated geometry/text must not replace a remembered Real choice.

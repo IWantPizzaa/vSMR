@@ -50,12 +50,15 @@ namespace
 		output["origin"] = correlatedPlan ? input.origin : "????";
 		output["dest"] = correlatedPlan ? input.destination : "????";
 		output["groundstatus"] = correlatedPlan
-			? (input.lineup ? "LNUP" : (input.groundState.empty() ? "STS" : input.groundState)) : "STS";
+			? (input.crossing ? "CROSS" : input.lineup ? "LNUP" : (input.groundState.empty() ? "STS" : input.groundState)) : "STS";
 		output["clearance"] = input.hasFlightPlan && input.correlated ? (input.clearance ? "[x]" : "[ ]") : "";
 		output["uk_stand"] = input.stand;
 		output["remark"] = input.remark;
 		output["scratchpad"] = input.scratchpad.empty() ? "..." : input.scratchpad;
 		output["holdingpoint"] = input.holdingPoint;
+		output["language"] = input.language;
+		// REL stays visible in both states; its colour tells whether the flight is released.
+		output["released"] = input.hasFlightPlan && input.correlated ? "REL" : "";
 	}
 
 	void FormatPosition(const TagDataInput& input, TokenValues& output)

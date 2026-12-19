@@ -1,8 +1,97 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
 
-- Re-encode the timer alarm as canonical mono PCM, matching the working CPDLC notification's simpler playback format, and log successful timer/CPDLC playback to distinguish Windows output issues from a missed alarm.
+## [2.0.8] - 2026-12-15
+
+- Fix loading a selected local AVISO GeoJSON through the Control Center (#54).
+- Restore LFPG Real grass surfaces at two taxiway islands and the S3 holding-point label (#57).
+- Use the controller's top-down frequency for PDC next frequency when covering the departure airport (PR #55).
+- Route vSMR commands through EuroScope's hidden command line when NeoChat is active (PR #56).
+
+## [2.0.7] - 2026-11-25
+
+- Straighten LFPG Real critical-area dashed outlines and the yellow ILS box at runway 08L against the runway axis, keeping their existing position and hatching.
+- Restore LFPG Critical areas East and West as linework without their text labels. Keep the red operational restriction surfaces visible by default without a separate Restricted Area toggle.
+- Keep the displayed AVISO palette when switching airports in the Runtime Menu, including selections inherited from older ASRs, and resolve it after the airport's AVISO source has loaded.
+- Remember each airport's AVISO palette in the ASR when switching ICAOs from the Runtime Menu, so returning to LFPG restores its selected Real view.
+- Keep LFPG and LFMN aircraft restrictions hidden until a controller selects one; move LFPG's single and dual centrelines into Base map and remove the retired critical-area overlays.
+- Preserve manually shown or hidden AVISO groups when the Control Center saves other changes, including on airports without runway visibility rules. Keep groups from other palettes in the editor snapshot and let an explicit Reload restore the saved choices.
+- Replace LFPG A380/B747 restriction fills with the supplied line traces, and add the corresponding restriction traces to LFMN while preserving each airport's other AVISO objects.
+- Display `RLD` for the `ready_startup` tag item; keep the existing CDM toggle integration.
+- Restore 48 LFPG holding-point labels from the earlier airport layout, including W2-W5 and T9, with a dedicated visible group.
+- Keep a group definition and its folder when an older AVISO override removes the group while geometry still belongs to it.
+- Add a Released flag shared through the flight-plan remarks as `VSMRREL/HHMM` (UTC release time), with a `released` tag token, a vSMR `Released` list item and a `Toggle released` function. REL is green when released and red otherwise. Releasing a flight without an ASRT first makes it ready through CDM, as the RDY cell does; un-releasing never touches the ASRT. The token is removed once the aircraft is airborne. RDY and the ASRT are unchanged.
+
+- Add a CDM button below vSID/PDC in the Runtime Menu, with live airport Master ownership, pending acknowledgements, Master/Slave commands and access to the companion CDM build's draggable ATFCM and runway-capacity/BMI panels. Preserve legacy CDM aircraft timing and serialize commands with vSID.
+
+
+- Add optional per-airport AVISO group folders. Set Folder in the Groups editor to collect groups under a hover submenu, with independent visibility and submenu pagination.
+- Add a clickable language token and Language list item backed by the same flight-plan remarks, with /FR, /EN and Clear choices (#45).
+
+- Add a synchronized Cross ground status, displayed as CROSS in tags and treated as taxi for layout/visibility. It authorizes runway entry without disabling other aircraft or other RIMCAS alerts (#47).
+
+- Show correlated ground traffic with neither a local ADEP nor a local ADES using the configured gray/no-flight-plan palette, keeping invalid-ADEP traffic out of local flight lists (#46).
+
+- Fix LFLB runway occupancy using published paved/grass widths and exact runway identifiers, preventing Sierra and 36R from being confused with runway 36 (#42).
+
+- Leave PINEDE to DMAN while it handles this station's PDC. DMAN publishes the station it serves on the plug-in bridge (`dman/pdc_station`); while that is vSMR's own EuroScope callsign, vSMR stops polling PINEDE, never sends a logoff that would disconnect DMAN, clears its PDC tag states and refuses PDC actions, Connect and Poll. The runtime menu's PDC section reads **DMAN**. When DMAN stops handling the station, a connected vSMR polls PINEDE again on its next cycle.
+- Select PDC NEXT FREQ from the flight plan's departure airport, including LFPO when the clearance is issued from LFPG approach. Remove unrelated coordinated/issuing-station fallbacks, keep the transmitted fallback consistent with the selected or edited frequency, and require NEXT FREQ when no connected departure position is identifiable.
+
+- Refuse to send a PDC whose destination, runway, SID, initial climb or squawk is empty: the PDC dialog frames each empty field in red, names what is missing in its panel header and keeps Send off until the flight plan is completed.
+- Stop polling and say why when PINEDE refuses the station: its holder is no longer an approved controller, or its callsign is not connected to VATSIM under the key holder's CID.
+- Replace Hoppie with PINEDE for PDC. Pilots now ask LFXX for their departure clearance whatever their airport, and PINEDE gives each request to the controller responsible for that airport: delivery first, then ramp, ground, tower, approach and centre top-down, as the vACC's Airport-Data files describe. A request offered to several equal stations goes to all of them until one acts on it. vSMR polls PINEDE every 10 seconds under the EuroScope callsign and sends the controller's answers; PINEDE builds and sends the clearance text in the same wording as before. The tag items, PDC and message dialogs, Standby, Voice and Reset keep their workflow. Requests and their state survive a EuroScope restart.
+- The runtime menu's PDC section shows the station callsign instead of an editable login, and asks for a PINEDE key instead of a Hoppie code. The saved Hoppie login and code are erased from the EuroScope settings on first start. Errors from PINEDE (key refused, request taken by another controller, server unreachable) appear in the PDC message window.
+- Save a valid PDC login when leaving its Runtime Menu field, without requiring Enter.
+- Show the bundled LFPG LVP styles and groups in the Control Center when using the automatic AIRAC map.
+- Add LFPG LOC markers and CAT I / CAT III holding-point geometry from the supplied local AVISO, and retain them when the automatic France-Ground-Layouts AIRAC map is loaded.
+- Prevent queued PDC login and poll requests from reaching Hoppie after disconnect, so they cannot prolong the server's callsign lock.
+- Trigger AVISO inset snapping from the inset frame borders, so the grab position in its title bar no longer affects the snap target.
+- Animate inset edge snap previews and dismiss the snap target when an inset is held against the same edge for 750 ms.
+- Open EuroScope's correlation chooser from stationary or moving uncorrelated tags before offering Assume/Handoff ([#40](https://github.com/IWantPizzaa/vSMR/issues/40)).
+- Make Ramp Agent stands clickable in inset tags, including unassigned stands, and route the action through Ramp Agent's registered tag item ([#37](https://github.com/IWantPizzaa/vSMR/issues/37)).
+- Show Ramp Agent stands on LFMN arrival tags in both normal and detailed layouts ([#39](https://github.com/IWantPizzaa/vSMR/issues/39)).
+
+## [2.0.6] - 2026-11-01
+
+- Rebuild airport ICAO, inset preset rename, and PDC login editing as painted fields within the Runtime Menu. Keyboard input stays with vSMR even when EuroScope changes focus; text, selection, and caret use the menu's own geometry. Enter saves, Escape cancels, and paste and cursor keys work without an extra window.
+- Audit 2.0.6 crash paths, guard Runtime Menu/timer/hook callback exceptions, remove large production stack buffers, and harden nullable tag outputs, PE metadata parsing, AVISO sync, and exception logging.
+- Handle PDC login, password, preset rename, and Control Center actions from EuroScope's screen-object callback; route vSID host command-line actions through the same callback to avoid crashes when the Runtime Menu receives clicks through its mouse hook ([Sector-Files #261](https://github.com/vaccfr/Sector-Files/issues/261)).
+- Honor the configured tag font size in physical screen pixels at every resolution, including 4K, in the main radar view and SRW inset ([Sector-Files #255](https://github.com/vaccfr/Sector-Files/issues/255)).
+- Keep the stable feed and complete package on the same compatible loader and verified runtime binaries so the 2.0.6 update activates during the first EuroScope launch.
+
+## [2.0.5] - 2026-10-27
+
+- Prefill PDC TSAT only for the departure airports listed in `default.json` (`pdc.tsat_prefill_airports`); other airports keep the field empty.
+- Make the timer alarm three audible pulses and retry briefly if Windows rejects playback.
+- Play the timer alarm on its own audio stream so later EuroScope or plugin sounds cannot cut it off; log when playback finishes or is interrupted.
+- Update bundled WAV files during full installation when their previous copies are unmodified, while retaining custom sounds.
+- Route Runtime Menu airport editing through EuroScope's screen-object callback and suppress repeated edits during a double-click.
+- Restore the controller's saved AVISO palette before applying airport defaults, and keep that selection through configuration reloads.
+- Check France-Ground-Layouts AVISO in the background after runtime activation so a cold download cannot freeze EuroScope startup.
+
+## [2.0.4] - 2026-10-24
+
+- Use the active runtime-menu airport for PDC and add ready-startup details to LFPG's custom profile.
+- Optionally keep the AVISO window placement when switching or opening airports.
+- Allow acquiring uncorrelated tags and prevent false runway-incursion alerts during line-up or departure.
+- Fix CDM click-through and show ATIS in the Weather inset.
+- Accept legacy automatic-update settings in the Control Center and restore Runtime menu clicks after returning to EuroScope.
+- Place Display and Data files in equal-sized Settings cards, with Automatic updates spanning the row below.
+- Match Automatic updates typography and spacing to the rest of Settings, using the full height of its card.
+
+## [2.0.3] - 2026-10-22
+
+- Fixed AVISO loading and Apply to all terrains validation while setting Light by default and Real for LFMN, LFML and LFPO.
+- Removed redundant top-level legacy profile and runway-visibility templates from new packages while preserving migration for existing users.
+- Kept routine update reports out of clean installations and removed obsolete profile baselines.
+
+## [2.0.2] - 2026-10-21
+
+- Restored EuroScope Assume/Handoff from the SRW inset's tag background.
+- Filtered TrackAudio calls by the RX frequencies open in each EuroScope instance, including Proxy views, so unrelated radio traffic no longer activates RDF `TX` or map rings.
+- Renamed the SRW 1 inset and user-facing CPDLC controls to SRW and PDC. The Hoppie CPDLC transport and installed audio filenames remain unchanged.
+- Re-encoded the timer alarm as mono PCM for reliable Windows playback and logged successful timer and PDC notification playback to aid sound diagnosis.
 
 ## [2.0.1] - 2026-10-12
 

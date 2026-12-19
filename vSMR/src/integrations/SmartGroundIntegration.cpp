@@ -1,6 +1,7 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "integrations/SmartGroundIntegration.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
+#include "smart_ground/SmartGroundActivation.hpp"
 #include "bootstrap/RuntimeContext.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
 #include "integrations/VsidBridgeClient.hpp"
@@ -24,6 +25,7 @@ namespace
     std::mutex StateMutex;
     std::unordered_map<std::string, SourceState> Sources;
     std::uint64_t NextGeneration = 1;
+    VsmrSmartGround::Activation Activation;
     bool Attempted = false;
     bool Ready = false;
     double Now() { return static_cast<double>(::GetTickCount64()) / 1000.0; }
@@ -50,8 +52,21 @@ namespace
     }
 }
 
+bool VsmrSmartGroundBridge::IsEnabled()
+{
+    return Activation.IsEnabled();
+}
+
+void VsmrSmartGroundBridge::SetEnabled(bool enabled)
+{
+    if (!Activation.SetEnabled(enabled)) return;
+    if (enabled) Initialize();
+    else Shutdown();
+}
+
 void VsmrSmartGroundBridge::Initialize()
 {
+    if (!IsEnabled()) return;
     std::lock_guard<std::mutex> lock(StateMutex);
     if (Attempted) return;
     Attempted = true;
@@ -64,6 +79,7 @@ void VsmrSmartGroundBridge::Initialize()
 
 void VsmrSmartGroundBridge::Observe(EuroScopePlugIn::CRadarTarget target, bool onlyIfMissing)
 {
+    if (!IsEnabled()) return;
     Initialize();
     if (!Ready || !target.IsValid()) return;
     const auto position = target.GetPosition();
@@ -112,6 +128,7 @@ void VsmrSmartGroundBridge::Forget(const std::string& callsign)
 
 void VsmrSmartGroundBridge::UpdateHoldingPoint(const std::string& callsign, const std::string& holdingPoint)
 {
+    if (!IsEnabled()) return;
     const auto key = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(callsign));
     VsmrSmartGround::Context context;
     {
@@ -129,7 +146,7 @@ void VsmrSmartGroundBridge::UpdateHoldingPoint(const std::string& callsign, cons
 
 bool VsmrSmartGroundBridge::Advance()
 {
-    if (!Ready) return false;
+    if (!IsEnabled() || !Ready) return false;
     const double now = Now();
     {
         std::lock_guard<std::mutex> lock(StateMutex);
@@ -146,7 +163,7 @@ bool VsmrSmartGroundBridge::Advance()
 void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
 {
     for (auto& target : scene.targets) target.smartGround = {};
-    if (scene.airport.icao != "LFPG") return;
+    if (!IsEnabled() || scene.airport.icao != "LFPG") return;
     Initialize(); if (!Ready) return;
     const std::string configuration = Configuration(scene);
     std::unordered_set<std::string> observed;
@@ -196,6 +213,7 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
 
 void VsmrSmartGroundBridge::Shutdown()
 {
+    Activation.SetEnabled(false);
     { std::lock_guard<std::mutex> lock(StateMutex); Sources.clear(); Ready = false; Attempted = false; }
     VsmrSmartGround::Service().Clear();
 }

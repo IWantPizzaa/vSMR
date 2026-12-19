@@ -18,7 +18,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 #include <sstream>
 #include <string>
@@ -46,6 +48,7 @@ namespace
 	constexpr int kCancelButtonId = 1003;
 
 	std::mutex gLifecycleMutex;
+	std::mutex gBootstrapLogMutex;
 	HMODULE gRuntimeModule = nullptr;
 	VsmrRuntimeApi::ShutdownFunction gRuntimeShutdown = nullptr;
 	EuroScopePlugIn::CPlugIn* gPluginInstance = nullptr;
@@ -274,6 +277,7 @@ namespace
 	{
 		try
 		{
+			std::lock_guard<std::mutex> guard(gBootstrapLogMutex);
 			const std::filesystem::path directory =
 				vsmr::updater::GetUpdaterStorageDirectory();
 			if (directory.empty())
@@ -298,6 +302,61 @@ namespace
 		catch (...)
 		{
 		}
+	}
+
+	struct GroundLayoutSyncTask
+	{
+		std::filesystem::path dataRoot;
+		HMODULE loaderModule = nullptr;
+	};
+
+	DWORD WINAPI RunGroundLayoutSync(void* parameter) noexcept
+	{
+		auto* task = static_cast<GroundLayoutSyncTask*>(parameter);
+		const HMODULE loaderModule = task->loaderModule;
+		std::wstring message;
+		vsmr::updater::ground_layout_aviso::Sync(task->dataRoot, message);
+		if (!message.empty())
+			AppendBootstrapLog(message);
+		delete task;
+		// The worker must keep this DLL mapped until its last instruction.
+		::FreeLibraryAndExitThread(loaderModule, 0);
+	}
+
+	void StartGroundLayoutSync(const std::filesystem::path& dataRoot) noexcept
+	{
+		HMODULE loaderModule = nullptr;
+		if (!::GetModuleHandleExW(
+			GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+			reinterpret_cast<LPCWSTR>(&__ImageBase),
+			&loaderModule))
+		{
+			AppendBootstrapLog(L"Could not start the background ground-layout AVISO check.");
+			return;
+		}
+
+		GroundLayoutSyncTask* task = nullptr;
+		try
+		{
+			task = new GroundLayoutSyncTask{ dataRoot, loaderModule };
+		}
+		catch (...)
+		{
+			::FreeLibrary(loaderModule);
+			AppendBootstrapLog(L"Could not allocate the ground-layout AVISO check.");
+			return;
+		}
+
+		const HANDLE thread = ::CreateThread(nullptr, 0, RunGroundLayoutSync, task, 0, nullptr);
+		if (thread == nullptr)
+		{
+			delete task;
+			::FreeLibrary(loaderModule);
+			AppendBootstrapLog(L"Could not start the background ground-layout AVISO check.");
+			return;
+		}
+		::SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+		::CloseHandle(thread);
 	}
 
 	std::string ReadRuntimeVersion(const std::filesystem::path& runtimePath)
@@ -613,14 +672,20 @@ namespace
 				break;
 			}
 
-			std::array<BYTE, 64U * 1024U> buffer{};
+			constexpr DWORD bufferSize = 64U * 1024U;
+			std::unique_ptr<BYTE[]> buffer(new (std::nothrow) BYTE[bufferSize]);
+			if (!buffer)
+			{
+				errorMessage = L"Windows could not allocate the SHA-256 read buffer.";
+				break;
+			}
 			for (;;)
 			{
 				DWORD bytesRead = 0;
 				if (!::ReadFile(
 					file,
-					buffer.data(),
-					static_cast<DWORD>(buffer.size()),
+					buffer.get(),
+					bufferSize,
 					&bytesRead,
 					nullptr))
 				{
@@ -642,7 +707,7 @@ namespace
 					success = true;
 					break;
 				}
-				if (!BCRYPT_SUCCESS(::BCryptHashData(hash, buffer.data(), bytesRead, 0)))
+				if (!BCRYPT_SUCCESS(::BCryptHashData(hash, buffer.get(), bytesRead, 0)))
 				{
 					errorMessage = L"Windows could not update SHA-256.";
 					break;
@@ -695,7 +760,7 @@ namespace
 		{
 			appendCandidate(std::filesystem::path(localAppData.data()));
 		}
-		std::array<wchar_t, 32768U> localAppDataEnvironment{};
+		std::vector<wchar_t> localAppDataEnvironment(32768U, L'\0');
 		const DWORD environmentLength = ::GetEnvironmentVariableW(
 			L"LOCALAPPDATA",
 			localAppDataEnvironment.data(),
@@ -1270,10 +1335,6 @@ void __declspec(dllexport) EuroScopePlugInInit(
 			ShowStartupFailure(L"The updater returned a non-absolute runtime path.");
 			return;
 		}
-		std::wstring groundLayoutMessage;
-		vsmr::updater::ground_layout_aviso::Sync(dataRoot, groundLayoutMessage);
-		if (!groundLayoutMessage.empty()) AppendBootstrapLog(groundLayoutMessage);
-
 		// Locking the selected runtime/data generation for this EuroScope session
 		std::wstring lockError;
 		if (!AcquireSessionLock(installRoot, lockError))
@@ -1315,6 +1376,7 @@ void __declspec(dllexport) EuroScopePlugInInit(
 			AppendBootstrapLog(L"Runtime activated version " +
 				Utf8ToWide(ReadRuntimeVersion(runtime.shadowPath)) +
 				L" from " + selectedRuntimePath.wstring());
+			StartGroundLayoutSync(dataRoot);
 			return;
 		}
 
@@ -1361,6 +1423,7 @@ void __declspec(dllexport) EuroScopePlugInInit(
 					PublishRuntime(restoredRuntime);
 					*pluginInstance = gPluginInstance;
 					AppendBootstrapLog(L"Updated runtime rolled back; restored runtime activated.");
+					StartGroundLayoutSync(dataRoot);
 					return;
 				}
 				runtimeError += L"\n\nRollback completed, but the restored runtime failed: " +

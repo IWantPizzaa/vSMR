@@ -12,6 +12,7 @@
 namespace
 {
 	namespace Adapter = VsmrCommandLineWindowTests;
+	Adapter::Owner TestOwner = Adapter::Owner::Vsid;
 	int Completed = 0;
 	int EnterCount = 0;
 	int Remaining = 0;
@@ -19,12 +20,12 @@ namespace
 
 	bool Progress()
 	{
-		const auto state = Adapter::Poll(Adapter::Owner::Vsid);
+		const auto state = Adapter::Poll(TestOwner);
 		if (state != Adapter::SubmissionStatus::Confirmed)
 			return false;
 		++Completed;
 		if (--Remaining > 0)
-			FollowupFailed = !Adapter::Begin(Adapter::Owner::Vsid, ".test next", nullptr, Progress);
+			FollowupFailed = !Adapter::Begin(TestOwner, ".test next", nullptr, Progress);
 		return true;
 	}
 
@@ -86,10 +87,47 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 			"native progress timer completes every command in order without duplicates");
 		check(!Adapter::IsBusy(), "real command adapter unlocks after completion");
 	}
+	TestOwner = Adapter::Owner::Cdm;
+	Completed = 0; Remaining = 1; EnterCount = 0;
+	check(Adapter::Begin(Adapter::Owner::Cdm, ".test cdm", nullptr, Progress), "CDM uses the shared command adapter");
+	check(Adapter::Poll(Adapter::Owner::Vsid) == Adapter::SubmissionStatus::Idle, "vSID cannot consume CDM command completion");
+	Adapter::Cancel(Adapter::Owner::Vsid);
+	check(Adapter::IsBusy(), "vSID cancellation leaves a pending CDM command intact");
+	PumpFor(300);
+	check(Completed == 1 && EnterCount == 1 && !Adapter::IsBusy(), "CDM gets the same fast timer completion without duplicate Enter");
+	TestOwner = Adapter::Owner::Vsid;
 	check(Adapter::Begin(Adapter::Owner::Vsid, ".test cancel", nullptr, Progress), "start cancellation test");
 	Adapter::Cancel(Adapter::Owner::Vsid);
 	const int completedBeforeCancel = Completed;
 	PumpFor(100);
 	check(!Adapter::IsBusy() && Completed == completedBeforeCancel, "cancellation removes the native progress timer");
+
+	// NeoChat hides EuroScope's command bar: the hidden command edit (ID 1003)
+	// still receives the command, and a pending mirrored command is never replaced.
+	::ShowWindow(edit, SW_HIDE);
+	HWND hiddenEdit = ::CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
+		10, 560, 700, 24, host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1003)),
+		::GetModuleHandle(nullptr), nullptr);
+	check(hiddenEdit != nullptr, "create hidden EuroScope command edit");
+	if (hiddenEdit != nullptr)
+	{
+		::SetWindowSubclass(hiddenEdit, HostEdit, 1, 0);
+		Completed = 0; Remaining = 1; EnterCount = 0;
+		check(Adapter::Begin(Adapter::Owner::Cdm, ".test hidden", nullptr, Progress),
+			"command adapter uses the command edit hidden by NeoChat");
+		TestOwner = Adapter::Owner::Cdm;
+		PumpFor(300);
+		check(Completed == 1 && EnterCount == 1 && !Adapter::IsBusy(),
+			"hidden command edit runs the command once");
+		::SetWindowTextA(hiddenEdit, ".contactme");
+		std::string error;
+		check(!Adapter::Begin(Adapter::Owner::Cdm, ".test hidden", &error, Progress) &&
+			error.find("NeoChat") != std::string::npos,
+			"pending NeoChat mirrored command is never overwritten");
+		char text[32] = {};
+		::GetWindowTextA(hiddenEdit, text, static_cast<int>(sizeof(text)));
+		check(std::string(text) == ".contactme", "mirrored command left untouched");
+		TestOwner = Adapter::Owner::Vsid;
+	}
 	::DestroyWindow(host);
 }

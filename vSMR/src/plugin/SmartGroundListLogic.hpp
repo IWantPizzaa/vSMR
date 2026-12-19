@@ -5,8 +5,9 @@
 
 namespace VsmrSmartGroundList
 {
-    inline std::string DisplayRoute(const std::string& route)
+    inline std::string DisplayRoute(const std::string& route, bool enabled = true)
     {
+        if (!enabled) return "No Data";
         if (route.empty()) return " "; // Empty EuroScope list cells remain clickable.
         if (route.size() <= 15) return route;
         const auto separator = route.rfind(' ', 12);
@@ -42,6 +43,7 @@ namespace VsmrSmartGroundList
                 if (item->second.callsign == callsign) item = pending_.erase(item);
                 else ++item;
         }
+        void Clear() { pending_.clear(); }
     private:
         int next_ = 700000;
         std::map<int, PendingAction> pending_;

@@ -3,6 +3,7 @@
 #include "radar/RadarScreen.hpp"
 #include "rendering/TagRenderer.hpp"
 #include "smart_ground/TagAlerts.hpp"
+#include "integrations/SmartGroundIntegration.hpp"
 #include "radar/SmartGroundOverlayLogic.hpp"
 
 #include <algorithm>
@@ -160,12 +161,13 @@ void CSMRRadar::RenderTags(Graphics& graphics, CDC& dc)
 			: std::string();
 		const CRimcas::RimcasAlertSeverity severity =
 			static_cast<CRimcas::RimcasAlertSeverity>(sceneTarget.rimcas.severity);
+		const bool smartGroundEnabled = VsmrSmartGroundBridge::IsEnabled();
 		const auto smartGroundAlerts = VsmrSmartGround::ResolveTagAlerts(
 			{ sceneTarget.smartGround.collision, sceneTarget.smartGround.offTrack,
 				sceneTarget.smartGround.critical, sceneTarget.smartGround.conflictingCallsign,
-				sceneTarget.smartGround.reason }, inactiveAlerts);
+				sceneTarget.smartGround.reason }, inactiveAlerts, smartGroundEnabled);
 		const std::string alertText = VsmrSmartGround::AppendTagAlertText(movementAlertText, smartGroundAlerts);
-		const bool offTrackVisible = sceneTarget.smartGround.offTrack &&
+		const bool offTrackVisible = smartGroundEnabled && sceneTarget.smartGround.offTrack &&
 			inactiveAlerts.count(VsmrSmartGround::OffTrackAlertSetting) == 0;
         const bool onlyOffTrack = offTrackVisible && alertText == "OFF TRACK";
 		const bool warningBand = smartGroundAlerts.warning ||

@@ -91,6 +91,7 @@ public:
 		std::uint32_t windowSeconds = 60,
 		std::size_t maximumSeriesPoints = 240);
 	void ResetPerformanceDiagnostics();
+	void ResetSmartGroundInteraction();
 	void ResetZoomDiagnostics() noexcept { ZoomTimings.Reset(); }
 	void RecordZoomWheel(bool claimed, int delta, std::uint32_t messageAgeMs) noexcept
 	{
@@ -114,6 +115,11 @@ public:
 		bool persistToAsr = true);
 	void RefreshAfterAirportRunwayActivityChange();
 	bool IsAppWindowDisplayed(int appWindowId) const;
+	// Claim mouse input over the painted runtime menu and modeless Control
+	// Center before a later-rendering plugin can activate covered objects.
+	bool HandleOverlayMouseMessage(HWND sourceWindow, POINT screenPoint, UINT message);
+	// Driven by a short-lived host-window timer while an inset snap cue animates.
+	bool TickInsetSnapPreview();
 
 private:
 	// These collaborators implement tightly coupled rendering or same-screen
@@ -265,26 +271,66 @@ private:
 	bool RuntimeMenuStateLoaded = false;
 	bool RuntimeMenuMinimized = false;
 	bool InitialInsetStateRestorePending = false;
+	bool InitialAvisoPlacementShared = false;
 	CRect InitialInsetStateRestoreBounds = { 0, 0, 0, 0 };
 	int InitialInsetStateRestoreStableFrames = 0;
 	unsigned long InitialInsetStateRestoreBoundsChangedTick = 0;
 	CRect RuntimeMenuArea = { 0, 0, 0, 0 };
 	CRect RuntimeMenuPopupArea = { 0, 0, 0, 0 };
 	CRect RuntimeMenuSecondaryPopupArea = { 0, 0, 0, 0 };
+	struct RuntimeMenuHitTarget
+	{
+		int type = 0;
+		std::string id;
+		RECT area{};
+	};
+	std::vector<RuntimeMenuHitTarget> RuntimeMenuHitTargets;
+	struct RuntimeMenuPointerPress
+	{
+		bool active = false;
+		bool dragging = false;
+		int button = 0;
+		RuntimeMenuHitTarget target;
+		POINT startPoint{};
+	};
+	RuntimeMenuPointerPress RuntimeMenuPress;
 	int RuntimeMenuPopupScrollOffset = 0;
+	std::string RuntimeMenuGroupFolder;
+	int RuntimeMenuGroupFolderTop = 0;
+	int RuntimeMenuGroupFolderScroll = 0;
 	bool ShowNorthIndicator = true;
+	bool KeepAvisoWindowPlacement = true;
 	POINT NorthIndicatorOffset = { -1, -1 };
 	void LoadNorthIndicatorStateFromAsr();
 	void SaveNorthIndicatorStateToAsr();
 	bool UiUseDayColorTheme = false;
 	std::string AvisoColorPalette = "light";
 	std::string AvisoPreferredColorPalette = "light";
+	std::map<std::string, std::string> AvisoPaletteByAirport;
 	COLORREF AvisoDarkBackgroundColor = RGB(67, 74, 79);
 	COLORREF AvisoLightBackgroundColor = RGB(67, 74, 79);
 	COLORREF AvisoRealBackgroundColor = RGB(67, 74, 79);
 	std::array<double, 3> AvisoBackgroundOpacities{ 1.0, 1.0, 1.0 };
 	bool RuntimeMenuPaintOnly = false;
 	POINT RuntimeMenuDcOrigin{};
+public:
+	enum class RuntimeInlineEditKind { None, Airport, Preset };
+	RuntimeInlineEditKind RuntimeInlineEditType = RuntimeInlineEditKind::None;
+	std::wstring RuntimeInlineEditText;
+	size_t RuntimeInlineEditCursor = 0;
+	size_t RuntimeInlineEditAnchor = 0;
+	RECT RuntimeInlineEditArea{};
+	std::uint64_t RuntimeInlineEditCaretTick = 0;
+	void StartRuntimeInlineEdit(RuntimeInlineEditKind kind, RECT area, const std::string& value);
+	void FinishRuntimeInlineEdit(bool accept);
+	bool HandleRuntimeInlineEditKey(WPARAM key);
+	void PlaceRuntimeInlineEditCaret(int logicalX, bool selectAll);
+	void DrawRuntimeInlineEdit(HDC dc);
+	HWND RuntimeInlineEditHostWindow() const noexcept
+	{
+		return AvisoRefreshHostWindow.load(std::memory_order_acquire);
+	}
+private:
 	CFont RuntimeOverlayFont;
 	CFont RuntimeMenuActionFont;
 	bool AirportPositionsCacheValid = false;
@@ -323,6 +369,7 @@ private:
 
 
 	std::string ActiveAirport = "EGKK";
+	bool ActiveAirportChosen = false;
 	bool WeatherAllAirports = true;
 	char CrashActiveProfile[96] = "unavailable";
 	mutable char CrashLastAirport[16]{};
@@ -537,6 +584,7 @@ public:
 		double* outRimcasMilliseconds = nullptr);
 	const VsmrScene::RadarScene* GetCurrentRadarScene() const noexcept;
 	void SyncRuntimeMenuControlCenter(const std::string& reason = "runtime");
+	bool HandleRuntimeCdmClick(const char* id, int button);
 	bool HandleRuntimeDatalinkClick(const char* id, RECT area);
 	bool HandleRuntimeListClick(const char* id);
 	bool HandleRuntimeInsetClick(const char* id);
@@ -546,7 +594,8 @@ public:
 	void RepaintRuntimeMenuAfterHost(HWND window) noexcept;
 	void ProtectRuntimeMenuDuringHostPaint(HWND window, HDC eraseDc = nullptr) const noexcept;
 	void AddRuntimeMenuObject(int type, const char* id, RECT area, bool movable, const char* message);
-	bool HandleRuntimeMenuClick(int objectType, const char* objectId, POINT point, RECT area, int button);
+	bool HandleRuntimeMenuClick(int objectType, const char* objectId, POINT point, RECT area,
+		int button, bool fromHostScreenObject = false);
 	bool HandleRuntimeMenuMove(int objectType, const char* objectId, POINT point, RECT area, bool released);
 	void CloseRuntimeMenuPopup();
 	void LoadRuntimeMenuState();
@@ -557,6 +606,8 @@ public:
 	std::string GetAvisoGeoJsonEditorPathForAirport(const std::string& airport) const;
 	bool ApplyAvisoUserOverrides(const std::string& path, rapidjson::Document& document,
 		std::string& error) const;
+	bool MergeAutomaticLfpgLvp(const std::string& path, const std::string& source,
+		rapidjson::Document& document, std::string& error) const;
 	std::string GetAvisoDefaultSource(const std::string& path, std::string& error) const;
 	std::string GetAvisoOverridesRevision(bool forceRefresh = false) const;
 	void SetAvisoGeoJsonOverrideForAirport(const std::string& airport, const std::string& path);
@@ -564,7 +615,8 @@ public:
 		const std::string& path,
 		bool retainPreviousOnFailure = true);
 	bool ForceReloadAvisoGeoJson();
-	std::vector<AvisoGroup> GetAvisoGroups() const;
+	std::vector<AvisoGroup> GetAvisoGroups(bool includeOtherPalettes = false) const;
+	void ClearAvisoGroupVisibilityChoices();
 	std::shared_ptr<const std::unordered_map<std::string, bool>> GetAvisoGroupVisibilitySnapshot(
 		unsigned long long* outGeneration = nullptr) const;
 	bool GetAvisoRenderSnapshots(
@@ -578,9 +630,11 @@ public:
 		std::string* outError = nullptr);
 	bool SetAvisoGroupVisibility(const std::string& groupId, bool visible);
 	bool ToggleAvisoGroupVisibility(const std::string& groupId, bool* outVisible = nullptr);
-	bool SetAvisoGroupVisibilities(const std::vector<std::pair<std::string, bool>>& visibility);
+	bool SetAvisoGroupVisibilities(const std::vector<std::pair<std::string, bool>>& visibility,
+		bool rememberManualChoices = true);
 	bool UpdateAvisoGroups(const std::vector<AvisoGroup>& groups);
 	std::string GetAvisoColorPalette() const;
+	std::string GetSelectedArrivalStandKey();
 	std::pair<std::string, std::string> GetGlobalAvisoPalette() const;
 	void DrawAvisoBackground(Gdiplus::Graphics& graphics, const RECT& area) const;
 	std::vector<std::string> GetAvailableAvisoColorPalettes(const std::string& airport) const;
@@ -628,6 +682,7 @@ public:
 	//---OnClickScreenObject-----------------------------------------
 
 	virtual void OnClickScreenObject(int ObjectType, const char * sObjectId, POINT Pt, RECT Area, int Button);
+	void OnClickScreenObjectImpl(int ObjectType, const char * sObjectId, POINT Pt, RECT Area, int Button);
 
 	//---OnButtonDownScreenObject-------------------------------------
 

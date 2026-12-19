@@ -1,4 +1,5 @@
 #include "platform/windows/PrecompiledHeader.hpp"
+#include "insets/AvisoWindowPlacement.hpp"
 #include "platform/windows/ResourceIds.h"
 #include "radar/RadarScreen.hpp"
 #include "radar/InsetHostPolicy.hpp"
@@ -17,6 +18,7 @@ extern bool customCursor;
 
 void EnsureAvisoWheelHooks(CSMRRadar* radarScreen);
 void EnsureInsetWindowProcHook(HWND hwnd, CSMRRadar* radarScreen);
+void EnsureInsetSnapPreviewTimer(HWND hwnd, CSMRRadar* radarScreen, bool enabled);
 
 namespace
 {
@@ -330,6 +332,18 @@ void CSMRRadar::PrepareRefreshInsetLayout(CRect& insetLayoutBounds)
 				const std::string activePresetName = ActiveAvisoPresetName;
 				LoadAvisoPreset(activePresetName);
 			}
+			if (KeepAvisoWindowPlacement && InitialAvisoPlacementShared)
+			{
+				const auto aviso = appWindows.find(APPWINDOW_AVISO - APPWINDOW_BASE);
+				if (aviso != appWindows.end() && aviso->second != nullptr)
+				{
+					VsmrAvisoWindowPlacement::Restore(*aviso->second);
+					aviso->second->m_AvisoViewInitialized = false;
+					aviso->second->m_AvisoCenterContext.clear();
+					aviso->second->ClearAvisoViewportCache();
+				}
+			}
+			InitialAvisoPlacementShared = false;
 			InitialInsetStateRestorePending = false;
 			InitialInsetStateRestoreStableFrames = 0;
 			InitialInsetStateRestoreBoundsChangedTick = 0;
@@ -940,6 +954,34 @@ void CSMRRadar::RenderRefreshInsets(
 		activeInsetWindow->RenderSnapPreview(graphics);
 	if (foregroundInsetWindow != nullptr)
 		renderInsetWindow(foregroundInsetWindow);
+	EnsureInsetSnapPreviewTimer(
+		AvisoRefreshHostWindow.load(std::memory_order_acquire),
+		this,
+		activeInsetWindow != nullptr && activeInsetWindow->SnapPreviewNeedsTimer(::GetTickCount64()));
+}
+
+bool CSMRRadar::TickInsetSnapPreview()
+{
+	if (IsShutdownRequested())
+		return false;
+	const std::uint64_t now = ::GetTickCount64();
+	for (const auto& display : appWindowDisplays)
+	{
+		if (!display.second)
+			continue;
+		const auto window = appWindows.find(display.first);
+		if (window == appWindows.end() || window->second == nullptr)
+			continue;
+		if (window->second->SnapPreviewNeedsTimer(now))
+		{
+			if (window->second->SnapPreviewIsAnimating(now))
+				RequestRefresh();
+			return true;
+		}
+	}
+	// One final paint removes the last faded pixel after the timer expires.
+	RequestRefresh();
+	return false;
 }
 
 void CSMRRadar::RecordRefreshPerformance(
@@ -1182,17 +1224,25 @@ void CSMRRadar::OnRefresh(HDC hDC, int Phase)
 		VsmrCrashReporter::RecordBreadcrumb("render stage", stage);
 	};
 	VsmrCrashReporter::RecordBreadcrumb("render stage", refreshStage);
-	auto logRefreshException = [&](const std::string& reason)
+	auto logRefreshException = [&](const char* reason)
 	{
-		static DWORD lastLogTick = 0;
-		static std::string lastMessage;
-		const DWORD nowTick = ::GetTickCount();
-		const std::string message = "OnRefresh caught exception stage=" + std::string(refreshStage) + " reason=" + reason;
-		if (message != lastMessage || nowTick - lastLogTick > 2000)
+		try
 		{
-			OutputVsmrDebugLine(message);
-			lastMessage = message;
-			lastLogTick = nowTick;
+			static thread_local DWORD lastLogTick = 0;
+			static thread_local std::string lastMessage;
+			const DWORD nowTick = ::GetTickCount();
+			const std::string message = "OnRefresh caught exception stage=" + std::string(refreshStage) +
+				" reason=" + (reason != nullptr ? reason : "unknown");
+			if (message != lastMessage || nowTick - lastLogTick > 2000)
+			{
+				OutputVsmrDebugLine(message);
+				lastMessage = message;
+				lastLogTick = nowTick;
+			}
+		}
+		catch (...)
+		{
+			VsmrCrashReporter::RecordState("callback exception", "OnRefresh logging failed");
 		}
 	};
 
@@ -1340,7 +1390,9 @@ void CSMRRadar::OnRefresh(HDC hDC, int Phase)
 			scode = static_cast<long>(ex->m_sc);
 			ex->Delete();
 		}
-		logRefreshException("OLE exception scode=" + std::to_string(scode));
+		char reason[64]{};
+		_snprintf_s(reason, sizeof(reason), _TRUNCATE, "OLE exception scode=%ld", scode);
+		logRefreshException(reason);
 	}
 	catch (CException* ex)
 	{
@@ -1350,7 +1402,7 @@ void CSMRRadar::OnRefresh(HDC hDC, int Phase)
 	}
 	catch (const std::exception& ex)
 	{
-		logRefreshException(std::string("std exception: ") + ex.what());
+		logRefreshException(ex.what());
 	}
 	catch (...)
 	{

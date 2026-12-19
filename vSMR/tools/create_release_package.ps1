@@ -5,6 +5,7 @@ param(
     [string]$RepositoryRoot = "",
     [string]$BuildOutputDirectory = "",
     [string]$ArtifactsDirectory = "",
+    [string]$ReuseLoaderFromFeedDirectory = "",
     [ValidatePattern("^\d+\.\d+\.\d+(?:-beta\.\d+)?$")]
     [string]$Version = "2.1.0",
     [string]$Configuration = "Release",
@@ -330,13 +331,34 @@ if (-not $SkipBuild) {
 $PdbPath = [System.IO.Path]::GetFullPath($PdbPath)
 Assert-File $PdbPath
 $LoaderPdbPath = [System.IO.Path]::GetFullPath($LoaderPdbPath)
-Assert-File $LoaderPdbPath
+if (-not $ReuseLoaderFromFeedDirectory) { Assert-File $LoaderPdbPath }
 $CrashHandlerPdbPath = [System.IO.Path]::GetFullPath($CrashHandlerPdbPath)
 Assert-File $CrashHandlerPdbPath
 
 $dllPath = Join-Path $BuildOutputDirectory "vSMR.dll"
 $dataPath = Join-Path $BuildOutputDirectory "vSMR_Data"
 Assert-File $dllPath
+$reusedLoader = $false
+if ($ReuseLoaderFromFeedDirectory) {
+    if ($Version.Contains('-')) { throw 'Reusing a previous loader currently requires a stable release.' }
+    $previousFeed = [IO.Path]::GetFullPath($ReuseLoaderFromFeedDirectory)
+    $previous = Get-Content -LiteralPath (Join-Path $previousFeed 'stable/version.json') -Raw | ConvertFrom-Json
+    $previousLoader = $previous.files.'vSMR.dll'
+    $candidate = Join-Path $previousFeed 'payload/vSMR.dll'
+    Assert-File $candidate
+    if ($previous.schema -ne 1 -or $previous.runtime_abi -ne $RuntimeAbi -or
+        [version]$previous.version -ge [version]$Version -or
+        [version]$previous.minimum_loader_version -gt [version]$LoaderVersion -or
+        $previousLoader.sha256 -notmatch '^[0-9a-fA-F]{64}$' -or
+        [long]$previousLoader.size -ne (Get-Item -LiteralPath $candidate).Length -or
+        (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -ne $previousLoader.sha256 -or
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($candidate).FileVersion -ne ($LoaderVersion + '.0')) {
+        throw 'The previous feed loader is incompatible or does not match its manifest.'
+    }
+    $dllPath = $candidate
+    $reusedLoader = $true
+    Write-Host "Reusing verified loader $LoaderVersion from feed $($previous.version) in the complete package."
+}
 if (-not (Test-Path -LiteralPath $dataPath -PathType Container)) {
     throw "Required release directory is missing: $dataPath"
 }
@@ -356,8 +378,17 @@ try {
 
     Copy-Item -LiteralPath $dllPath -Destination (Join-Path $packageStage "vSMR.dll")
     Copy-Item -LiteralPath $dataPath -Destination (Join-Path $packageStage "vSMR_Data") -Recurse
+    # These source templates are already compiled into default.json. Keep the
+    # compatibility reader for existing installations, but do not ship copies.
+    foreach ($legacyName in @('vSMR_Profiles.json', 'runway_group_visibility.json', 'profile_templates.json')) {
+        $legacyPath = Join-Path $packageStage ("vSMR_Data/" + $legacyName)
+        if (Test-Path -LiteralPath $legacyPath -PathType Leaf) { Remove-Item -LiteralPath $legacyPath -Force }
+    }
+    # Fresh installations start with an empty user layer. The installer keeps
+    # an existing config.json unless ReplaceUserData was explicitly requested.
+    [IO.File]::WriteAllText((Join-Path $packageStage 'vSMR_Data/config.json'), "{}`n", [Text.UTF8Encoding]::new($false))
     foreach ($item in @(Get-ChildItem -LiteralPath (Join-Path $packageStage 'vSMR_Data') -Force -Recurse)) {
-        if ($item.Name -ieq 'config.json' -or $item.Name -ieq 'UserData' -or $item.Name -ieq '.update') {
+        if (($item.Name -ieq 'config.json' -and $item.FullName -ne (Join-Path $packageStage 'vSMR_Data/config.json')) -or $item.Name -ieq 'UserData' -or $item.Name -ieq '.update') {
             throw "User-owned configuration or updater state must never enter a release package: $($item.Name)"
         }
     }
@@ -650,7 +681,12 @@ if ($RequireSignature -and -not (Test-Path -LiteralPath $updateSignaturePath -Pa
     throw "The signed update manifest was not created."
 }
 
-Copy-Item -LiteralPath $LoaderPdbPath -Destination (Join-Path $symbolStage "vSMR.Loader.pdb")
+if ($reusedLoader) {
+    Write-Utf8NoBom (Join-Path $symbolStage "vSMR.Loader.symbols-unavailable.txt") `
+        "The package reuses the previous release's loader. Its matching PDB was not available during this build.`n"
+} else {
+    Copy-Item -LiteralPath $LoaderPdbPath -Destination (Join-Path $symbolStage "vSMR.Loader.pdb")
+}
 Copy-Item -LiteralPath $packagedDllPath -Destination (Join-Path $symbolStage "vSMR.Loader.dll")
 Copy-Item -LiteralPath $PdbPath -Destination (Join-Path $symbolStage "vSMR.Runtime.pdb")
 Copy-Item -LiteralPath $packagedRuntimePath -Destination (Join-Path $symbolStage "vSMR.Runtime.dll")

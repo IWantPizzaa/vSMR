@@ -3,6 +3,7 @@
 #include "aviso/AvisoFeatureMetadata.hpp"
 #include "aviso/AvisoRunwayVisibility.hpp"
 #include "aviso/AvisoSharedConfig.hpp"
+#include "aviso/AvisoPaletteGeometry.hpp"
 #include "insets/InsetWindow.hpp"
 #include "radar/RadarScreen.hpp"
 
@@ -16,6 +17,11 @@ using VsmrAvisoFeatureMetadata::TryReadGroupIds;
 
 namespace
 {
+	bool IsAircraftRestrictionProfile(const std::string& id)
+	{
+		return id == "wb-a380" || id == "wb-b748" || id == "wb-b744";
+	}
+
 	std::string CanonicalAvisoPalette(std::string palette)
 	{
 		std::transform(
@@ -31,10 +37,20 @@ namespace
 	}
 }
 
-std::vector<CSMRRadar::AvisoGroup> CSMRRadar::GetAvisoGroups() const
+std::vector<CSMRRadar::AvisoGroup> CSMRRadar::GetAvisoGroups(bool includeOtherPalettes) const
 {
 	std::lock_guard<std::mutex> guard(AvisoGroupMutex);
-	return AvisoRuntimeGroups;
+	std::vector<AvisoGroup> groups;
+	for (const auto& group : AvisoRuntimeGroups)
+		if (includeOtherPalettes || VsmrAviso::GeometryVisible(group.geometryPalettes, AvisoColorPalette))
+			groups.push_back(group);
+	return groups;
+}
+
+void CSMRRadar::ClearAvisoGroupVisibilityChoices()
+{
+	std::lock_guard<std::mutex> guard(AvisoGroupMutex);
+	RunwayVisibilityByAirport.erase(getActiveAirport());
 }
 
 std::shared_ptr<const std::unordered_map<std::string, bool>> CSMRRadar::GetAvisoGroupVisibilitySnapshot(
@@ -233,8 +249,12 @@ std::pair<std::string, std::string> CSMRRadar::GetGlobalAvisoPalette() const
 	const auto config = VsmrAvisoSharedConfig::Read(fs::u8path(DataPath));
 	const auto* appearance = config.document ? VsmrAviso::RuleMember(*config.document, "aviso_display_defaults") : nullptr;
 	const auto* palette = appearance ? VsmrAviso::RuleMember(*appearance, "palette") : nullptr;
+	const auto* airportPalettes = config.document ? VsmrAviso::RuleMember(*config.document, "aviso_airport_palette_defaults") : nullptr;
+	const auto* airportPalette = airportPalettes && airportPalettes->IsObject()
+		? VsmrAviso::RuleMember(*airportPalettes, getActiveAirport().c_str()) : nullptr;
 	const auto* generation = appearance ? VsmrAviso::RuleMember(*appearance, "generation") : nullptr;
-	return { palette && palette->IsString() ? palette->GetString() : "",
+	return { airportPalette && airportPalette->IsString() ? airportPalette->GetString()
+		: palette && palette->IsString() ? palette->GetString() : "",
 		generation && generation->IsString() ? generation->GetString() : "" };
 }
 
@@ -318,6 +338,14 @@ bool CSMRRadar::SetAvisoColorPalette(const std::string& rawPalette, bool persist
 
 	if (persistToAsr)
 	{
+		const std::string airport = getActiveAirport();
+		if (!airport.empty())
+		{
+			AvisoPaletteByAirport[airport] = AvisoPreferredColorPalette;
+			SaveDataToAsr(("AvisoColorPalette." + airport).c_str(),
+				"AVISO color palette selected for this airport",
+				AvisoPreferredColorPalette.c_str());
+		}
 		SaveDataToAsr("AvisoAppearanceGeneration", "Applied global AVISO appearance", GetGlobalAvisoPalette().second.c_str());
 		SaveDataToAsr(
 			"AvisoColorPalette",
@@ -354,13 +382,13 @@ bool CSMRRadar::ApplyRunwayGroupVisibility(std::vector<AvisoGroup>& groups) cons
 
 void CSMRRadar::SyncRunwayGroups()
 {
-	auto groups = GetAvisoGroups();
+	auto groups = GetAvisoGroups(true);
 	if (!ApplyRunwayGroupVisibility(groups)) return;
 	std::vector<std::pair<std::string, bool>> visibility;
 	for (const auto& group : groups) visibility.emplace_back(group.id, group.visible);
 	// One generation change for all affected groups, shared by main/inset caches.
 	// Runtime only: never rewrite user overrides or EuroScope runway selections.
-	SetAvisoGroupVisibilities(visibility);
+	SetAvisoGroupVisibilities(visibility, false);
 }
 
 bool CSMRRadar::SetAvisoGroupVisibility(const std::string& rawGroupId, bool visible)
@@ -378,18 +406,28 @@ bool CSMRRadar::SetAvisoGroupVisibility(const std::string& rawGroupId, bool visi
 			[&](const AvisoGroup& group) { return group.id == groupId; });
 		if (found == AvisoRuntimeGroups.end())
 			return false;
-		if (found->visible == visible)
-			return true;
-
+		changed = found->visible != visible;
 		found->visible = visible;
-		RunwayVisibilityByAirport[getActiveAirport()].visibility[groupId] = visible;
+		auto& memory = RunwayVisibilityByAirport[getActiveAirport()];
+		memory.visibility[groupId] = visible;
+		memory.manualVisibility[groupId] = visible;
+		if (visible && IsAircraftRestrictionProfile(groupId))
+			for (AvisoGroup& group : AvisoRuntimeGroups)
+				if (group.id != groupId && IsAircraftRestrictionProfile(group.id) && group.visible)
+				{
+					group.visible = false;
+					memory.visibility[group.id] = false;
+					memory.manualVisibility[group.id] = false;
+					changed = true;
+				}
+		if (!changed)
+			return true;
 		auto visibility = std::make_shared<std::unordered_map<std::string, bool>>();
 		visibility->reserve(AvisoRuntimeGroups.size());
 		for (const AvisoGroup& group : AvisoRuntimeGroups)
 			(*visibility)[group.id] = group.visible;
 		AvisoGroupVisibilitySnapshot = visibility;
 		AvisoGroupGeneration.fetch_add(1, std::memory_order_relaxed);
-		changed = true;
 	}
 
 	if (changed)
@@ -413,8 +451,18 @@ bool CSMRRadar::ToggleAvisoGroupVisibility(const std::string& rawGroupId, bool* 
 			return false;
 
 		found->visible = !found->visible;
-		RunwayVisibilityByAirport[getActiveAirport()].visibility[groupId] = found->visible;
+		auto& memory = RunwayVisibilityByAirport[getActiveAirport()];
+		memory.visibility[groupId] = found->visible;
+		memory.manualVisibility[groupId] = found->visible;
 		nextVisibility = found->visible;
+		if (nextVisibility && IsAircraftRestrictionProfile(groupId))
+			for (AvisoGroup& group : AvisoRuntimeGroups)
+				if (group.id != groupId && IsAircraftRestrictionProfile(group.id) && group.visible)
+				{
+					group.visible = false;
+					memory.visibility[group.id] = false;
+					memory.manualVisibility[group.id] = false;
+				}
 		auto visibility = std::make_shared<std::unordered_map<std::string, bool>>();
 		visibility->reserve(AvisoRuntimeGroups.size());
 		for (const AvisoGroup& group : AvisoRuntimeGroups)
@@ -430,7 +478,8 @@ bool CSMRRadar::ToggleAvisoGroupVisibility(const std::string& rawGroupId, bool* 
 }
 
 bool CSMRRadar::SetAvisoGroupVisibilities(
-	const std::vector<std::pair<std::string, bool>>& requestedVisibility)
+	const std::vector<std::pair<std::string, bool>>& requestedVisibility,
+	bool rememberManualChoices)
 {
 	std::unordered_map<std::string, bool> visibilityById;
 	for (const auto& entry : requestedVisibility)
@@ -466,7 +515,9 @@ bool CSMRRadar::SetAvisoGroupVisibilities(
 				group.visible = found->second;
 				changed = true;
 			}
-			RunwayVisibilityByAirport[getActiveAirport()].visibility[group.id] = group.visible;
+			auto& memory = RunwayVisibilityByAirport[getActiveAirport()];
+			memory.visibility[group.id] = group.visible;
+			if (rememberManualChoices) memory.manualVisibility[group.id] = group.visible;
 		}
 
 		if (changed)
@@ -495,6 +546,7 @@ bool CSMRRadar::UpdateAvisoGroups(const std::vector<AvisoGroup>& groups)
 		AvisoGroup group = source;
 		if (group.id.empty() || !knownIds.insert(group.id).second)
 			continue;
+		group.folder = TrimAirportCode(group.folder);
 		group.name = TrimAirportCode(group.name);
 		if (group.name.empty())
 			group.name = group.id;
@@ -504,6 +556,10 @@ bool CSMRRadar::UpdateAvisoGroups(const std::vector<AvisoGroup>& groups)
 	bool changed = false;
 	{
 		std::lock_guard<std::mutex> guard(AvisoGroupMutex);
+		// Group editors do not edit palette availability; retain the loaded masks.
+		for (auto& group : normalizedGroups)
+			for (const auto& existing : AvisoRuntimeGroups)
+				if (existing.id == group.id) { group.geometryPalettes = existing.geometryPalettes; break; }
 		if (AvisoRuntimeGroups.size() != normalizedGroups.size())
 		{
 			changed = true;
@@ -514,6 +570,7 @@ bool CSMRRadar::UpdateAvisoGroups(const std::vector<AvisoGroup>& groups)
 			{
 				if (AvisoRuntimeGroups[i].id != normalizedGroups[i].id ||
 					AvisoRuntimeGroups[i].name != normalizedGroups[i].name ||
+					AvisoRuntimeGroups[i].folder != normalizedGroups[i].folder ||
 					AvisoRuntimeGroups[i].visible != normalizedGroups[i].visible)
 				{
 					changed = true;
@@ -524,6 +581,24 @@ bool CSMRRadar::UpdateAvisoGroups(const std::vector<AvisoGroup>& groups)
 
 		if (changed)
 		{
+			auto& memory = RunwayVisibilityByAirport[getActiveAirport()];
+			for (const AvisoGroup& group : normalizedGroups)
+			{
+				const auto previous = std::find_if(AvisoRuntimeGroups.begin(), AvisoRuntimeGroups.end(),
+					[&](const AvisoGroup& existing) { return existing.id == group.id; });
+				if (previous == AvisoRuntimeGroups.end() || previous->visible != group.visible)
+				{
+					memory.visibility[group.id] = group.visible;
+					memory.manualVisibility[group.id] = group.visible;
+				}
+			}
+			for (const AvisoGroup& previous : AvisoRuntimeGroups)
+				if (knownIds.count(previous.id) == 0)
+				{
+					memory.visibility.erase(previous.id);
+					memory.manualVisibility.erase(previous.id);
+					memory.inputs.erase(previous.id);
+				}
 			AvisoRuntimeGroups = std::move(normalizedGroups);
 			auto visibility = std::make_shared<std::unordered_map<std::string, bool>>();
 			visibility->reserve(AvisoRuntimeGroups.size());

@@ -8,7 +8,10 @@
 #include "radar/RadarScreenSupport.hpp"
 #include "insets/InsetWindow.hpp"
 #include "aviso/AvisoDocumentModel.hpp"
+#include "aviso/AvisoBundledGroups.hpp"
 #include "aviso/AvisoOverrides.hpp"
+#include "aviso/AvisoPaletteGeometry.hpp"
+#include "aircraft/StandArrival.hpp"
 
 #include <cctype>
 #include <fstream>
@@ -123,6 +126,47 @@ namespace
 		PushUniquePath(directories, pluginDirectory);
 
 		return directories;
+	}
+
+	bool IsAutomaticGroundLayoutLfpg(const std::string& path, const std::string& dataPath)
+	{
+		if (dataPath.empty()) return false;
+		const fs::path source = fs::u8path(path);
+		return ToUpperAscii(source.filename().u8string()) == "LFPG.GEOJSON" &&
+			ToUpperAscii(source.parent_path().filename().u8string()) == "GEOJSON" &&
+			VsmrAvisoOverrides::IsManagedSource(fs::u8path(dataPath), source) &&
+			ToUpperAscii(source.parent_path().parent_path().parent_path().lexically_normal().u8string()) ==
+				ToUpperAscii((fs::u8path(dataPath) / "UserData" / "France-Ground-Layouts").lexically_normal().u8string());
+	}
+
+	std::shared_ptr<const Document> BundledLfpgForOverlay(const fs::path& path, std::string& error)
+	{
+		static std::mutex cacheMutex;
+		static fs::path cachedPath;
+		static fs::file_time_type cachedWriteTime{};
+		static std::shared_ptr<const Document> cachedDocument;
+		std::lock_guard<std::mutex> guard(cacheMutex);
+		std::error_code ec;
+		const fs::file_time_type writeTime = fs::last_write_time(path, ec);
+		if (ec)
+		{
+			error = "Bundled LFPG AVISO is unavailable.";
+			return {};
+		}
+		if (cachedDocument && cachedPath == path && cachedWriteTime == writeTime)
+			return cachedDocument;
+		std::string json;
+		if (!AvisoDocumentModel::ReadBoundedSourceFile(path, json, error)) return {};
+		auto document = std::make_shared<Document>();
+		if (VsmrJson::ParseDocument(*document, json).HasParseError())
+		{
+			error = "Bundled LFPG AVISO is not valid JSON.";
+			return {};
+		}
+		cachedPath = path;
+		cachedWriteTime = writeTime;
+		cachedDocument = document;
+		return cachedDocument;
 	}
 
 	std::set<std::string> CollectAvisoAirportsInDirectory(const fs::path& searchDirectory)
@@ -703,6 +747,21 @@ std::string CSMRRadar::ResolveAvisoGeoJsonPathForAirport(const std::string& airp
 	return rememberResolvedPath("");
 }
 
+bool CSMRRadar::MergeAutomaticLfpgLvp(const std::string& path, const std::string& source,
+	rapidjson::Document& document, std::string& error) const
+{
+	error.clear();
+	const auto selected = AvisoGeoJsonOverridePaths.find("LFPG");
+	const bool manualSource =
+		(selected != AvisoGeoJsonOverridePaths.end() && IsRegularFileNoThrow(fs::u8path(selected->second))) ||
+		(CurrentConfig != nullptr && !VsmrAvisoOverrides::CustomSource(
+			*CurrentConfig, "LFPG", fs::u8path(DataPath)).empty());
+	if (manualSource || source != path || !IsAutomaticGroundLayoutLfpg(path, DataPath))
+		return true;
+	const auto bundled = BundledLfpgForOverlay(fs::u8path(DataPath) / "AVISO" / "LFPG.geojson", error);
+	return bundled && VsmrAvisoBundledGroups::MergeLfpgLvp(document, *bundled, error);
+}
+
 bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 	const std::string& path,
 	bool retainPreviousOnFailure) try
@@ -877,6 +936,11 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 
 	const double validationStartMilliseconds = RefreshPerfNowMs();
 	std::string overrideError;
+	if (!MergeAutomaticLfpgLvp(path, defaultSource, parsedDocument, overrideError))
+	{
+		Logger::info("LFPG LVP overlay skipped: " + overrideError);
+		overrideError.clear();
+	}
 	if (!ApplyAvisoUserOverrides(path, parsedDocument, overrideError))
 	{
 		Logger::info("AVISO user overrides failed: " + overrideError);
@@ -973,6 +1037,11 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 				continue;
 			const char* name = GetAvisoStringProperty(&groupValue, { "name", "label" });
 			addParsedGroup(id, name != nullptr ? name : id, IsAvisoFeatureVisible(&groupValue));
+			if (!parsedGroups.empty() && parsedGroups.back().id == id)
+				parsedGroups.back().geometryPalettes = VsmrAviso::GeometryPaletteMask(&groupValue);
+			const char* folder = GetAvisoStringProperty(&groupValue, { "folder", "section" });
+			if (folder != nullptr && !parsedGroups.empty() && parsedGroups.back().id == id)
+				parsedGroups.back().folder = TrimAirportCode(folder);
 		}
 	}
 	size_t polygonCount = 0;
@@ -1062,6 +1131,7 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 				continue;
 
 			AvisoLabel parsedLabel;
+			parsedLabel.geometryPalettes = VsmrAviso::GeometryPaletteMask(properties);
 			parsedLabel.position = { longitude, latitude };
 			parsedLabel.sourceFeatureIndex = static_cast<int>(i);
 			parsedLabel.sourceFeatureId = sourceFeatureId;
@@ -1073,6 +1143,11 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 			const char* labelClass = GetAvisoStringProperty(properties, { "label_class", "category", "section" });
 			if (labelClass != nullptr)
 				parsedLabel.labelClass = labelClass;
+			if (VsmrStand::IsStandLabel(parsedLabel.labelClass))
+			{
+				const char* airport = GetAvisoStringProperty(properties, { "airport" });
+				parsedLabel.standKey = VsmrStand::Key(airport != nullptr ? airport : getActiveAirport(), rawText);
+			}
 			const char* textAnchor = GetAvisoStringPropertyResolved(sharedPaint, properties, { "text-anchor" });
 			if (textAnchor != nullptr)
 				parsedLabel.textAnchor = textAnchor;
@@ -1095,6 +1170,7 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 		}
 
 		AvisoFeature parsedFeature;
+		parsedFeature.geometryPalettes = VsmrAviso::GeometryPaletteMask(properties);
 		parsedFeature.sourceFeatureIndex = static_cast<int>(i);
 		parsedFeature.sourceFeatureId = sourceFeatureId;
 		parsedFeature.groupIds = groupIds;
@@ -1194,9 +1270,9 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 		}
 	}
 
-	// Keep manual choices for automatically managed groups across same-map
-	// reloads and airport switches. Changed runway/rule inputs still take
-	// precedence; another airport must not erase this airport's manual choices.
+	// Keep all manual group choices across same-map reloads and airport
+	// switches. Changed runway/rule inputs still take precedence for the
+	// automatically managed groups.
 	VsmrAviso::RestoreRunwayVisibilityChoices(parsedGroups, RunwayVisibilityByAirport[getActiveAirport()]);
 	// Apply live runway rules before publishing the first render snapshot.
 	ApplyRunwayGroupVisibility(parsedGroups);

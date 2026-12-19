@@ -6,9 +6,13 @@
 
 #include "aircraft/GroundState.hpp"
 #include "aircraft/HoldingPoint.hpp"
+#include "aircraft/Released.hpp"
+#include "crash/CrashReporter.hpp"
 #include "crash/CrashRuntime.hpp"
 #include "insets/InsetWindow.hpp"
 #include "integrations/CdmBridgeClient.hpp"
+#include "integrations/DmanBridgeClient.hpp"
+#include "integrations/NeoChatClient.hpp"
 #include "integrations/PluginBridgeClient.hpp"
 #include "integrations/SmartGroundIntegration.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
@@ -43,12 +47,6 @@ void CSMRPlugin::SynchronizeProxyRuntime()
 	if (!identity.empty()) ProxyTimers.Join(identity);
 	else if (ProxyTimers.Active()) { ProxyTimers.Close(); TimerCountdowns = {}; }
 
-	// Keep a Hoppie lease until old requests have drained after disconnect/error.
-	if (DatalinkSessionLease.Owned() && !HoppieConnected.load(std::memory_order_acquire) &&
-		!HoppieConnecting.load(std::memory_order_acquire)) {
-		const auto workers = GetWorkerQueueSnapshot();
-		if (!workers.networkQueued && !workers.networkInFlight) DatalinkSessionLease.Close();
-	}
 	std::map<std::string, std::string> revisions;
 	std::map<std::string, VsmrAvisoSharedConfig::Snapshot> roots;
 	for (auto* radar : RadarScreensOpened) {
@@ -73,9 +71,14 @@ void CSMRPlugin::SynchronizeProxyRuntime()
 		}
 		ProxyFailedConfigRevisions.erase(path);
 		const auto global = radar->GetGlobalAvisoPalette();
-		const char* saved = radar->GetDataFromAsr("AvisoAppearanceGeneration");
-		const std::string generation = saved ? saved : "";
-		if (!global.first.empty() && generation != global.second) radar->SetAvisoColorPalette(global.first, true);
+		const char* savedPalette = radar->GetDataFromAsr("AvisoColorPalette");
+		const char* savedGeneration = radar->GetDataFromAsr("AvisoAppearanceGeneration");
+		const std::string generation = savedGeneration ? savedGeneration : "";
+		// A live config reload may initialize an unconfigured screen, but must
+		// never replace a palette the controller already selected in its ASR.
+		if ((savedPalette == nullptr || savedPalette[0] == '\0') &&
+			!global.first.empty() && generation != global.second)
+			radar->SetAvisoColorPalette(global.first, true);
 	}
 	for (const auto& root : roots) if (root.second.error.empty()) ProxyRootRevisions[root.first] = root.second.revision;
 }
@@ -99,6 +102,24 @@ void CSMRPlugin::ChangeTimerCountdown(int durationMinutes, bool reset)
 
 void CSMRPlugin::OnTimer(int Counter)
 {
+	try
+	{
+		OnTimerImpl(Counter);
+	}
+	catch (CException* exception)
+	{
+		if (exception != nullptr)
+			exception->Delete();
+		VsmrCrashReporter::RecordState("callback exception", "OnTimer MFC");
+	}
+	catch (...)
+	{
+		VsmrCrashReporter::RecordState("callback exception", "OnTimer C++");
+	}
+}
+
+void CSMRPlugin::OnTimerImpl(int Counter)
+{
 	VsmrCrashRuntime::RecordEuroScopeCallback("CSMRPlugin::OnTimer");
 	(void)Counter;
 	if (PluginShutdownRequested.load(std::memory_order_relaxed))
@@ -108,8 +129,9 @@ void CSMRPlugin::OnTimer(int Counter)
 		Logger::info(std::string(__FUNCSIG__));
 	BLINK = (::GetTickCount64() / 1000U) % 2U != 0; // common phase across same-PC instances
 	SynchronizeProxyRuntime();
-	SyncPdcLogonWithControllerPosition();
 	VsmrRdf::OnTimer();
+	// NeoChat autocomplete for .smr commands; survives NeoChat loading late or reloading.
+	VsmrNeoChat::RegisterCommandsIfNeeded();
 	if (VsmrSmartGroundBridge::Advance())
 		FlightDataRefreshPending.store(true, std::memory_order_release);
 
@@ -162,6 +184,38 @@ void CSMRPlugin::OnTimer(int Counter)
 			flightPlanData.AmendFlightPlan())
 		{
 			VsmrHoldingPoint::RememberPending(callsign, "");
+			FlightDataRefreshPending.store(true, std::memory_order_release);
+		}
+	}
+	// ----- Cleaning airborne released flags -----
+	for (const std::string& callsign : VsmrReleased::KnownCallsigns())
+	{
+		CFlightPlan flightPlan = FlightPlanSelect(callsign.c_str());
+		if (!flightPlan.IsValid() || !flightPlan.GetTrackingControllerIsMe())
+			continue;
+
+		CRadarTarget radarTarget = flightPlan.GetCorrelatedRadarTarget();
+		if (!radarTarget.IsValid())
+			continue;
+		const CRadarTargetPositionData position = radarTarget.GetPosition();
+		if (!position.IsValid() || position.GetReportedGS() <= 50)
+			continue;
+
+		CFlightPlanData flightPlanData = flightPlan.GetFlightPlanData();
+		const char* rawRemarks = flightPlanData.GetRemarks();
+		const std::string remarks = rawRemarks != nullptr ? rawRemarks : "";
+		if (VsmrReleased::Read(remarks).empty())
+		{
+			(void)VsmrReleased::Resolve(callsign, remarks);
+			continue;
+		}
+
+		const std::string updatedRemarks = VsmrReleased::Write(remarks, "");
+		if (updatedRemarks != remarks &&
+			flightPlanData.SetRemarks(updatedRemarks.c_str()) &&
+			flightPlanData.AmendFlightPlan())
+		{
+			VsmrReleased::RememberPending(callsign, "");
 			FlightDataRefreshPending.store(true, std::memory_order_release);
 		}
 	}
@@ -227,7 +281,10 @@ void CSMRPlugin::OnTimer(int Counter)
 	const bool vsidChanged = VsmrVsid::Poll(bridgeTick);
 	const bool cdmChanged = VsmrCdm::Poll(bridgeTick);
 	const bool rampAgentChanged = VsmrRampAgent::Poll(bridgeTick);
+	// read by the PDC cycle below
+	VsmrDman::Poll(bridgeTick);
 	VsmrPluginBridge::EndTick(*this);
+	UpdateArrivalsAtStands();
 	if (vsidChanged || cdmChanged || rampAgentChanged)
 		FlightDataRefreshPending.store(true, std::memory_order_release);
 
@@ -244,14 +301,17 @@ void CSMRPlugin::OnTimer(int Counter)
 		}
 	}
 	RunDatalinkTimerCycle();
-	SynchronizeProxyDatalink();
+	SynchronizeProxyDatalink(bridgeTick.api);
 
 	// ----- Updating runtime insets -----
 	const int weatherWindowId = APPWINDOW_WEATHER - APPWINDOW_BASE;
 	const int timerWindowId = APPWINDOW_TIMER - APPWINDOW_BASE;
+	const std::uint64_t timerNow = ::GetTickCount64();
 	bool timerAlarmDue = false;
-	if (ProxyTimers.Active()) ProxyTimers.Poll(::GetTickCount64(), TimerCountdowns, timerAlarmDue);
-	else timerAlarmDue = TimerCountdowns.Update(::GetTickCount64());
+	if (ProxyTimers.Active()) ProxyTimers.Poll(timerNow, TimerCountdowns, timerAlarmDue);
+	else timerAlarmDue = TimerCountdowns.Update(timerNow);
+	if (timerAlarmDue)
+		TimerAlarmRetryUntil = timerNow + 10000ULL;
 	for (CSMRRadar* radar : RadarScreensOpened)
 	{
 		if (radar == nullptr || radar->IsShutdownRequested())
@@ -270,8 +330,10 @@ void CSMRPlugin::OnTimer(int Counter)
 		if (refresh)
 			radar->RequestRefresh();
 	}
-	if (timerAlarmDue && !PluginShutdownRequested.load(std::memory_order_relaxed))
+	if (TimerAlarmRetryUntil != 0 && !PluginShutdownRequested.load(std::memory_order_relaxed))
 	{
-		VsmrPluginRuntimeAudio::Play(L"Alarm.wav", "Timer alarm");
+		if (timerNow > TimerAlarmRetryUntil ||
+			VsmrPluginRuntimeAudio::Play(L"Alarm.wav", "Timer alarm"))
+			TimerAlarmRetryUntil = 0;
 	}
 };

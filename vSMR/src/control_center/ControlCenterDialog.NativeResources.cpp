@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 using namespace VsmrControlCenterDialogInternal;
 
@@ -62,7 +63,7 @@ namespace
 		selectedPath.clear();
 		try
 		{
-			std::array<wchar_t, 32768> pathBuffer{};
+			std::vector<wchar_t> pathBuffer(32768, L'\0');
 			const wchar_t profileFilters[] =
 				L"vSMR profiles (*.json)\0*.json\0All files (*.*)\0*.*\0";
 			const wchar_t avisoFilters[] =
@@ -105,20 +106,27 @@ namespace
 
 void CVsmrControlCenterDialog::RequestComputerResource(
 	const std::string& resource,
-	const std::string& requestId)
+	const std::string& requestId,
+	const std::string& requestedPath)
 {
 	const bool profiles = resource == "profiles";
 	std::filesystem::path path;
-	const ResourceFileDialogResult selection = SelectResourceFile(
-		GetSafeHwnd(),
-		profiles,
-		path);
+	ResourceFileDialogResult selection = ResourceFileDialogResult::Selected;
+	if (requestedPath.empty())
+		selection = SelectResourceFile(GetSafeHwnd(), profiles, path);
+	else
+	{
+		try { path = std::filesystem::u8path(requestedPath); }
+		catch (...) { selection = ResourceFileDialogResult::Failed; }
+	}
 	if (selection == ResourceFileDialogResult::Cancelled)
 		return;
 	if (selection != ResourceFileDialogResult::Selected)
 	{
 		if (Bridge)
-			Bridge->PushError(requestId, "Unable to open the Windows file picker.");
+			Bridge->PushError(requestId, requestedPath.empty()
+				? "Unable to open the Windows file picker."
+				: "The entered local file path is invalid.");
 		return;
 	}
 

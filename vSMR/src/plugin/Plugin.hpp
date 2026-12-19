@@ -4,16 +4,17 @@
 #include "plugin/SmartGroundListLogic.hpp"
 #include "insets/TimerCountdownState.hpp"
 #include "insets/ProxyTimerState.hpp"
+#include "aircraft/StandArrival.hpp"
 #include "datalink/ProxyDatalinkView.hpp"
 #include "platform/windows/network/HttpHelper.hpp"
 #include "datalink/CpdlcSettingsDialog.hpp"
-#include "datalink/PdcLogonSync.hpp"
 #include "datalink/DatalinkDialog.hpp"
 #include <string>
 #include <algorithm>
 #include "radar/RadarUiSupport.hpp"
 #include "Mmsystem.h"
 #include <chrono>
+#include <cstdint>
 #include <thread>
 #include <condition_variable>
 #include <ctime>
@@ -27,6 +28,7 @@
 #include "shared/logging/Logger.hpp"
 
 class VsmrPluginCommandHandler;
+struct ESB_Api_v1;
 
 using namespace EuroScopePlugIn;
 
@@ -37,8 +39,12 @@ struct DatalinkControlState
 	bool connecting = false;
 	bool pollInProgress = false;
 	bool controllerConnected = false;
+	// DMAN polls PINEDE for this station: vSMR neither polls nor sends
+	bool yieldedToDman = false;
+	// The EuroScope callsign PINEDE knows this station by
 	std::string logonCallsign;
-	bool hasPassword = false;
+	bool hasKey = false;
+	std::string serverUrl;
 	bool cdmBridgeLoaded = false;
 	bool cdmBridgeReady = false;
 	std::string activeAirport;
@@ -64,15 +70,12 @@ public:
 	virtual ~CSMRPlugin();
 	const TimerCountdownState& GetTimerCountdowns() const { return TimerCountdowns; }
 	void ChangeTimerCountdown(int durationMinutes, bool reset);
+	bool HighlightArrivalStandEnabled() const { return HighlightArrivalStand; }
+	bool ResetStatusAtStandEnabled() const { return ResetStatusAtStand; }
+	void SetStandOptions(bool highlight, bool reset);
 
 	DatalinkControlState GetDatalinkControlState() const;
-	bool UpdateDatalinkControlSettings(
-		const std::string& callsign,
-		const std::string& password,
-		bool replacePassword,
-		std::string& error,
-		bool updateConnectionSettings = true,
-		bool automaticLogonUpdate = false);
+	bool UpdateDatalinkKey(const std::string& key, std::string& error);
 	bool ConnectDatalink(std::string& error);
 	bool DisconnectDatalink(std::string& error);
 	bool PollDatalink(std::string& error);
@@ -114,6 +117,7 @@ public:
 	//---OnTimer------------------------------------------
 
 	virtual void OnTimer(int Counter);
+	void OnTimerImpl(int Counter);
 
 	//---OnNewMetarReceived------------------------------------------
 
@@ -133,17 +137,34 @@ public:
 	virtual CRadarScreen * OnRadarScreenCreated(const char * sDisplayName, bool NeedRadarContent, bool GeoReferenced, bool CanBeSaved, bool CanBeCreated);
 
 private:
-	PdcLogonSync PdcLogonSynchronization;
-	void SyncPdcLogonWithControllerPosition();
+	bool HighlightArrivalStand = true;
+	bool ResetStatusAtStand = true;
+	std::string SelectedStandCallsign;
+	std::uint64_t StandReportSerial = 0;
+	std::map<std::string, std::uint64_t> StandPositionReports;
+	VsmrStand::ArrivalTracker StandArrivals;
+	struct StandCatalogEntry
+	{
+		std::shared_ptr<const std::vector<VsmrStand::Zone>> zones;
+		std::uint64_t nextAttempt = 0;
+		bool inFlight = false;
+	};
+	std::mutex StandCatalogMutex;
+	std::map<std::string, StandCatalogEntry> StandCatalogs;
+	void QueueStandCatalog(const std::string& airport, const std::string& dataPath);
+	void UpdateArrivalsAtStands();
+	void RefreshDatalinkStation();
+	void RefreshDatalinkDmanYield();
 	TimerCountdownState TimerCountdowns;
+	std::uint64_t TimerAlarmRetryUntil = 0;
 	ProxyTimerState ProxyTimers;
 	ProxyDatalinkView ProxyDatalink;
 	bool DatalinkProxyClient = false;
 	bool SharedRuntimeMenuPositionLoaded = false;
 	bool SharedRuntimeMenuPositionKnown = false;
 	POINT SharedRuntimeMenuPosition = {};
-	void SynchronizeProxyDatalink();
-	VsmrProcessSync::Mutex DatalinkSessionLease;
+	// Also publishes vsmr/dcl through bridgeApi, this tick's VsmrPluginBridge::BeginTick
+	void SynchronizeProxyDatalink(const ESB_Api_v1* bridgeApi);
 	void SynchronizeProxyRuntime();
 	std::map<std::string, std::string> ProxyRootRevisions;
 	std::map<std::string, std::string> ProxyFailedConfigRevisions;
@@ -158,6 +179,8 @@ private:
 	void ResetDatalinkProfileSource();
 	void PersistDatalinkSettings();
 	static void PrepareDatalinkRuntimeForExit();
+	bool HandleLanguageFunctionCall(int functionId, const char* itemString, RECT area);
+	bool HandleReleasedFunctionCall(int functionId, POINT point, RECT area);
 	bool HandleHoldingPointFunctionCall(
 		int functionId,
 		const char* itemString,
@@ -199,6 +222,8 @@ private:
 	std::size_t WeatherFetchesInFlight = 0;
 	std::set<std::string> WeatherFetchQueued;
 	std::map<std::string, std::time_t> WeatherLastAttemptUtc;
+	bool AtisFetchQueued = false;
+	std::time_t AtisLastAttemptUtc = 0;
 };
 
 // Called by the runtime ABI when EuroScope unloads the plug-in. Returns true

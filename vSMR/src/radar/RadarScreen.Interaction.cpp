@@ -4,9 +4,11 @@
 #include "radar/RadarScreen.Registry.hpp"
 #include "radar/InsetHostPolicy.hpp"
 #include "insets/InsetWindow.hpp"
+#include "integrations/RampAgentBridgeClient.hpp"
 #include "rendering/NorthIndicator.hpp"
 #include "aircraft/GroundState.hpp"
 #include "control_center/ControlCenterDialog.hpp"
+#include "crash/CrashReporter.hpp"
 #include "crash/CrashRuntime.hpp"
 #include "radar/SmartGroundOverlayLogic.hpp"
 
@@ -471,7 +473,8 @@ void CSMRRadar::OnButtonDownScreenObject(int ObjectType, const char * sObjectId,
 	// A right click on a painted tag belongs to the same action dispatcher as
 	// the main AVISO; only empty inset background starts map panning.
 	appWindow->m_AvisoPanClickPending = false;
-	if (appWindow->IsAvisoViewport() && appWindow->m_AvisoTagHits.At(Pt) != nullptr)
+	if ((appWindow->IsAvisoViewport() && appWindow->m_AvisoTagHits.At(Pt) != nullptr) ||
+		(appWindow->IsSecondaryRadar() && appWindow->m_SrwTagHits.At(Pt) != nullptr))
 		return;
 
 	SelectAvisoViewport(this, appWindow);
@@ -1163,6 +1166,24 @@ bool CSMRRadar::HandleAvisoMouseWheelAtScreenPoint(POINT screenPoint, int wheelD
 
 void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POINT Pt, RECT Area, int Button)
 {
+	try
+	{
+		OnClickScreenObjectImpl(ObjectType, sObjectId, Pt, Area, Button);
+	}
+	catch (CException* exception)
+	{
+		if (exception != nullptr)
+			exception->Delete();
+		VsmrCrashReporter::RecordState("callback exception", "OnClickScreenObject MFC");
+	}
+	catch (...)
+	{
+		VsmrCrashReporter::RecordState("callback exception", "OnClickScreenObject C++");
+	}
+}
+
+void CSMRRadar::OnClickScreenObjectImpl(int ObjectType, const char * sObjectId, POINT Pt, RECT Area, int Button)
+{
 	if (!OwnsOverlayPointer(this, Pt))
 	{
 		RestoreInsetCursor(IsInsetsOnly());
@@ -1175,7 +1196,7 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 	mouseLocation = Pt;
 	MarkPerformanceRefreshReason(
 		VsmrPerformance::FrameRefreshReason::UserActionExternal);
-	if (HandleRuntimeMenuClick(ObjectType, sObjectId, Pt, Area, Button))
+	if (HandleRuntimeMenuClick(ObjectType, sObjectId, Pt, Area, Button, true))
 		return;
 	if (sObjectId && strcmp(sObjectId, "north.drag") == 0 &&
 		(ObjectType == NORTH_INDICATOR || ObjectType == APPWINDOW_AVISO))
@@ -1185,12 +1206,12 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 	if (HandleSmartGroundClick(ObjectType, sObjectId, Pt, Area, Button))
 		return;
 	// EuroScope can report the inset/tag parent rectangle instead of a cell.
-	// Resolve the topmost visible AVISO's painted cell before any left/right
+	// Resolve the topmost visible inset's painted cell before any left/right
 	// action. Keep owned text since opening a popup may trigger a repaint.
 	std::string insetTagCallsign;
-	bool clickedAvisoTag = false;
+	bool clickedInsetTag = false;
 	if (CInsetWindow* viewport = VisibleAvisoViewportAtPoint(this, Pt);
-		viewport != nullptr && viewport->IsAvisoViewport())
+		viewport != nullptr)
 	{
 		if (Button == BUTTON_RIGHT && viewport->m_AvisoPanClickPending)
 		{
@@ -1198,13 +1219,21 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 			RequestRefresh();
 			return; // Releasing a background pan over a tag must not open its menu.
 		}
-		if (const auto* hit = viewport->m_AvisoTagHits.At(Pt))
+		const auto* hit = viewport->IsAvisoViewport()
+			? viewport->m_AvisoTagHits.At(Pt)
+			: viewport->m_SrwTagHits.At(Pt);
+		if (hit != nullptr)
 		{
 			insetTagCallsign = hit->callsign;
 			ObjectType = hit->action;
+			// A right click on the SRW tag background opens the same
+			// Assume/Handoff menu as its callsign cell.
+			if (viewport->IsSecondaryRadar() && Button == BUTTON_RIGHT &&
+				ObjectType == DRAWING_TAG)
+				ObjectType = TAG_CITEM_CALLSIGN;
 			sObjectId = insetTagCallsign.c_str();
 			Area = hit->area;
-			clickedAvisoTag = true;
+			clickedInsetTag = true;
 		}
 		else if (!IsAppWindowObjectType(ObjectType) &&
 			ObjectType != DRAWING_AC_SYMBOL_APPWINDOW_BASE + (viewport->m_Id - APPWINDOW_BASE))
@@ -1251,6 +1280,36 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 		StartTagFunction(rtCallsign, NULL, tagItemType, rtCallsign, menuContext, tagMenu, Pt, Area);
 		return true;
 	};
+	// A stationary target without a correlated flight plan can have the Departure
+	// display role, so use correlation state rather than the displayed tag role.
+	// Correlate first; a same-callsign flight plan is not proof that this radar
+	// target is correlated and ready for EuroScope's Assume/Handoff menu.
+	if ((Button == BUTTON_LEFT || Button == BUTTON_RIGHT) && hasObjectId &&
+		(ObjectType == DRAWING_TAG ||
+			(ObjectType >= TAG_CITEM_NO && ObjectType <= TAG_CITEM_RELEASED)))
+	{
+		const VsmrScene::RadarScene* scene = GetCurrentRadarScene();
+		const VsmrScene::Target* sceneTarget = scene != nullptr ? scene->FindTarget(objectId) : nullptr;
+		if (sceneTarget != nullptr && !sceneTarget->correlated)
+		{
+			CRadarTarget target = GetPlugIn()->RadarTargetSelect(objectId);
+			if (target.IsValid())
+			{
+				const char* callsign = target.GetCallsign();
+				if (callsign != nullptr && callsign[0] != '\0')
+				{
+					CFlightPlan flightPlan = target.GetCorrelatedFlightPlan();
+					if (flightPlan.IsValid()) GetPlugIn()->SetASELAircraft(flightPlan);
+					StartTagFunction(callsign, NULL, TAG_ITEM_TYPE_CALLSIGN, callsign, NULL,
+						flightPlan.IsValid() ? TAG_ITEM_FUNCTION_HANDOFF_POPUP_MENU
+							: TAG_ITEM_FUNCTION_CORRELATE_POPUP,
+						Pt, Area);
+					RequestRefresh();
+					return;
+				}
+			}
+		}
+	}
 	auto openGroundStatusPopup = [&]() -> bool
 	{
 		CRadarTarget rt = selectAseAndGetTarget();
@@ -1294,6 +1353,7 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 		openPopupListWithClose("vSMR ground status", [&]()
 		{
 			GetPlugIn()->AddPopupListElement("No Status", "", VSMR_GROUND_STATUS_SELECT, !rawParked && (currentStatus == GroundStateCategory::Gate || currentStatus == GroundStateCategory::Nsts || currentStatus == GroundStateCategory::Unknown));
+			GetPlugIn()->AddPopupListElement("Cross", "", VSMR_GROUND_STATUS_SELECT, currentStatus == GroundStateCategory::Cross);
 			if (isDeparture)
 			{
 				GetPlugIn()->AddPopupListElement("Startup", "", VSMR_GROUND_STATUS_SELECT, currentStatus == GroundStateCategory::Stup);
@@ -1339,8 +1399,6 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 			return 0;
 		case TAG_CITEM_CLEARANCE:
 			return TAG_ITEM_FUNCTION_SET_CLEARED_FLAG;
-		case TAG_CITEM_UKSTAND:
-			return 999999;
 		case TAG_CITEM_SCRATCHPAD:
 			return TAG_ITEM_FUNCTION_EDIT_SCRATCH_PAD;
 		default:
@@ -1348,7 +1406,7 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 		}
 	};
 	if ((Button == BUTTON_LEFT || Button == BUTTON_RIGHT) &&
-		ObjectType == TAG_CITEM_HOLDINGPOINT)
+		(ObjectType == TAG_CITEM_HOLDINGPOINT || ObjectType == TAG_CITEM_LANGUAGE))
 	{
 		CRadarTarget target = selectAseAndGetTarget();
 		CFlightPlan flightPlan = target.IsValid()
@@ -1359,8 +1417,20 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 			// This is a vSMR-rendered tag cell, so dispatch the vSMR function
 			// directly. StartTagFunction is intended for EuroScope-owned tag
 			// items and does not reliably open an edit from this screen object.
-			GetPlugIn()->OnFunctionCall(TAG_FUNC_HOLDING_POINT_EDIT, "", Pt, Area);
+			GetPlugIn()->OnFunctionCall(ObjectType == TAG_CITEM_LANGUAGE ? TAG_FUNC_LANGUAGE_EDIT : TAG_FUNC_HOLDING_POINT_EDIT, "", Pt, Area);
 		}
+		RequestRefresh();
+		return;
+	}
+	if (Button == BUTTON_LEFT && ObjectType == TAG_CITEM_RELEASED)
+	{
+		CRadarTarget target = selectAseAndGetTarget();
+		CFlightPlan flightPlan = target.IsValid()
+			? target.GetCorrelatedFlightPlan()
+			: CFlightPlan();
+		// Same toggle as the EuroScope list function, which calls CDM for the ASRT when needed.
+		if (flightPlan.IsValid())
+			GetPlugIn()->OnFunctionCall(TAG_FUNC_RELEASED_TOGGLE, "", Pt, Area);
 		RequestRefresh();
 		return;
 	}
@@ -1389,8 +1459,29 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 	}
 	if (Button == BUTTON_LEFT || Button == BUTTON_RIGHT)
 		SelectAvisoScrollTargetAtPoint(this, Pt);
+	if (Button == BUTTON_RIGHT && ObjectType == TAG_CITEM_UKSTAND)
+	{
+		CRadarTarget target = GetPlugIn()->RadarTargetSelect(objectId);
+		CFlightPlan flightPlan = target.IsValid() ? target.GetCorrelatedFlightPlan() : CFlightPlan();
+		if (!flightPlan.IsValid()) flightPlan = GetPlugIn()->FlightPlanSelect(objectId);
+		if (flightPlan.IsValid())
+		{
+			const char* callsign = flightPlan.GetCallsign();
+			if (callsign != nullptr && callsign[0] != '\0')
+			{
+				VsmrRampAgent::AircraftData rampData;
+				(void)VsmrRampAgent::TryGetAircraftData(callsign, rampData);
+				GetPlugIn()->SetASELAircraft(flightPlan);
+				StartTagFunction(callsign, VsmrRampAgent::PluginName, VsmrRampAgent::StandTagItemCode,
+					rampData.stand.c_str(), VsmrRampAgent::PluginName,
+					VsmrRampAgent::OpenStandMenuFunctionId, Pt, Area);
+			}
+		}
+		RequestRefresh();
+		return;
+	}
 	if (Button == BUTTON_RIGHT &&
-		!clickedAvisoTag &&
+		!clickedInsetTag &&
 		!IsPointInRuntimeMenuOverlay(this, Pt) &&
 		VisibleAvisoViewportAtPoint(this, Pt) != nullptr)
 	{
@@ -1552,12 +1643,7 @@ void CSMRRadar::OnClickScreenObject(int ObjectType, const char * sObjectId, POIN
 
 	const int rightTagMenu = getRightTagMenu(ObjectType);
 	if (Button == BUTTON_RIGHT && rightTagMenu != 0) {
-		if (ObjectType == TAG_CITEM_UKSTAND) {
-			(void)startTagFunctionForObject(TAG_ITEM_TYPE_CALLSIGN, 0, "RampAgent", false);
-		}
-		else {
-			(void)startTagFunctionForObject(TAG_ITEM_TYPE_CALLSIGN, rightTagMenu, NULL, false);
-		}
+		(void)startTagFunctionForObject(TAG_ITEM_TYPE_CALLSIGN, rightTagMenu, NULL, false);
 	}
 
 	RequestRefresh();

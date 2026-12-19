@@ -1,15 +1,21 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "control_center/ControlCenterDialog.hpp"
 #include "integrations/VsidBridgeClient.hpp"
+#include "integrations/CdmBridgeClient.hpp"
 #include "insets/InsetWindow.hpp"
+#include "insets/AvisoWindowPlacement.hpp"
 #include "plugin/Plugin.hpp"
 #include "radar/RadarScreen.hpp"
 #include "radar/RadarScreen.Registry.hpp"
 #include "radar/RecentAirports.hpp"
+#include "radar/RuntimeMenuInputPolicy.hpp"
 #include "shared/TextUtils.hpp"
 
+#include <cctype>
 #include <cstdlib>
 #include <limits>
+
+extern CPoint mouseLocation;
 
 namespace
 {
@@ -74,13 +80,25 @@ namespace
 	}
 }
 
-bool CSMRRadar::HandleRuntimeMenuClick(int objectType, const char* objectId, POINT point, RECT area, int button)
+bool CSMRRadar::HandleRuntimeMenuClick(int objectType, const char* objectId, POINT point, RECT area,
+	int button, bool fromHostScreenObject)
 {
 	UNREFERENCED_PARAMETER(point);
 	if (objectType != RUNTIME_MENU_RAIL && objectType != RUNTIME_MENU_POPUP)
 		return false;
 
 	const char* id = objectId != nullptr ? objectId : "";
+	// EuroScope's callback area is not guaranteed to be the painted object's
+	// rectangle. Use the same rectangle vSMR registered for hit testing and
+	// drawing when placing a native child editor over that object.
+	for (const RuntimeMenuHitTarget& target : RuntimeMenuHitTargets)
+	{
+		if (target.type == objectType && target.id == id)
+		{
+			area = target.area;
+			break;
+		}
+	}
 	if (button == BUTTON_RIGHT &&
 		objectType == RUNTIME_MENU_RAIL &&
 		std::strcmp(id, "runtime.drag") == 0)
@@ -102,11 +120,35 @@ bool CSMRRadar::HandleRuntimeMenuClick(int objectType, const char* objectId, POI
 		RequestRefresh();
 		return true;
 	}
+	if (objectType == RUNTIME_MENU_POPUP && std::strncmp(id, "runtime.cdm.", 12) == 0 &&
+		(button == BUTTON_LEFT || button == BUTTON_RIGHT))
+	{
+		if (!fromHostScreenObject) return true;
+		return HandleRuntimeCdmClick(id, button);
+	}
 	if (button != BUTTON_LEFT)
 	{
 		if (objectType == RUNTIME_MENU_POPUP || std::strcmp(id, "runtime.drag") == 0)
 			CloseRuntimeMenuPopup();
 		return true;
+	}
+	if (VsmrRuntimeMenuInput::NeedsHostClickContext(id))
+	{
+		// EuroScope must own the active radar-window context before vSMR opens
+		// its editor or a modal window, or submits a host command-line action.
+		if (!fromHostScreenObject)
+			return true;
+		if (VsmrRuntimeMenuInput::OpensWindow(id))
+		{
+			static thread_local std::string lastWindowId;
+			static thread_local std::uint64_t lastWindowOpenedAt = 0;
+			const auto now = static_cast<std::uint64_t>(::GetTickCount64());
+			if (lastWindowId == id && VsmrRuntimeMenuInput::IsRepeatedWindowOpen(
+				now, lastWindowOpenedAt, ::GetDoubleClickTime()))
+				return true;
+			lastWindowId = id;
+			lastWindowOpenedAt = now;
+		}
 	}
 
 	if (objectType == RUNTIME_MENU_RAIL)
@@ -122,7 +164,7 @@ bool CSMRRadar::HandleRuntimeMenuClick(int objectType, const char* objectId, POI
 		if (std::strcmp(id, "runtime.airport") == 0)
 		{
 			CloseRuntimeMenuPopup();
-			GetPlugIn()->OpenPopupEdit(area, RIMCAS_ACTIVE_AIRPORT_FUNC, getActiveAirport().c_str());
+			StartRuntimeInlineEdit(RuntimeInlineEditKind::Airport, area, getActiveAirport());
 		}
 		else if (std::strcmp(id, "runtime.button.mode") == 0)
 			togglePopup(RuntimeMenuPopup::Mode);
@@ -134,6 +176,8 @@ bool CSMRRadar::HandleRuntimeMenuClick(int objectType, const char* objectId, POI
 			togglePopup(RuntimeMenuPopup::Profile);
 		else if (std::strcmp(id, "runtime.button.datalink") == 0)
 			togglePopup(RuntimeMenuPopup::Datalink);
+		else if (std::strcmp(id, "runtime.button.cdm") == 0)
+			togglePopup(RuntimeMenuPopup::Cdm);
 		else if (std::strcmp(id, "runtime.button.control-center") == 0)
 		{
 			CloseRuntimeMenuPopup();
@@ -159,14 +203,35 @@ bool CSMRRadar::HandleRuntimeMenuClick(int objectType, const char* objectId, POI
 	if (std::strcmp(id, "runtime.popup") == 0 || std::strcmp(id, "runtime.popup.cpdlc") == 0)
 		return true;
 
+	if (std::strncmp(id, "runtime.folder.", 15) == 0)
+	{
+		size_t folderIndex = 0;
+		const auto groups = GetAvisoGroups();
+		if (ParseIndexedObjectId(id, "runtime.folder.", folderIndex) && folderIndex < groups.size())
+		{
+			if (RuntimeMenuGroupFolder != groups[folderIndex].folder) RuntimeMenuGroupFolderScroll = 0;
+			RuntimeMenuGroupFolder = groups[folderIndex].folder;
+			RuntimeMenuGroupFolderTop = area.top;
+			RequestRefresh();
+		}
+		return true;
+	}
+	if (std::strcmp(id, "runtime.folder-page.previous") == 0 || std::strcmp(id, "runtime.folder-page.next") == 0)
+	{
+		RuntimeMenuGroupFolderScroll = (std::max)(0, RuntimeMenuGroupFolderScroll + (std::strcmp(id, "runtime.folder-page.next") == 0 ? 1 : -1));
+		RequestRefresh();
+		return true;
+	}
 	if (std::strcmp(id, "runtime.page.previous") == 0)
 	{
+		RuntimeMenuGroupFolder.clear();
 		RuntimeMenuPopupScrollOffset = (std::max)(0, RuntimeMenuPopupScrollOffset - 5);
 		RequestRefresh();
 		return true;
 	}
 	if (std::strcmp(id, "runtime.page.next") == 0)
 	{
+		RuntimeMenuGroupFolder.clear();
 		RuntimeMenuPopupScrollOffset += 5;
 		RequestRefresh();
 		return true;
@@ -193,7 +258,44 @@ void CSMRRadar::SyncRuntimeMenuControlCenter(const std::string& reason)
 	if (VsmrControlCenterDialog != nullptr) VsmrControlCenterDialog->SyncFromRadar(reason);
 }
 
-bool CSMRRadar::HandleRuntimeDatalinkClick(const char* id, RECT area)
+bool CSMRRadar::HandleRuntimeCdmClick(const char* id, int button)
+{
+	if (std::strcmp(id, "runtime.cdm.page.previous") == 0 || std::strcmp(id, "runtime.cdm.page.next") == 0)
+	{
+		if (button == BUTTON_LEFT)
+			RuntimeMenuPopupScrollOffset = (std::max)(0, RuntimeMenuPopupScrollOffset +
+				(std::strcmp(id, "runtime.cdm.page.next") == 0 ? 12 : -12));
+		RequestRefresh();
+		return true;
+	}
+	using VsmrCdm::CommandAction;
+	CommandAction action{};
+	std::string airport = getActiveAirport();
+	constexpr char airportPrefix[] = "runtime.cdm.airport.";
+	if (std::strncmp(id, airportPrefix, sizeof(airportPrefix) - 1) == 0)
+	{
+		airport = id + sizeof(airportPrefix) - 1;
+		const auto state = VsmrCdm::GetInterfaceState();
+		if (!state.panel) return true;
+		const auto found = std::find_if(state.panel->airports.begin(), state.panel->airports.end(),
+			[&](const VsmrCdm::AirportStatus& value) { return value.icao == airport; });
+		if (found == state.panel->airports.end()) return true;
+		action = button == BUTTON_RIGHT ? CommandAction::Capacity : found->local ? CommandAction::Slave : CommandAction::Master;
+	}
+	else if (button != BUTTON_LEFT) return true;
+	else if (std::strcmp(id, "runtime.cdm.atfcm") == 0) action = CommandAction::Atfcm;
+	else if (std::strcmp(id, "runtime.cdm.capacity") == 0) action = CommandAction::Capacity;
+	else if (std::strcmp(id, "runtime.cdm.native-panel") == 0) action = CommandAction::NativePanel;
+	else if (std::strcmp(id, "runtime.cdm.refresh") == 0) action = CommandAction::Refresh;
+	else return true;
+	std::string error;
+	if (!VsmrCdm::SubmitCommand(action, VsmrCdm::RequiresAirport(action) ? airport : "", error))
+		GetPlugIn()->DisplayUserMessage("vSMR", "CDM", error.c_str(), true, true, true, false, false);
+	RequestRefresh();
+	return true;
+}
+
+bool CSMRRadar::HandleRuntimeDatalinkClick(const char* id, RECT /*area: no PDC field is edited in place any more*/)
 {
 	// ----- Handling the fixed vSID interface actions -----
 	VsmrVsid::CommandAction vsidAction{};
@@ -219,7 +321,7 @@ bool CSMRRadar::HandleRuntimeDatalinkClick(const char* id, RECT area)
 		return true;
 	}
 
-	// ----- Handling CPDLC and PDC actions -----
+	// ----- Handling PDC actions -----
 	CSMRPlugin* datalinkPlugin = static_cast<CSMRPlugin*>(GetPlugIn());
 	auto showDatalinkMessage = [&](const std::string& message, bool error)
 	{
@@ -227,7 +329,7 @@ bool CSMRRadar::HandleRuntimeDatalinkClick(const char* id, RECT area)
 		{
 			GetPlugIn()->DisplayUserMessage(
 				"vSMR",
-				"CPDLC / PDC",
+				"PDC",
 				message.c_str(),
 				true,
 				true,
@@ -240,29 +342,18 @@ bool CSMRRadar::HandleRuntimeDatalinkClick(const char* id, RECT area)
 	};
 	if (std::strcmp(id, "runtime.datalink.credentials") == 0)
 	{
+		CloseRuntimeMenuPopup();
 		std::string error;
 		if (datalinkPlugin == nullptr || !datalinkPlugin->EditDatalinkCredentials(error))
-			showDatalinkMessage(error.empty() ? "The CPDLC service is unavailable." : error, true);
+			showDatalinkMessage(error.empty() ? "The PDC service is unavailable." : error, true);
 		RequestRefresh();
-		return true;
-	}
-	if (std::strcmp(id, "runtime.datalink.callsign") == 0)
-	{
-		if (datalinkPlugin != nullptr)
-		{
-			const DatalinkControlState state = datalinkPlugin->GetDatalinkControlState();
-			GetPlugIn()->OpenPopupEdit(
-				area,
-				RUNTIME_DATALINK_CALLSIGN_EDIT,
-				state.logonCallsign.c_str());
-		}
 		return true;
 	}
 	if (std::strcmp(id, "runtime.datalink.connection") == 0)
 	{
 		std::string error;
 		if (datalinkPlugin == nullptr)
-			error = "The CPDLC service is unavailable.";
+			error = "The PDC service is unavailable.";
 		else
 		{
 			const DatalinkControlState state = datalinkPlugin->GetDatalinkControlState();
@@ -280,7 +371,7 @@ bool CSMRRadar::HandleRuntimeDatalinkClick(const char* id, RECT area)
 	{
 		std::string error;
 		if (datalinkPlugin == nullptr || !datalinkPlugin->PollDatalink(error))
-			showDatalinkMessage(error.empty() ? "The CPDLC service is unavailable." : error, true);
+			showDatalinkMessage(error.empty() ? "The PDC service is unavailable." : error, true);
 		RequestRefresh();
 		return true;
 	}
@@ -369,6 +460,13 @@ bool CSMRRadar::HandleRuntimeInsetClick(const char* id)
 		if (display != appWindowDisplays.end())
 		{
 			display->second = !display->second;
+			if (display->second && KeepAvisoWindowPlacement &&
+				appWindowId == APPWINDOW_AVISO - APPWINDOW_BASE)
+			{
+				const auto window = appWindows.find(appWindowId);
+				if (window != appWindows.end() && window->second != nullptr)
+					VsmrAvisoWindowPlacement::Remember(*window->second);
+			}
 			if (!display->second)
 			{
 				auto window = appWindows.find(appWindowId);
@@ -383,6 +481,12 @@ bool CSMRRadar::HandleRuntimeInsetClick(const char* id)
 	auto resetInsetWindow = [&](int appWindowId)
 	{
 		ResetInsetWindowState(appWindowId, true);
+		if (KeepAvisoWindowPlacement && appWindowId == APPWINDOW_AVISO - APPWINDOW_BASE)
+		{
+			const auto window = appWindows.find(appWindowId);
+			if (window != appWindows.end() && window->second != nullptr)
+				VsmrAvisoWindowPlacement::Remember(*window->second);
+		}
 		SaveInsetStateToAsrForAirport(getActiveAirport());
 		SyncRuntimeMenuControlCenter();
 		RequestRefresh();
@@ -446,7 +550,21 @@ bool CSMRRadar::HandleRuntimePresetClick(const char* id, RECT area)
 	else if (std::strcmp(id, "runtime.preset.update") == 0)
 		UpdateActiveAvisoPreset();
 	else if (std::strcmp(id, "runtime.preset.rename") == 0 && !activePreset.empty())
-		GetPlugIn()->OpenPopupEdit(area, RIMCAS_AVISO_PRESET_RENAME, activePreset.c_str());
+	{
+		// Edit the selected preset directly in its visible list row.
+		for (const RuntimeMenuHitTarget& target : RuntimeMenuHitTargets)
+		{
+			if (target.id.rfind("runtime.preset.", 0) != 0)
+				continue;
+			size_t index = 0;
+			if (!ParseIndexedObjectId(target.id.c_str(), "runtime.preset.", index) ||
+				index >= presets.size() || !AsciiCaseInsensitiveEquals(presets[index].name, activePreset))
+				continue;
+			area = target.area;
+			break;
+		}
+		StartRuntimeInlineEdit(RuntimeInlineEditKind::Preset, area, activePreset);
+	}
 	else if (std::strcmp(id, "runtime.preset.duplicate") == 0 && !activePreset.empty())
 	{
 		const std::string name = MakeUniquePresetName(presets, "Copy of " + activePreset);
@@ -501,8 +619,203 @@ bool CSMRRadar::HandleRuntimeMenuMove(int objectType, const char* objectId, POIN
 	return true;
 }
 
+bool CSMRRadar::HandleOverlayMouseMessage(HWND sourceWindow, POINT screenPoint, UINT message)
+{
+	if (IsShutdownRequested() || sourceWindow == nullptr || !::IsWindow(sourceWindow))
+		return false;
+	AFX_MANAGE_STATE(AfxGetStaticModuleState());
+	if (RuntimeInlineEditType != RuntimeInlineEditKind::None)
+	{
+		const HWND host = AvisoRefreshHostWindow.load(std::memory_order_acquire);
+		POINT editPoint = screenPoint;
+		if (host != nullptr && ::IsWindow(host) && ::ScreenToClient(host, &editPoint))
+		{
+			editPoint.x -= RuntimeMenuDcOrigin.x;
+			editPoint.y -= RuntimeMenuDcOrigin.y;
+			if (::PtInRect(&RuntimeInlineEditArea, editPoint))
+			{
+				if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK)
+					PlaceRuntimeInlineEditCaret(editPoint.x, message == WM_LBUTTONDBLCLK);
+				if (message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+					message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDOWN ||
+					message == WM_RBUTTONUP || message == WM_RBUTTONDBLCLK)
+					return true;
+			}
+			else if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN)
+			{
+				FinishRuntimeInlineEdit(false);
+			}
+		}
+	}
+
+	// The Control Center is a native popup containing a WebView on another STA.
+	// Its own messages must reach that window. If EuroScope receives a mouse
+	// message underneath the visible popup, however, do not let a CDM screen
+	// object at the same coordinates act on that click.
+	if (VsmrControlCenterDialog != nullptr)
+	{
+		const HWND dialog = VsmrControlCenterDialog->GetSafeHwnd();
+		if (::IsWindow(dialog) && ::IsWindowVisible(dialog))
+		{
+			if (sourceWindow == dialog || ::IsChild(dialog, sourceWindow))
+				return false;
+			RECT dialogBounds{};
+			if (::GetWindowRect(dialog, &dialogBounds) &&
+				::PtInRect(&dialogBounds, screenPoint))
+			{
+				return message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+					message == WM_LBUTTONDBLCLK || message == WM_RBUTTONDOWN ||
+					message == WM_RBUTTONUP || message == WM_RBUTTONDBLCLK;
+			}
+		}
+	}
+
+	if (RuntimeMenuHitTargets.empty())
+		return false;
+	POINT point{};
+	const HWND foreground = ::GetForegroundWindow();
+	if (!TagHoverPointer.Resolve(screenPoint, sourceWindow, foreground, point) &&
+		!TagHoverPointer.ResolveOwnedMessage(screenPoint, sourceWindow, point))
+	{
+		const HWND renderWindow = AvisoRefreshHostWindow.load(std::memory_order_acquire);
+		if (renderWindow == nullptr || !::IsWindow(renderWindow) ||
+			(sourceWindow != renderWindow && !::IsChild(renderWindow, sourceWindow)))
+			return false;
+		point = screenPoint;
+		if (!::ScreenToClient(renderWindow, &point))
+			return false;
+		point.x -= RuntimeMenuDcOrigin.x;
+		point.y -= RuntimeMenuDcOrigin.y;
+	}
+
+	const bool overMenu = RuntimeMenuArea.PtInRect(point) != FALSE ||
+		(ActiveRuntimeMenuPopup != RuntimeMenuPopup::None &&
+			(RuntimeMenuPopupArea.PtInRect(point) != FALSE ||
+				RuntimeMenuSecondaryPopupArea.PtInRect(point) != FALSE));
+	if (message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK ||
+		message == WM_RBUTTONDOWN || message == WM_RBUTTONUP || message == WM_RBUTTONDBLCLK)
+	{
+		for (const RuntimeMenuHitTarget& target : RuntimeMenuHitTargets)
+		{
+			if (VsmrRuntimeMenuInput::NeedsHostClickContext(target.id) &&
+				((message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK) ||
+					target.id.rfind("runtime.cdm.", 0) == 0) &&
+				::PtInRect(&target.area, point))
+			{
+				// Let EuroScope dispatch its registered screen object. Its
+				// OnClickScreenObject callback supplies the host window context.
+				const HWND root = ::GetAncestor(sourceWindow, GA_ROOT);
+				if (root != nullptr &&
+					::GetAncestor(foreground, GA_ROOT) != root)
+					::SetForegroundWindow(root);
+				RuntimeMenuPress = {};
+				return false;
+			}
+		}
+	}
+	const bool isLeftDown = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
+	const bool isRightDown = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
+	if (message == WM_LBUTTONDBLCLK && overMenu)
+	{
+		// The first click already activated the menu control. Consume the
+		// double-click message and its following button-up without reopening it.
+		RuntimeMenuPress = {};
+		return true;
+	}
+	if (isLeftDown || isRightDown)
+	{
+		if (!overMenu)
+			return false;
+		// The WH_MOUSE hook consumes menu clicks before EuroScope receives them.
+		// On the first click back from another application, activate its window
+		// explicitly so later input does not remain attached to the old foreground.
+		const HWND root = ::GetAncestor(sourceWindow, GA_ROOT);
+		if (root != nullptr && ::GetAncestor(foreground, GA_ROOT) != root)
+			::SetForegroundWindow(root);
+		RuntimeMenuPress = {};
+		RuntimeMenuPress.active = true;
+		RuntimeMenuPress.button = isLeftDown ? BUTTON_LEFT : BUTTON_RIGHT;
+		RuntimeMenuPress.startPoint = point;
+		for (auto it = RuntimeMenuHitTargets.rbegin(); it != RuntimeMenuHitTargets.rend(); ++it)
+		{
+			if (::PtInRect(&it->area, point))
+			{
+				RuntimeMenuPress.target = *it;
+				break;
+			}
+		}
+		return true;
+	}
+	if (message == WM_MOUSEMOVE && RuntimeMenuPress.active &&
+		RuntimeMenuPress.button == BUTTON_LEFT &&
+		RuntimeMenuPress.target.id == "runtime.drag")
+	{
+		const LONG deltaX = point.x - RuntimeMenuPress.startPoint.x;
+		const LONG deltaY = point.y - RuntimeMenuPress.startPoint.y;
+		if (!RuntimeMenuPress.dragging &&
+			(std::abs(deltaX) >= 3 || std::abs(deltaY) >= 3))
+			RuntimeMenuPress.dragging = true;
+		if (RuntimeMenuPress.dragging)
+		{
+			RECT area = RuntimeMenuPress.target.area;
+			::OffsetRect(&area, deltaX, deltaY);
+			HandleRuntimeMenuMove(RUNTIME_MENU_RAIL, "runtime.drag", point, area, false);
+		}
+		mouseLocation = point;
+		return true;
+	}
+	if (message == WM_MOUSEMOVE && overMenu)
+	{
+		for (auto it = RuntimeMenuHitTargets.rbegin(); it != RuntimeMenuHitTargets.rend(); ++it)
+		{
+			if (!::PtInRect(&it->area, point)) continue;
+			if (it->id.rfind("runtime.folder.", 0) == 0)
+				HandleRuntimeMenuClick(it->type, it->id.c_str(), point, it->area, BUTTON_LEFT, false);
+			else if (it->id.rfind("runtime.group.", 0) == 0 && RuntimeMenuPopupArea.PtInRect(point) && !RuntimeMenuGroupFolder.empty())
+			{
+				RuntimeMenuGroupFolder.clear();
+				RequestRefresh();
+			}
+			break;
+		}
+		if (mouseLocation.x != point.x || mouseLocation.y != point.y)
+		{
+			mouseLocation = point;
+			RequestRefresh();
+		}
+		return true;
+	}
+	const bool isLeftUp = message == WM_LBUTTONUP;
+	const bool isRightUp = message == WM_RBUTTONUP;
+	if (isLeftUp || isRightUp)
+	{
+		if (!RuntimeMenuPress.active || RuntimeMenuPress.button != (isLeftUp ? BUTTON_LEFT : BUTTON_RIGHT))
+			return overMenu;
+		const RuntimeMenuPointerPress press = std::move(RuntimeMenuPress);
+		RuntimeMenuPress = {};
+		if (press.dragging)
+		{
+			RECT area = press.target.area;
+			::OffsetRect(&area, point.x - press.startPoint.x, point.y - press.startPoint.y);
+			HandleRuntimeMenuMove(RUNTIME_MENU_RAIL, "runtime.drag", point, area, true);
+		}
+		else if (!press.target.id.empty() && ::PtInRect(&press.target.area, point))
+		{
+			mouseLocation = point;
+			HandleRuntimeMenuClick(press.target.type, press.target.id.c_str(), point,
+				press.target.area, press.button);
+		}
+		return true;
+	}
+	return false;
+}
+
 void CSMRRadar::CloseRuntimeMenuPopup()
 {
+	RuntimeMenuGroupFolder.clear();
+	RuntimeMenuGroupFolderScroll = 0;
+	if (RuntimeInlineEditType == RuntimeInlineEditKind::Preset)
+		FinishRuntimeInlineEdit(false);
 	if (ActiveRuntimeMenuPopup == RuntimeMenuPopup::None)
 		return;
 	ActiveRuntimeMenuPopup = RuntimeMenuPopup::None;

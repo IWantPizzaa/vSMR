@@ -10,6 +10,8 @@
 #include "safety/RunwayTraffic.hpp"
 #include "config/ProfileNormalization.hpp"
 #include "tags/TagDataFormatting.hpp"
+#include "aircraft/Language.hpp"
+#include "radar/RadarUiSupport.hpp"
 #include "rendering/TargetProjection.hpp"
 #include "platform/windows/network/HttpHelper.hpp"
 #include "updater/UpdaterVerification.hpp"
@@ -70,6 +72,22 @@ void TestRuntimeAudioFallback(std::vector<std::string>& failures)
 	check(PlayWithFallback(nullptr, module, 0, shouldNotPlay) == PlaybackSource::Failed &&
 		PlayWithFallback(nullptr, nullptr, IDR_TIMER_ALARM_WAVE, shouldNotPlay) == PlaybackSource::Failed &&
 		unexpectedCalls == 0, "unknown or unavailable resources do not trigger arbitrary system sounds");
+	const unsigned char smallWave[] = {
+		'R','I','F','F',38,0,0,0,'W','A','V','E',
+		'f','m','t',' ',16,0,0,0,1,0,1,0,0x44,0xac,0,0,0x88,0x58,1,0,2,0,16,0,
+		'd','a','t','a',2,0,0,0,0,0
+	};
+	std::vector<char> waveBytes(reinterpret_cast<const char*>(smallWave),
+		reinterpret_cast<const char*>(smallWave) + sizeof(smallWave));
+	PcmWave parsed;
+	check(ParsePcmWave(waveBytes, parsed) && parsed.samples.size() == 2 &&
+		parsed.format.nSamplesPerSec == 44100 && parsed.format.wBitsPerSample == 16,
+		"independent timer output accepts a valid PCM WAV");
+	waveBytes[20] = 3;
+	check(!ParsePcmWave(waveBytes, parsed), "independent timer output rejects unsupported WAV formats");
+	waveBytes[20] = 1;
+	waveBytes.pop_back();
+	check(!ParsePcmWave(waveBytes, parsed), "independent timer output rejects a truncated WAV");
 }
 
 void TestProfileMigration(std::vector<std::string>& failures)
@@ -123,9 +141,12 @@ void TestTagDataFormatting(std::vector<std::string>& failures)
 	tagInput.assignedSquawk = "1000"; tagInput.squawk = "2000";
 	tagInput.departureRunway = "09L"; tagInput.arrivalRunway = "27R";
 	tagInput.sid = "BUBLI1A"; tagInput.scratchpad = "STAND=B12";
+	tagInput.language = VsmrLanguage::Read("PBN/B2 RMK/TCAS /FR");
 	tagInput.groundSpeed = 25; tagInput.flightLevel = 4000; tagInput.pressureAltitude = 4100; tagInput.transitionAltitude = 5000;
 	tagInput.altitudeDelta = 50; tagInput.clearance = tagInput.lineup = true;
 	VsmrTags::FormatTagData(tagInput, formatted);
+	check(formatted.at("language") == "/FR", "tag language uses the shared remarks parser used by the list item");
+	check(formatted.at("released") == "REL", "REL stays visible on a correlated flight whether released or not");
 	check(formatted.at("callsign") == "[AFR123/r]" && formatted.at("actype") == "A320" && formatted.at("sctype") == "A1000",
 		"callsign ownership, communication and squawk-error formatting survive extraction");
 	check(formatted.at("seprwy") == "09L" && formatted.at("srvrwy") == "25" && formatted.at("sate") == "B12",
@@ -139,8 +160,8 @@ void TestTagDataFormatting(std::vector<std::string>& failures)
 		"uncorrelated primary targets use the Pro-mode fallback");
 	tagInput.primary = false;
 	VsmrTags::FormatTagData(tagInput, formatted);
-	check(formatted.at("callsign") == "2000" && formatted.at("clearance").empty(),
-		"an uncorrelated secondary target uses its squawk and loses the clearance indicator");
+	check(formatted.at("callsign") == "2000" && formatted.at("clearance").empty() && formatted.at("released").empty(),
+		"an uncorrelated secondary target uses its squawk and loses the clearance and released indicators");
 
 }
 
@@ -292,6 +313,44 @@ std::vector<std::string> RunAuditRegressionTests()
 	const auto& compiled = definitions.Get(labels, "departure", "default", false);
 	auto normal = VsmrTags::BuildTagVariant(compiled, target, false);
 	check(normal.lines.size() == 1 && normal.lines[0].elements.size() == 5, "compiled tags retain their line and element structure");
+	rapidjson::Document standLabels;
+	VsmrJson::ParseDocument(standLabels, R"json({"arrival":{"definition":[["callsign","uk_stand"]]}})json");
+	VsmrTags::DefinitionCache standDefinitions;
+	target.tag.tokens["uk_stand"] = "";
+	auto standTag = VsmrTags::BuildTagVariant(
+		standDefinitions.Get(standLabels, "arrival", "default", false), target, false);
+	check(standTag.lines.size() == 1 && standTag.lines[0].elements.size() == 2 &&
+		standTag.lines[0].elements[1].text == "-",
+		"unassigned Ramp Agent stand remains a visible click target");
+	target.tag.tokens["uk_stand"] = "A12";
+	VsmrTags::UpdateTagVariant(standDefinitions.Get(standLabels, "arrival", "default", false), target, false, standTag);
+	check(standTag.lines[0].elements[1].text == "A12", "assigned Ramp Agent stand replaces the placeholder");
+	rapidjson::Document languageLabels;
+	VsmrJson::ParseDocument(languageLabels, R"json({"departure":{"definition":[["language"]]}})json");
+	VsmrTags::DefinitionCache languageDefinitions;
+	const auto& languageDefinition = languageDefinitions.Get(languageLabels, "departure", "default", false);
+	target.tag.tokens["language"] = "";
+	auto languageTag = VsmrTags::BuildTagVariant(languageDefinition, target, false);
+	check(languageTag.lines.size() == 1 && languageTag.lines[0].elements.size() == 1 &&
+		languageTag.lines[0].elements[0].text == "LANG" && languageTag.lines[0].elements[0].action == TAG_CITEM_LANGUAGE,
+		"unset language remains a visible clickable menu in normal tags");
+	target.tag.tokens["language"] = "/EN";
+	VsmrTags::UpdateTagVariant(languageDefinition, target, false, languageTag);
+	check(languageTag.lines[0].elements[0].text == "/EN" && languageTag.lines[0].elements[0].action == TAG_CITEM_LANGUAGE,
+		"changed remarks update the cached language cell without losing its menu");
+	target.tag.tokens["language"] = "";
+	VsmrTags::UpdateTagVariant(languageDefinition, target, false, languageTag);
+	check(languageTag.lines[0].elements[0].text == "LANG", "clearing language restores its clickable placeholder");
+	rapidjson::Document releasedLabels;
+	VsmrJson::ParseDocument(releasedLabels, R"json({"departure":{"definition":[["released"]]}})json");
+	VsmrTags::DefinitionCache releasedDefinitions;
+	target.tag.tokens["released"] = "REL";
+	const auto releasedTag = VsmrTags::BuildTagVariant(
+		releasedDefinitions.Get(releasedLabels, "departure", "default", false), target, false);
+	check(releasedTag.lines.size() == 1 && releasedTag.lines[0].elements.size() == 1 &&
+		releasedTag.lines[0].elements[0].text == "REL" && releasedTag.lines[0].elements[0].action == TAG_CITEM_RELEASED,
+		"the released token renders REL as a clickable toggle");
+	target.tag.tokens["uk_stand"] = "";
 	if (normal.lines.size() == 1 && normal.lines[0].elements.size() == 5)
 	{
 		const auto& elements = normal.lines[0].elements;
@@ -417,11 +476,11 @@ std::vector<std::string> RunAuditRegressionTests()
 	}
 	check(cache.MeasurementCount() > beforeTransform, "graphics transform changes invalidate text measurements");
 
-	check(HttpHelper::IsValidHttpsUrl("https://www.hoppie.nl:443/acars/system/connect.html") &&
-		!HttpHelper::IsValidHttpsUrl("https://www.hoppie.nl:444/acars/system/connect.html"),
+	check(HttpHelper::IsValidHttpsUrl("https://api.cpdlc.vatsim.fr:443/v1/dcl/poll") &&
+		!HttpHelper::IsValidHttpsUrl("https://api.cpdlc.vatsim.fr:444/v1/dcl/poll"),
 		"integration HTTP enforces the default HTTPS port");
-	check(!HttpHelper::IsValidHttpsUrl("http://www.hoppie.nl/") &&
-		!HttpHelper::IsValidHttpsUrl("https://user@www.hoppie.nl/"), "integration HTTP rejects plaintext and userinfo");
+	check(!HttpHelper::IsValidHttpsUrl("http://api.cpdlc.vatsim.fr/") &&
+		!HttpHelper::IsValidHttpsUrl("https://user@api.cpdlc.vatsim.fr/"), "integration HTTP rejects plaintext and userinfo");
 
 	const auto hashPath = std::filesystem::temp_directory_path() /
 		("vsmr-audit-sha256-" + std::to_string(GetCurrentProcessId()) + ".txt");

@@ -12,6 +12,12 @@
 
 
 
+  function runtimePaletteGroups() {
+    const palette = normalizeAvisoColorPalette(state.settings.avisoColorPalette);
+    return avisoGroups().filter(group => !Array.isArray(group.geometry_palettes) ||
+      group.geometry_palettes.includes(palette));
+  }
+
   function featureGroupIds(feature) {
     const properties = feature?.properties || {};
     let ids = [];
@@ -170,7 +176,7 @@
     applyUiTheme();
     const menu = $("#runtimeMenu");
     if (!menu || HOST_MODE) return;
-    const groups = avisoGroups();
+    const groups = runtimePaletteGroups();
     const visibleGroups = groups.filter(group => group.visible !== false).length;
     const profile = activeProfile();
     const mode = activeModeName();
@@ -187,7 +193,7 @@
     groupsButton.setAttribute("aria-label", `Groups: ${visibleGroups} of ${groups.length || 0} visible`);
     profileButton.title = `Profile · ${profile?.name || "Profile"}`;
     profileButton.setAttribute("aria-label", `Profile: ${profile?.name || "Profile"}`);
-    insetButton.title = `Insets · AVISO ${insetState("aviso") ? "on" : "off"}, SRW1 ${insetState("srw1") ? "on" : "off"}, Weather ${insetState("weather") ? "on" : "off"}, Timer ${insetState("timer") ? "on" : "off"}${preset ? ` · ${preset.name}` : ""}`;
+    insetButton.title = `Insets · AVISO ${insetState("aviso") ? "on" : "off"}, SRW ${insetState("srw1") ? "on" : "off"}, Weather ${insetState("weather") ? "on" : "off"}, Timer ${insetState("timer") ? "on" : "off"}${preset ? ` · ${preset.name}` : ""}`;
     insetButton.setAttribute("aria-label", insetButton.title);
     insetButton.classList.toggle("active", anyInset);
     ["aviso", "srw1", "weather", "timer"].forEach(kind => {
@@ -266,7 +272,7 @@
       const store = airportAvisoPresetStore();
       const insetRows = [
         ["aviso", "AVISO inset"],
-        ["srw1", "SRW 1"],
+        ["srw1", "SRW"],
         ["weather", "Weather"],
         ["timer", "Timer"]
       ].map(([id, label]) => {
@@ -294,7 +300,7 @@
     }
 
     title.textContent = "Groups";
-    const groupRows = avisoGroups().map(group => {
+    const groupRows = runtimePaletteGroups().map(group => {
       const visible = group.visible !== false;
       return `<button type="button" class="${uiListRowClass("runtime", false, false, `runtime-choice-row runtime-compact-row ${visible ? "" : "muted"}`)}" data-runtime-group="${escapeHtml(group.id)}">${runtimeVisibilityIcon(visible)}<strong class="ui-list__label runtime-row-label">${escapeHtml(group.name)}</strong></button>`;
     }).join("");
@@ -340,6 +346,14 @@
     if (!group) return;
 	const rollback = captureRuntimeCommandRollback();
     group.visible = group.visible === false;
+    if (group.visible && ["wb-a380", "wb-b748", "wb-b744"].includes(group.id)) {
+      for (const other of avisoGroups()) {
+        if (other.id !== group.id && ["wb-a380", "wb-b748", "wb-b744"].includes(other.id)) {
+          other.visible = false;
+          if (drafts.avisoGroup?.id === other.id) drafts.avisoGroup.data.visible = false;
+        }
+      }
+    }
     if (drafts.avisoGroup?.id === group.id) drafts.avisoGroup.data.visible = group.visible;
     markDirty(`Group ${group.visible ? "shown" : "hidden"}`, ["aviso"]);
 	postRuntimeCommand(

@@ -51,7 +51,7 @@ struct VsmrBridgeHostCallbacks
 	std::function<void(const std::string&)> sendJson;
 	std::function<void()> closeWindow;
 	std::function<void()> beginWindowDrag;
-	std::function<void(const std::string& resource, const std::string& requestId)> requestComputerLoad;
+	std::function<void(const std::string& resource, const std::string& requestId, const std::string& path)> requestComputerLoad;
 	std::function<void(const std::string& requestId)> requestResetDefaults;
 	std::function<void()> cancelPendingResources;
 	std::function<void(

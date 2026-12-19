@@ -6,6 +6,7 @@
 #include "radar/RadarScreen.AvisoRuntimeState.hpp"
 #include "radar/RadarScreen.Registry.hpp"
 #include "radar/RadarScreenSupport.hpp"
+#include "rendering/DisplayScale.hpp"
 #include "rendering/TargetSymbolRenderer.hpp"
 #include "insets/InsetWindow.hpp"
 #include <cctype>
@@ -76,6 +77,12 @@ bool customCursor; // True when the plugin-specific cursor theme is enabled.
 constexpr UINT_PTR kInsetWindowSubclassId = 0x56534D52u; // "VSMR"
 std::map<HWND, std::vector<CSMRRadar*>> gInsetWindowRadarScreens;
 std::map<HWND, CSMRRadar*> gInsetWindowActiveRadarScreen;
+struct InsetSnapPreviewTimer
+{
+	UINT_PTR id = 0;
+	CSMRRadar* radar = nullptr;
+};
+std::map<HWND, InsetSnapPreviewTimer> gInsetSnapPreviewTimers;
 UINT AvisoWorkerRefreshMessage()
 {
 	static const UINT message =
@@ -220,6 +227,9 @@ CSMRRadar::CSMRRadar(bool insetsOnly, bool needRadarContent)
 		CurrentConfig = std::make_unique<CConfig>(ConfigPath, mapsPath);
 	if (CurrentConfig->isLayeredConfig())
 		ConfigPath = CurrentConfig->getConfigPath();
+	if (auto* plugin = GetPlugIn())
+		if (const char* savedPlacement = plugin->GetDataFromSettings("KeepAvisoWindowPlacement"))
+			KeepAvisoWindowPlacement = strcmp(savedPlacement, "0") != 0;
 	const auto canonicalConfig = fs::absolute(fs::u8path(DataPath) / "config.json").lexically_normal();
 	const auto selectedConfig = fs::absolute(fs::u8path(CurrentConfig->getConfigPath())).lexically_normal();
 	if (CurrentConfig->isLayeredConfig() && _wcsicmp(canonicalConfig.c_str(), selectedConfig.c_str()) == 0)
@@ -251,6 +261,7 @@ CSMRRadar::CSMRRadar(bool insetsOnly, bool needRadarContent)
 	if (!avisoDefaultAirport.empty())
 	{
 		ActiveAirport = avisoDefaultAirport;
+		ActiveAirportChosen = true;
 		Logger::info("CSMRRadar::CSMRRadar() default active airport from AVISO file=" + ActiveAirport);
 	}
 	// Set up the native inset windows.
@@ -296,6 +307,7 @@ CPosition CSMRRadar::ConvertCoordFromPixelToPosition(POINT point)
 
 CSMRRadar::~CSMRRadar()
 {
+	RuntimeInlineEditType = RuntimeInlineEditKind::None;
 	PublishCrashRadarState("closing", "none");
 	Logger::info(std::string(__FUNCSIG__));
 	BeginShutdown();
@@ -455,7 +467,7 @@ void CSMRRadar::PublishCrashRadarState(
 			switch (display.first)
 			{
 			case APPWINDOW_ONE - APPWINDOW_BASE:
-				appendInset("SRW1");
+				appendInset("SRW");
 				break;
 			case APPWINDOW_AVISO - APPWINDOW_BASE:
 				appendInset("AVISO");
@@ -526,7 +538,7 @@ void CSMRRadar::LoadCustomFont() {
 		if (sizeConfig && sizeConfig->HasMember(key) && (*sizeConfig)[key].IsInt())
 		{
 			int configured = (*sizeConfig)[key].GetInt();
-			return (configured < 6) ? 6 : configured;
+			return VsmrRendering::TagFontPixels(configured);
 		}
 		return fallback;
 	};
@@ -546,7 +558,7 @@ void CSMRRadar::LoadCustomFont() {
 
 	auto createFont = [&](int size) -> std::unique_ptr<Gdiplus::Font>
 	{
-		const Gdiplus::REAL pixelSize = static_cast<Gdiplus::REAL>(size * GetDisplayScale());
+		const Gdiplus::REAL pixelSize = static_cast<Gdiplus::REAL>(VsmrRendering::TagFontPixels(size));
 		std::unique_ptr<Gdiplus::Font> font = std::make_unique<Gdiplus::Font>(buffer.c_str(), pixelSize, fontStyle, Gdiplus::UnitPixel);
 		if (font->GetLastStatus() != Gdiplus::Ok)
 		{
@@ -1008,9 +1020,9 @@ LRESULT CALLBACK InsetWindowSubclassProc(
 
 	if (subclassId != kInsetWindowSubclassId)
 		return ::DefSubclassProc(hwnd, uMsg, wParam, lParam);
-
 	if (uMsg == WM_NCDESTROY)
 	{
+		gInsetSnapPreviewTimers.erase(hwnd);
 		::RemoveWindowSubclass(hwnd, InsetWindowSubclassProc, kInsetWindowSubclassId);
 		gInsetWindowRadarScreens.erase(hwnd);
 		gInsetWindowActiveRadarScreen.erase(hwnd);
@@ -1063,9 +1075,45 @@ LRESULT CALLBACK InsetWindowSubclassProc(
 		}
 		return 0;
 	}
+	if (uMsg == WM_TIMER)
+	{
+		const auto timer = gInsetSnapPreviewTimers.find(hwnd);
+		if (timer != gInsetSnapPreviewTimers.end() && timer->second.id == static_cast<UINT_PTR>(wParam))
+		{
+			const UINT_PTR timerId = timer->second.id;
+			CSMRRadar* owner = timer->second.radar;
+			bool keepTimer = false;
+			if (owner != nullptr)
+			{
+				try { keepTimer = owner->TickInsetSnapPreview(); }
+				catch (...) { Logger::info("Inset snap preview refresh failed"); }
+			}
+			if (!keepTimer)
+			{
+				const auto current = gInsetSnapPreviewTimers.find(hwnd);
+				if (current != gInsetSnapPreviewTimers.end() && current->second.id == timerId)
+				{
+					::KillTimer(hwnd, timerId);
+					gInsetSnapPreviewTimers.erase(current);
+				}
+			}
+			return 0;
+		}
+	}
 
 	switch (uMsg)
 	{
+	case WM_MOUSEACTIVATE:
+	case WM_SETFOCUS:
+	{
+		// An Alt+Tab return can repaint the host before EuroScope emits another
+		// screen-object hover. Rebuild the menu and its hit targets on activation.
+		const auto active = gInsetWindowActiveRadarScreen.find(hwnd);
+		if (active != gInsetWindowActiveRadarScreen.end() && active->second != nullptr &&
+			!active->second->IsShutdownRequested())
+			active->second->RequestRefresh();
+		break;
+	}
 	case WM_MOUSEMOVE:
 	case WM_MOUSELEAVE:
 	case WM_LBUTTONUP:
@@ -1172,10 +1220,53 @@ void EnsureInsetWindowProcHook(HWND hwnd, CSMRRadar* radarScreen)
 	gInsetWindowActiveRadarScreen[hwnd] = radarScreen;
 }
 
+void EnsureInsetSnapPreviewTimer(HWND hwnd, CSMRRadar* radarScreen, bool enabled)
+{
+	if (hwnd == nullptr || !::IsWindow(hwnd))
+		return;
+	const auto existing = gInsetSnapPreviewTimers.find(hwnd);
+	if (!enabled)
+	{
+		if (existing != gInsetSnapPreviewTimers.end())
+		{
+			if (existing->second.radar == radarScreen)
+			{
+				::KillTimer(hwnd, existing->second.id);
+				gInsetSnapPreviewTimers.erase(existing);
+			}
+		}
+		return;
+	}
+	if (radarScreen == nullptr)
+		return;
+	const auto active = gInsetWindowActiveRadarScreen.find(hwnd);
+	if (active == gInsetWindowActiveRadarScreen.end() || active->second != radarScreen)
+		return;
+	if (existing != gInsetSnapPreviewTimers.end())
+	{
+		if (existing->second.radar == radarScreen)
+			return;
+		::KillTimer(hwnd, existing->second.id);
+		gInsetSnapPreviewTimers.erase(existing);
+	}
+	const UINT_PTR timer = ::SetTimer(hwnd, 0, 33U, nullptr);
+	if (timer != 0)
+		gInsetSnapPreviewTimers.emplace(hwnd, InsetSnapPreviewTimer{timer, radarScreen});
+}
+
 void RemoveInsetWindowProcHooksForRadar(CSMRRadar* radarScreen)
 {
 	if (radarScreen == nullptr)
 		return;
+	for (auto it = gInsetSnapPreviewTimers.begin(); it != gInsetSnapPreviewTimers.end();)
+	{
+		if (it->second.radar == radarScreen)
+		{
+			if (::IsWindow(it->first)) ::KillTimer(it->first, it->second.id);
+			it = gInsetSnapPreviewTimers.erase(it);
+		}
+		else ++it;
+	}
 	for (auto it = gInsetWindowActiveRadarScreen.begin(); it != gInsetWindowActiveRadarScreen.end();)
 	{
 		if (it->second == radarScreen) it = gInsetWindowActiveRadarScreen.erase(it);
@@ -1212,6 +1303,9 @@ void RemoveInsetWindowProcHooksForRadar(CSMRRadar* radarScreen)
 
 void RestoreInsetWindowProcHooks()
 {
+	for (const auto& timer : gInsetSnapPreviewTimers)
+		if (::IsWindow(timer.first)) ::KillTimer(timer.first, timer.second.id);
+	gInsetSnapPreviewTimers.clear();
 	gInsetWindowActiveRadarScreen.clear();
 	for (auto it = gInsetWindowRadarScreens.begin(); it != gInsetWindowRadarScreens.end();)
 	{
@@ -1266,10 +1360,30 @@ bool TryHandleAvisoWheel(POINT screenPoint, int wheelDelta, HWND sourceHwnd, boo
 	return false;
 }
 
-LRESULT CALLBACK MouseMessageHookProc(int code, WPARAM wParam, LPARAM lParam)
+bool TryHandleMouseMessageHook(int code, WPARAM wParam, LPARAM lParam)
 {
 	if (VsmrRadarInteraction::IsActionableMouseHook(code) && IsMouseButtonDownMessage(wParam))
 		ClearAvisoWheelRoutingState();
+
+	if (VsmrRadarInteraction::IsActionableMouseHook(code) && lParam != 0 &&
+		(wParam == WM_MOUSEMOVE || wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP ||
+			wParam == WM_LBUTTONDBLCLK || wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP ||
+			wParam == WM_RBUTTONDBLCLK))
+	{
+		const auto* mouseData = reinterpret_cast<const MOUSEHOOKSTRUCT*>(lParam);
+		for (HWND window = mouseData->hwnd; window != nullptr && ::IsWindow(window);
+			window = ::GetParent(window))
+		{
+			const auto active = gInsetWindowActiveRadarScreen.find(window);
+			if (active == gInsetWindowActiveRadarScreen.end())
+				continue;
+			if (active->second != nullptr &&
+				active->second->HandleOverlayMouseMessage(mouseData->hwnd, mouseData->pt,
+					static_cast<UINT>(wParam)))
+				return true;
+			break;
+		}
+	}
 
 	if (VsmrRadarInteraction::IsActionableMouseHook(code) && wParam == WM_MOUSEWHEEL && lParam != 0)
 	{
@@ -1280,17 +1394,59 @@ LRESULT CALLBACK MouseMessageHookProc(int code, WPARAM wParam, LPARAM lParam)
 			sourceHwnd = ::WindowFromPoint(mouseData->pt);
 		// Count the dequeued event only here, not again in the subclass fallback.
 		if (TryHandleAvisoWheel(mouseData->pt, wheelDelta, sourceHwnd, true))
+			return true;
+	}
+	return false;
+}
+
+LRESULT CALLBACK MouseMessageHookProc(int code, WPARAM wParam, LPARAM lParam)
+{
+	try
+	{
+		if (TryHandleMouseMessageHook(code, wParam, lParam))
 			return 1;
 	}
-
+	catch (...)
+	{
+		// C++ exceptions must not unwind through the Win32 hook dispatcher.
+		VsmrCrashReporter::RecordState("mouse hook", "exception");
+	}
 	return ::CallNextHookEx(gThreadMouseHook, code, wParam, lParam);
 }
 
 LRESULT CALLBACK KeyboardMessageHookProc(int code, WPARAM wParam, LPARAM lParam)
 {
-	const bool keyReleased = (static_cast<ULONG_PTR>(lParam) & 0x80000000ULL) != 0;
-	if (code >= 0 && !keyReleased && IsEuroScopeViewSwitchKey(wParam))
-		ClearAvisoWheelRoutingState(true);
+	try
+	{
+		const bool keyReleased = (static_cast<ULONG_PTR>(lParam) & 0x80000000ULL) != 0;
+		const bool altHeld = (static_cast<ULONG_PTR>(lParam) & 0x20000000ULL) != 0;
+		const bool windowsKeyHeld = (::GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
+			(::GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+		if (code >= 0 && !altHeld && !windowsKeyHeld &&
+			wParam != VK_MENU && wParam != VK_LWIN && wParam != VK_RWIN)
+		{
+			const HWND foreground = ::GetForegroundWindow();
+			for (CSMRRadar* radar : RadarScreensOpened)
+			{
+				if (radar == nullptr || radar->IsShutdownRequested() ||
+					radar->RuntimeInlineEditType == CSMRRadar::RuntimeInlineEditKind::None)
+					continue;
+				const HWND host = radar->RuntimeInlineEditHostWindow();
+				if (host == nullptr || !::IsWindow(host) || foreground == nullptr ||
+					::GetAncestor(host, GA_ROOT) != ::GetAncestor(foreground, GA_ROOT))
+					continue;
+				if (!keyReleased)
+					radar->HandleRuntimeInlineEditKey(wParam);
+				return 1;
+			}
+		}
+		if (code >= 0 && !keyReleased && IsEuroScopeViewSwitchKey(wParam))
+			ClearAvisoWheelRoutingState(true);
+	}
+	catch (...)
+	{
+		VsmrCrashReporter::RecordState("keyboard hook", "exception");
+	}
 
 	return ::CallNextHookEx(gThreadKeyboardHook, code, wParam, lParam);
 }

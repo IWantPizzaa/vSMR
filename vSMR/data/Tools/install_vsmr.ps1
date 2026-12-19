@@ -396,8 +396,14 @@ $stageDll = Join-Path $stageRoot "vSMR.dll"
 if (-not $preserveTopLevelLoader) { Copy-Item -LiteralPath $PackageDll -Destination $stageDll }
 
 if ($hadData -and -not $ReplaceUserData) {
+    # Let the layered loader import an existing legacy profile file on first
+    # launch when this installation has never had a user config.json.
+    if ((Test-Path -LiteralPath (Join-Path $destinationData 'vSMR_Profiles.json') -PathType Leaf) -and
+        -not (Test-Path -LiteralPath (Join-Path $destinationData 'config.json') -PathType Leaf)) {
+        Remove-Item -LiteralPath (Join-Path $stageData 'config.json') -Force
+    }
     $immutableNames = @(
-        'vSMR_webUI', 'CrashReporter', 'Licenses', 'Runtime', 'Tools',
+        'vSMR_webUI', 'CrashReporter', 'Licenses', 'Runtime', 'Tools', 'SmartGround',
         'RELEASE-METADATA.json', 'SHA256SUMS.txt', 'INSTALLATION.json',
         'AVISO-UPDATE-POLICY.json', 'AVISO-INVENTORY.json', 'AVISO-UPDATE-REPORT.json',
         'airports_hp.json', 'AVISO', 'UpdateBaselines', 'DATA-UPDATE-REPORT.json',
@@ -413,12 +419,46 @@ if ($hadData -and -not $ReplaceUserData) {
             Copy-Item -LiteralPath $item.FullName -Destination $target -Force
         }
     }
+
+    # The generic copy above preserves custom sounds. Restore incoming WAVs
+    # when the installed copy still matches the previous package checksum.
+    $oldAudioHashes = @{}
+    $oldChecksums = Join-Path $destinationData 'SHA256SUMS.txt'
+    if (Test-Path -LiteralPath $oldChecksums -PathType Leaf) {
+        foreach ($line in @(Get-Content -LiteralPath $oldChecksums)) {
+            if ($line -match '^([0-9a-fA-F]{64})  vSMR_Data[\\/]Audio[\\/]([A-Za-z0-9_.-]+\.wav)$') {
+                $oldAudioHashes[$Matches[2]] = $Matches[1]
+            }
+        }
+    }
+    $packageAudio = Join-Path $PackageData 'Audio'
+    if (Test-Path -LiteralPath $packageAudio -PathType Container) {
+        foreach ($sound in @(Get-ChildItem -LiteralPath $packageAudio -Filter '*.wav' -File)) {
+            $installedSound = Join-Path $destinationData (Join-Path 'Audio' $sound.Name)
+            if ($oldAudioHashes.ContainsKey($sound.Name) -and
+                (Test-Path -LiteralPath $installedSound -PathType Leaf) -and
+                (Get-FileSha256 $installedSound) -eq $oldAudioHashes[$sound.Name]) {
+                Copy-Item -LiteralPath $sound.FullName -Destination (Join-Path $stageData (Join-Path 'Audio' $sound.Name)) -Force
+            }
+        }
+    }
 }
 
 . (Join-Path $PSScriptRoot 'merge_user_data.ps1')
 Initialize-UserDataMerge $destinationData $stageData ([string]$releaseMetadata.version)
 $profilesName = 'vSMR_Profiles.json'
 $incomingProfiles = Join-Path $PackageData $profilesName
+if (-not (Test-Path -LiteralPath $incomingProfiles -PathType Leaf) -and $hadData -and -not $ReplaceUserData) {
+    $oldProfiles = Join-Path $destinationData $profilesName
+    $bundledLegacyDefaults = Join-Path $PackageData 'vSMR_webUI/defaults/vSMR_Profiles.json'
+    if ((Test-Path -LiteralPath (Join-Path $destinationData 'config.json') -PathType Leaf) -and
+        (Test-Path -LiteralPath $oldProfiles -PathType Leaf) -and
+        (Test-Path -LiteralPath $bundledLegacyDefaults -PathType Leaf) -and
+        (Get-FileSha256 $oldProfiles) -eq (Get-FileSha256 $bundledLegacyDefaults)) {
+        $stagedProfiles = Join-Path $stageData $profilesName
+        if (Test-Path -LiteralPath $stagedProfiles -PathType Leaf) { Remove-Item -LiteralPath $stagedProfiles -Force }
+    }
+}
 if (Test-Path -LiteralPath $incomingProfiles -PathType Leaf) {
     if ($hadData -and -not $ReplaceUserData) {
         $installedProfiles = Join-Path $destinationData $profilesName
@@ -618,10 +658,18 @@ else {
 
 Complete-UserDataMerge
 
-[System.IO.File]::WriteAllText(
-    (Join-Path $stageData 'AVISO-UPDATE-REPORT.json'),
-    ((ConvertTo-Json $avisoReport -Depth 8) + "`n"),
-    $Utf8NoBom)
+$avisoNeedsReview = @(
+    $avisoReport.preserved_modified, $avisoReport.merged,
+    $avisoReport.merge_conflicts, $avisoReport.preserved_user_deleted,
+    $avisoReport.deleted, $avisoReport.preserved_deleted_modified,
+    $avisoReport.custom_preserved
+    ) | Where-Object { @($_).Count -gt 0 }
+if ($avisoNeedsReview.Count -gt 0) {
+    [System.IO.File]::WriteAllText(
+        (Join-Path $stageData 'AVISO-UPDATE-REPORT.json'),
+        ((ConvertTo-Json $avisoReport -Depth 8) + "`n"),
+        $Utf8NoBom)
+}
 
 $installationMetadata = [ordered]@{
     schema_version = 1

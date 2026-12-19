@@ -3,10 +3,13 @@
 #include "plugin/Plugin.RuntimeState.hpp"
 
 #include "aircraft/HoldingPoint.hpp"
+#include "aircraft/Language.hpp"
+#include "aircraft/Released.hpp"
 #include "crash/CrashRuntime.hpp"
 #include "rdf/RdfOverlay.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
 #include "plugin/SmartGroundListLogic.hpp"
+#include "integrations/SmartGroundIntegration.hpp"
 #include "shared/TextUtils.hpp"
 
 #include <algorithm>
@@ -38,6 +41,8 @@ void CSMRPlugin::OnGetTagItem(
 	VsmrCrashRuntime::RecordEuroScopeCallback("CSMRPlugin::OnGetTagItem");
 	(void)TagData;
 	(void)pFontSize;
+	if (sItemString == nullptr)
+		return;
 	if (Logger::is_verbose_mode())
 		Logger::info(std::string(__FUNCSIG__));
 	if (PluginShutdownRequested.load(std::memory_order_relaxed))
@@ -49,6 +54,11 @@ void CSMRPlugin::OnGetTagItem(
 	if (ItemCode == TAG_ITEM_ROUTE)
 	{
 		if (pColorCode != nullptr) *pColorCode = TAG_COLOR_DEFAULT;
+		if (!VsmrSmartGroundBridge::IsEnabled())
+		{
+			strcpy_s(sItemString, 16, VsmrSmartGroundList::DisplayRoute("", false).c_str());
+			return;
+		}
 		strcpy_s(sItemString, 16, " ");
 		if (!FlightPlan.IsValid()) return;
 		const char* raw = FlightPlan.GetCallsign();
@@ -92,6 +102,38 @@ void CSMRPlugin::OnGetTagItem(
 		return;
 	}
 
+	if (ItemCode == TAG_ITEM_LANGUAGE)
+	{
+		if (pColorCode) *pColorCode = TAG_COLOR_DEFAULT;
+		std::string language;
+		if (FlightPlan.IsValid()) {
+			const char* remarks = FlightPlan.GetFlightPlanData().GetRemarks();
+			language = VsmrLanguage::Read(remarks ? remarks : "");
+		}
+		strcpy_s(sItemString, 16, language.empty() ? "LANG" : language.c_str());
+		return;
+	}
+
+	if (ItemCode == TAG_ITEM_RELEASED)
+	{
+		// Same green and red as the RDY cell; REL stays visible in both states.
+		bool released = false;
+		if (FlightPlan.IsValid())
+		{
+			const char* rawCallsign = FlightPlan.GetCallsign();
+			const char* rawRemarks = FlightPlan.GetFlightPlanData().GetRemarks();
+			released = !VsmrReleased::Resolve(
+				rawCallsign != nullptr ? rawCallsign : "",
+				rawRemarks != nullptr ? rawRemarks : "").empty();
+		}
+		if (pColorCode != nullptr)
+			*pColorCode = TAG_COLOR_RGB_DEFINED;
+		if (pRGB != nullptr)
+			*pRGB = released ? RGB(0, 181, 27) : RGB(255, 0, 0);
+		strcpy_s(sItemString, 16, FlightPlan.IsValid() ? "REL" : "");
+		return;
+	}
+
 	if (ItemCode == TAG_ITEM_HOLDING_POINT)
 	{
 		if (pColorCode != nullptr)
@@ -115,8 +157,10 @@ void CSMRPlugin::OnGetTagItem(
 	if (ItemCode != TAG_ITEM_DATALINK_STS)
 		return;
 
-	*pColorCode = TAG_COLOR_RGB_DEFINED;
-	*pRGB = RGB(130, 130, 130);
+	if (pColorCode != nullptr)
+		*pColorCode = TAG_COLOR_RGB_DEFINED;
+	if (pRGB != nullptr)
+		*pRGB = RGB(130, 130, 130);
 	strcpy_s(sItemString, 16, "-");
 
 	if (!FlightPlan.IsValid())
@@ -148,27 +192,29 @@ void CSMRPlugin::OnGetTagItem(
 
 	if (isDemanding)
 	{
-		if (!BLINK)
+		if (!BLINK && pRGB != nullptr)
 			*pRGB = RGB(255, 255, 0);
 		strcpy_s(sItemString, 16, isStandby ? "S" : "R");
 		return;
 	}
 	if (hasMessage)
 	{
-		if (!BLINK)
+		if (!BLINK && pRGB != nullptr)
 			*pRGB = RGB(255, 255, 0);
 		strcpy_s(sItemString, 16, "T");
 		return;
 	}
 	if (isWilco)
 	{
-		*pRGB = RGB(0, 176, 0);
+		if (pRGB != nullptr)
+			*pRGB = RGB(0, 176, 0);
 		strcpy_s(sItemString, 16, "V");
 		return;
 	}
 	if (isMessageSent)
 	{
-		*pRGB = RGB(255, 255, 0);
+		if (pRGB != nullptr)
+			*pRGB = RGB(255, 255, 0);
 		strcpy_s(sItemString, 16, "V");
 	}
 }

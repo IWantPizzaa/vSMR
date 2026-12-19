@@ -361,14 +361,17 @@
     $("#settingsAliasFile").title = aliasFile || "No alias file found";
     ensureSelectValue($("#settingsResolutionPreset"), settings.resolutionPreset || "1080p");
     $("#settingsShowNorthIndicator").checked = settings.showNorthIndicator !== false;
+    $("#settingsKeepAvisoWindowPlacement").checked = settings.keepAvisoWindowPlacement !== false;
     $("#settingsWeatherAirports").value = settings.weatherAllAirports !== false ? "all" : "single";
     $("#settingsRdfEnabled").checked = settings.rdfEnabled !== false;
+    $("#settingsHighlightArrivalStand").checked = settings.highlightArrivalStand !== false;
+    $("#settingsResetStatusAtStand").checked = settings.resetStatusAtStand !== false;
     const uiColorTheme = settings.uiColorTheme === "day" ? "day" : "night";
     syncToggleButtons('[data-ui-color-theme]', uiColorTheme, "uiColorTheme");
     const avisoColorPalette = normalizeAvisoColorPalette(settings.avisoColorPalette);
     syncToggleButtons('[data-aviso-color-palette]', avisoColorPalette, "avisoColorPalette");
     if (HOST_MODE) {
-      ["#settingsProfileFile", "#settingsAvisoFile", "#settingsAliasFile"].forEach(selector => {
+      ["#settingsProfileFile", "#settingsAliasFile"].forEach(selector => {
         const control = $(selector);
         if (control) control.readOnly = true;
       });
@@ -382,8 +385,11 @@
       avisoFile: $("#settingsAvisoFile").value,
       resolutionPreset: $("#settingsResolutionPreset").value || "1080p",
       showNorthIndicator: $("#settingsShowNorthIndicator").checked,
+      keepAvisoWindowPlacement: $("#settingsKeepAvisoWindowPlacement").checked,
       weatherAllAirports: $("#settingsWeatherAirports").value === "all",
-      rdfEnabled: $("#settingsRdfEnabled").checked
+      rdfEnabled: $("#settingsRdfEnabled").checked,
+      highlightArrivalStand: $("#settingsHighlightArrivalStand").checked,
+      resetStatusAtStand: $("#settingsResetStatusAtStand").checked
     });
     state.profiles.forEach(record => {
       record.data.targets ||= {};

@@ -2,10 +2,13 @@
 #include "radar/RecentAirports.hpp"
 #include "shared/JsonDocument.hpp"
 #include "radar/RadarScreen.hpp"
+#include "aviso/AvisoPalettePreference.hpp"
 #include "radar/RadarScreen.Registry.hpp"
 #include "rendering/TargetSymbolRenderer.hpp"
 #include "insets/InsetWindow.hpp"
+#include "insets/AvisoWindowPlacement.hpp"
 #include "insets/AvisoViewportCenter.hpp"
+#include "plugin/Plugin.hpp"
 #include "insets/WeatherInsetLayout.hpp"
 #include "control_center/ControlCenterDialog.hpp"
 #include "crash/CrashRuntime.hpp"
@@ -1166,18 +1169,48 @@ std::string CSMRRadar::setActiveAirport(
 	bool syncControlCenter)
 {
 	const std::string airport = NormalizeInsetAirport(value);
-	if (airport.empty() || _stricmp(ActiveAirport.c_str(), airport.c_str()) == 0)
+	if (airport.empty())
 		return ActiveAirport;
+	ActiveAirportChosen = true;
+	if (switchInsetContext)
+		SaveDataToAsr("AirportSelected", "Airport explicitly selected in vSMR", "1");
+	if (_stricmp(ActiveAirport.c_str(), airport.c_str()) == 0)
+		return ActiveAirport;
+	// Remember what is actually selected before the generic ASR palette key is
+	// updated for the next airport. An airport can start in Real from a legacy
+	// ASR or another radar screen without having a scoped ASR key yet.
+	if (!ActiveAirport.empty())
+		AvisoPaletteByAirport[ActiveAirport] = AvisoPreferredColorPalette;
 
 	if (switchInsetContext && !ActiveAirport.empty())
 	{
 		SaveInsetStateToAsrForAirport(ActiveAirport);
+		if (KeepAvisoWindowPlacement &&
+			appWindowDisplays[APPWINDOW_AVISO - APPWINDOW_BASE])
+		{
+			const auto aviso = appWindows.find(APPWINDOW_AVISO - APPWINDOW_BASE);
+			if (aviso != appWindows.end() && aviso->second != nullptr)
+				VsmrAvisoWindowPlacement::Remember(*aviso->second);
+		}
 	}
 
 	VsmrRadar::RememberAirport(RecentAirports, ActiveAirport);
 	VsmrRadar::RememberAirport(RecentAirports, airport);
 	ActiveAirport = airport;
-	EnsureAvisoColorPaletteAvailable(switchInsetContext);
+	const std::string airportDefaultPalette = GetGlobalAvisoPalette().first;
+	const auto remembered = AvisoPaletteByAirport.find(airport);
+	const std::string airportKey = "AvisoColorPalette." + airport;
+	const char* savedAirportPalette = remembered == AvisoPaletteByAirport.end()
+		? GetDataFromAsr(airportKey.c_str()) : nullptr;
+	const std::string selectedPalette = VsmrAvisoPalettePreference::ForAirport(
+		remembered != AvisoPaletteByAirport.end() ? remembered->second : "",
+		savedAirportPalette, airportDefaultPalette);
+	if (!SetAvisoColorPalette(selectedPalette, false))
+		SetAvisoColorPalette(airportDefaultPalette.empty() ? "light" : airportDefaultPalette, false);
+	EnsureAvisoColorPaletteAvailable(false);
+	if (switchInsetContext)
+		SaveDataToAsr("AvisoColorPalette", "Active airport AVISO color palette",
+			AvisoPreferredColorPalette.c_str());
 	MarkPerformanceRefreshReason(
 		VsmrPerformance::FrameRefreshReason::AirportUpdate);
 	PublishCrashRadarState("main");
@@ -1190,10 +1223,28 @@ std::string CSMRRadar::setActiveAirport(
 
 	if (switchInsetContext)
 	{
+		const bool avisoWasVisible = KeepAvisoWindowPlacement &&
+			appWindowDisplays[APPWINDOW_AVISO - APPWINDOW_BASE];
 		ResetAllInsetWindowStates(false);
 		ResetAvisoPresetStateForActiveAirport(false);
 		if (!LoadInsetStateFromAsrForAirport(ActiveAirport, false))
 			ApplyDefaultAvisoPresetIfConfigured();
+		// The airport-specific AVISO file is restored by LoadInsetStateFromAsr.
+		// Resolve the remembered palette against that source, not the previous
+		// airport's source or an interim bundled fallback.
+		EnsureAvisoColorPaletteAvailable(false);
+		if (KeepAvisoWindowPlacement)
+		{
+			const auto aviso = appWindows.find(APPWINDOW_AVISO - APPWINDOW_BASE);
+			if (aviso != appWindows.end() && aviso->second != nullptr)
+			{
+				VsmrAvisoWindowPlacement::Restore(*aviso->second);
+				aviso->second->m_AvisoViewInitialized = false;
+				aviso->second->m_AvisoCenterContext.clear();
+				aviso->second->ClearAvisoViewportCache();
+			}
+			appWindowDisplays[APPWINDOW_AVISO - APPWINDOW_BASE] = avisoWasVisible;
+		}
 		SaveDataToAsr("Airport", "Active airport", ActiveAirport.c_str());
 		if (syncControlCenter && VsmrControlCenterDialog != nullptr)
 			VsmrControlCenterDialog->SyncFromRadar();
@@ -1218,7 +1269,14 @@ void CSMRRadar::OnAsrContentLoaded(bool Loaded)
 	// ReSharper disable CppZeroConstantCanBeReplacedWithNullptr
 	if ((p_value = GetDataFromAsr("Airport")) != NULL)
 	{
-		setActiveAirport(p_value, false);
+		const std::string savedAirport = p_value;
+		const char* savedSelection = GetDataFromAsr("AirportSelected");
+		// EGKK was the old sentinel in ASRs without a selected AVISO airport.
+		// A controller may still explicitly select EGKK from the runtime menu.
+		const bool explicitlySaved = savedSelection != nullptr && strcmp(savedSelection, "1") == 0;
+		if (_stricmp(savedAirport.c_str(), "EGKK") != 0 || explicitlySaved ||
+			(ActiveAirportChosen && _stricmp(ActiveAirport.c_str(), "EGKK") == 0))
+			setActiveAirport(savedAirport, false);
 		Logger::info("OnAsrContentLoaded: active airport from ASR=" + getActiveAirport());
 	}
 	else
@@ -1264,14 +1322,25 @@ void CSMRRadar::OnAsrContentLoaded(bool Loaded)
 	AvisoColorPalette = "light";
 	AvisoPreferredColorPalette = "light";
 	const auto globalPalette = GetGlobalAvisoPalette();
-	const char* savedGeneration = GetDataFromAsr("AvisoAppearanceGeneration");
-	if (!globalPalette.first.empty() && (savedGeneration == nullptr || globalPalette.second != savedGeneration))
-	{
-		if (!SetAvisoColorPalette(globalPalette.first, false)) SetAvisoColorPalette("light", false);
-	}
-	else if ((p_value = GetDataFromAsr("AvisoColorPalette")) != NULL)
-		SetAvisoColorPalette(p_value, false);
+	// The airport palette is an initial default. An ASR selection is the
+	// controller's choice and must survive later default-generation changes.
+	const std::string paletteKey = "AvisoColorPalette." + getActiveAirport();
+	const char* airportValue = GetDataFromAsr(paletteKey.c_str());
+	const std::string savedAirportPalette = airportValue != nullptr ? airportValue : "";
+	const char* legacyValue = GetDataFromAsr("AvisoColorPalette");
+	const std::string legacyPalette = legacyValue != nullptr ? legacyValue : "";
+	const std::string initialPalette = VsmrAvisoPalettePreference::InitialPalette(
+		!savedAirportPalette.empty() ? savedAirportPalette.c_str() : legacyPalette.c_str(), globalPalette.first);
+	if (!SetAvisoColorPalette(initialPalette, false))
+		if (!SetAvisoColorPalette(globalPalette.first, false))
+			SetAvisoColorPalette("light", false);
 	EnsureAvisoColorPaletteAvailable(false);
+	AvisoPaletteByAirport[getActiveAirport()] = AvisoPreferredColorPalette;
+	if (savedAirportPalette.empty() && !legacyPalette.empty())
+	{
+		SaveDataToAsr(paletteKey.c_str(), "AVISO color palette selected for this airport",
+			AvisoPreferredColorPalette.c_str());
+	}
 
 	UiUseDayColorTheme = false;
 	if ((p_value = GetDataFromAsr("UiColorTheme")) != NULL)
@@ -1287,6 +1356,24 @@ void CSMRRadar::OnAsrContentLoaded(bool Loaded)
 	ResetAvisoPresetStateForActiveAirport(false);
 	if (!LoadInsetStateFromAsrForAirport(getActiveAirport(), true))
 		ApplyDefaultAvisoPresetIfConfigured();
+	EnsureAvisoColorPaletteAvailable(false);
+	InitialAvisoPlacementShared = false;
+	if (KeepAvisoWindowPlacement)
+	{
+		const auto aviso = appWindows.find(APPWINDOW_AVISO - APPWINDOW_BASE);
+		if (aviso != appWindows.end() && aviso->second != nullptr)
+		{
+			InitialAvisoPlacementShared = VsmrAvisoWindowPlacement::Restore(*aviso->second);
+			if (InitialAvisoPlacementShared)
+			{
+				aviso->second->m_AvisoViewInitialized = false;
+				aviso->second->m_AvisoCenterContext.clear();
+				aviso->second->ClearAvisoViewportCache();
+			}
+			else if (appWindowDisplays[APPWINDOW_AVISO - APPWINDOW_BASE])
+				VsmrAvisoWindowPlacement::Remember(*aviso->second);
+		}
+	}
 	SaveInsetStateToAsrForAirport(getActiveAirport());
 	InitialInsetStateRestorePending = true;
 	InitialInsetStateRestoreBounds.SetRectEmpty();
@@ -1318,6 +1405,7 @@ void CSMRRadar::OnAsrContentToBeSaved()
 	Logger::info(std::string(__FUNCSIG__));
 
 	SaveDataToAsr("Airport", "Active airport for RIMCAS", getActiveAirport().c_str());
+	SaveDataToAsr("AirportSelected", "Airport explicitly selected in vSMR", ActiveAirportChosen ? "1" : "0");
 
 	SaveActiveProfileToAsr();
 	SaveDataToAsr("ProfilesFile", "Active vSMR profiles file", ConfigPath.c_str());

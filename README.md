@@ -1,8 +1,8 @@
 # vSMR 2.0 for EuroScope
 
-vSMR is a configurable surface-movement radar plug-in for 32-bit EuroScope. It provides airport surface displays, aircraft tags and symbols, AVISO maps, RIMCAS alerts, native inset windows, CDM data, and Hoppie CPDLC/PDC workflows.
+vSMR is a configurable surface-movement radar plug-in for 32-bit EuroScope. It provides airport surface displays, aircraft tags and symbols, AVISO maps, RIMCAS alerts, native inset windows, CDM data, and PDC (departure clearance) and message workflows through the French vACC's PINEDE datalink server.
 
-Current source version: **2.0.1**. Release artifacts are prepared from clean committed source. Bundled third-party assets retain the licenses and attributions in `vSMR/data/Licenses/`.
+Current source version: **2.1.0**. Release artifacts are prepared from clean committed source. Bundled third-party assets retain the licenses and attributions in `vSMR/data/Licenses/`.
 
 > Verify the active airport, profile, AVISO map, runway configuration, and alerts before controlling. Development and validation-only packages are not official releases.
 
@@ -13,25 +13,29 @@ Current source version: **2.0.1**. Release artifacts are prepared from clean com
 - Configurable surface radar with NOVA, aircraft-icon, Triangle, and Diamond targets
 - Normal and detailed tags with status-specific layouts, structured color rules, and optional per-line backgrounds
 - 160 bundled AVISO airport maps, with shared geometry/text editing and airport-specific palettes
-- Resolution presets for AVISO rendering and aircraft icons/tags, without resizing menus or other UI
+- Resolution presets for AVISO rendering and aircraft symbols/tag spacing, without resizing configured tag fonts, menus or other UI
 - Automatic RIMCAS runway assignment from EuroScope's active-airport runway selection
-- AVISO, SRW 1, METAR, and Timer inset windows
-- METAR detail adapts automatically to the window size and number of airports, down to ICAO, wind and QNH at minimum size. Settings let you choose all open AVISO airports, including CoFrance insets, or one airport at a time. Title-bar arrows switch airport/page without resizing the window; the airport grouping choice is saved with the ASR.
+- AVISO, SRW, Weather, and Timer inset windows; uncorrelated tags can open EuroScope's acquisition or correlation menu with either mouse button.
+- The Control Center's **Keep AVISO window placement** option keeps its screen position and size when switching airports or opening another ASR; the map recenters on the new airport. The option is saved in EuroScope's vSMR settings.
+- Weather detail adapts automatically to the window size and number of airports, with the live ATIS letter and frequency when available. Settings let you choose all open AVISO airports, including CoFrance insets, or one airport at a time. Title-bar arrows switch airport/page without resizing the window; the airport grouping choice is saved with the ASR.
 - Opening the HP tag editor immediately sets a ground aircraft to Taxi, even if the point selection is cancelled. Existing scratchpad text and real assigned speeds are preserved; EuroScope ownership restrictions still apply.
-- Timer and CPDLC sounds use the files in `vSMR_Data/Audio`, with built-in fallbacks if those files are missing or cannot be played. If alerts remain silent, check the Windows output device and EuroScope's volume/mute setting in the Volume Mixer; vSMR does not override them.
-- CDM bridge integration and Hoppie CPDLC/PDC support
+- Timer and PDC notification sounds use the files in `vSMR_Data/Audio`, with built-in fallbacks if those files are missing or cannot be played. If alerts remain silent, check the Windows output device and EuroScope's volume/mute setting in the Volume Mixer; vSMR does not override them.
+- CDM bridge integration and PDC through PINEDE. Pilots request their clearance from LFXX; PINEDE sends each request to the controller responsible for the departure airport (delivery, then ramp, ground, tower, approach and centre, top-down) and sends every uplink itself. Connect from the runtime menu's PDC section with your PINEDE key; the station is your EuroScope callsign. The server address defaults to `https://api.cpdlc.vatsim.fr` and can be changed with the `pdc_server_url` EuroScope setting (https, or http to this machine for a test server). PINEDE takes one client per station: while DMAN publishes your callsign as the station whose PDC it handles (`dman/pdc_station` on the plug-in bridge), vSMR neither polls PINEDE nor logs off, and its PDC section reads **DMAN**; it polls again once DMAN stops.
 - Optional vSID bridge data, tag tokens, rules, and Runtime Menu controls
 - Optional Ramp Agent stand and stand remark tag values through the plug-in bridge
+- Settings can highlight the selected arrival's RampAgent stand label on both AVISO views and automatically set an arrival to **No Status** after parking at its stand.
 - Airport-scoped inset presets and independent active-profile selection for each ASR
 - Atomic configuration saves, Revert, bundled-default recovery, diagnostics, and verified-update support
 
+PDC **NEXT FREQ** is selected from connected positions at the flight plan's departure airport, independently of the issuing station or selected AVISO airport. For example, a clearance issued by LFPG approach for a flight departing LFPO selects the lowest staffed LFPO position. The field remains editable; if no departure frequency can be identified, enter it before sending. An unrelated issuing/coordinated station is never substituted automatically.
+
 ## 2.0.0 behavior and compatibility
 
-- **Resolution:** Settings offers 1080p (100%), 2K (133%), and 4K (200%). These scale AVISO labels/lines and aircraft icons, trails, tags, and their hit areas in the main view and radar insets. They do not resize the Control Center, Runtime Menu, inset controls, weather/timer panels, or FPS display, and do not change geographic positions or radar zoom.
+- **Resolution:** Settings offers 1080p (100%), 2K (133%), and 4K (200%). These scale AVISO labels/lines and aircraft icons, trails, tag spacing, and hit-area padding in the main view and radar insets. The configured tag font size is always its literal screen-pixel size, including at 4K. These presets do not resize the Control Center, Runtime Menu, inset controls, or weather/timer panels, and do not change geographic positions or radar zoom.
 - **Interface theme:** Night/Day UI colors are independent of the AVISO palette and also affect Timer and METAR insets. Dark/Light palettes are available in the current bundled maps; Real is available for LFBO, LFLL, LFML, LFMN, LFPG, LFPO, and LFSB. Other maps may offer different palettes.
-- **Target presentation:** Tag label font size is edited in pixels (6-72) instead of preset numbers 1-5. Diamond trails use more closely spaced samples while preserving the selected point count. METAR shows a prominent QNH strip and an inward-fading wind-from indicator. PDC/CPDLC composers distinguish editable light-grey fields from dark read-only fields; X uses the Cancel action.
+- **Target presentation:** Tag label font size is edited in pixels (6-72) instead of preset numbers 1-5. Diamond trails use more closely spaced samples while preserving the selected point count. METAR shows a prominent QNH strip and an inward-fading wind-from indicator. PDC and message composers distinguish editable light-grey fields from dark read-only fields; X uses the Cancel action.
 - **ASR profiles:** Each radar screen keeps its own active profile. Profile definitions and the profiles-file source remain shared; save the ASR to retain its selection.
-- **CDM:** The bridge-enabled CDM plug-in replaces the retired vACDM HTTP integration. The old CDM Auto/reminder workflow, timer, and message queue are no longer present. Manual Hoppie CPDLC/PDC workflows remain available.
+- **CDM:** The Runtime Menu's CDM button, below vSID/PDC, shows each configured airport's Master status: red for unassigned, purple for another controller, green for you and yellow while awaiting confirmation. Click an airport for Master/Slave; right-click for its floating capacity/BMI panel. ATFCM and capacity/BMI buttons open the CDM plugin's draggable panels, with their existing filters and capacity actions. Original panel toggles the separate CDM airport grid. Airport-panel support requires the companion CDM build with bridge schema 1.2; older CDM builds still supply aircraft timing tags. Floating CDM panels open in the primary EuroScope instance; Master/Slave actions also work through Proxy. The retired vACDM Auto/reminder workflow remains removed.
 - **Stand data:** `uk_stand` and `remark` come from Ramp Agent through EuroScope Plugin Bridge, not flight strip annotations 3 and 4. Missing providers leave their related values unavailable without disabling the rest of vSMR.
 - **Configuration recovery:** The Control Center has Revert and Bundled defaults. The old Undo/Redo controls and legacy profile `.bak` restoration are no longer available. Keep your own configuration backups.
 
@@ -45,6 +49,8 @@ The current converter-supplied AVISO set contains **160 maps** in [`vSMR/data/AV
 - The complete matching release package: `vSMR.dll` and `vSMR_Data\`
 
 The optional vSID, Ramp Agent, and CDM interfaces require [EuroScope Plugin Bridge](https://github.com/AlexisBalzano/Euroscope-Plugin-Bridge), plus a bridge-enabled [vSID](https://github.com/AlexisBalzano/vSID), [Ramp Agent](https://github.com/AlexisBalzano/EuroscopeRampAgent), or [CDM](https://github.com/IWantPizzaa/CDM) build. Stand and stand remark tag values come only from Ramp Agent through the bridge. Load them separately through EuroScope's plug-in settings; vSMR deliberately does not bundle or load their DLLs. The consumed fields are listed in [EuroScope Plugin Bridge data](https://github.com/IWantPizzaa/vSMR/wiki/Integrations).
+
+**Highlight selected arrival stand** follows EuroScope's selection, including selection from a list, and recolors only the matching airport's gate/stand text. **Reset arrival status at stand** uses RampAgent's stand coordinates and radii, fetched in the background and cached under `UserData/StandZones`. It requires three fresh position reports spanning at least ten seconds at 0–1 kt inside the assigned stand; without an assignment, a known stand zone is used. Passing a gate or pausing a replay does not confirm parking. Only arrival flight plans are reset, including a leftover DEPA from the departure airport. Startup/push choices and aircraft tracked by another controller are left alone. Both options are enabled by default and saved in EuroScope's vSMR settings. Scratchpad text and real assigned speeds are preserved.
 
 [Paris configuration](https://github.com/IWantPizzaa/vSMR/wiki/Paris-vSID-Configuration): vSMR reads the generic `rules`, `areas` and `autoconfig` fields published by current bridge-enabled vSID builds. LFPG/LFPO/LFPB Linked/Unlinked sets `OPPOSING` explicitly; LFPN/LFPV/LFPT WL/EL/IPGW/IPOW selects the four regional rules atomically; LFOB uses CDG West/East to set its `PGEAST` rule. Buttons reflect the actual published values and remain unavailable when their required rules are absent. LFPG's taxi-area controls stay independent of Linked/Unlinked.
 
@@ -161,7 +167,7 @@ The Geometry **Background** entry provides an opacity slider per Dark/Light/Real
 
 ## Profile Rules
 
-Control Center > Profiles > Rules supports nested **All**, **Any** and **Not** groups, exact value lists, text comparisons and numeric ranges. Flight fields include SID, departure/arrival runway, scratchpad, holding point, callsign, origin/destination, aircraft type, wake, status, clearance, speed (knots) and flight level (hundreds of feet). CDM time conditions use **now minus the event time**, in minutes: -5 means five minutes before TOBT, +5 means five minutes after. They use UTC timestamps, not the displayed HHMM string.
+Control Center > Profiles > Rules supports nested **All**, **Any** and **Not** groups, exact value lists, text comparisons and numeric ranges. Flight fields include SID, departure/arrival runway, scratchpad, holding point, callsign, origin/destination, aircraft type, wake, status, clearance, released, speed (knots) and flight level (hundreds of feet). CDM time conditions use **now minus the event time**, in minutes: -5 means five minutes before TOBT, +5 means five minutes after. They use UTC timestamps, not the displayed HHMM string.
 
 Each rule can apply several visual effects: aircraft color, tag background/text, or an individual tag field's color, background, bold or dim blinking. Rules never change flight plans or aircraft status. Rules run in list order; later matches override earlier effects on the same property. **Stop processing** stops the remaining rules after a match. Existing display-mode filters and safety alerts remain independent.
 
@@ -202,7 +208,7 @@ Rules live under the profile's `rules: { "version": 2, "items": [...] }` section
 | AVISO maps, palettes, groups, and editing | [AVISO](https://github.com/IWantPizzaa/vSMR/wiki/Control-Center-AVISO) |
 | RIMCAS alerts | [RIMCAS](https://github.com/IWantPizzaa/vSMR/wiki/RIMCAS) |
 | Native inset windows | [Insets](https://github.com/IWantPizzaa/vSMR/wiki/Insets) |
-| CDM bridge data and manual CPDLC/PDC | [Datalink](https://github.com/IWantPizzaa/vSMR/wiki/Datalink), [current bridge fields](https://github.com/IWantPizzaa/vSMR/wiki/Integrations) |
+| CDM bridge data and manual PDC/messages | [Datalink](https://github.com/IWantPizzaa/vSMR/wiki/Datalink), [current bridge fields](https://github.com/IWantPizzaa/vSMR/wiki/Integrations) |
 | Optional providers and bridge setup | [Integrations](https://github.com/IWantPizzaa/vSMR/wiki/Integrations) |
 | Manual Paris vSID configuration | [Paris configuration](https://github.com/IWantPizzaa/vSMR/wiki/Paris-vSID-Configuration) |
 | Commands, logs, and problem reports | [Troubleshooting](https://github.com/IWantPizzaa/vSMR/wiki/Commands-and-Troubleshooting) |
@@ -212,7 +218,7 @@ Rules live under the profile's `rules: { "version": 2, "items": [...] }` section
 
 With TrackAudio running, vSMR provides an optional EuroScope list item **RDF**, including when `.smr rdf off` hides the map overlay. In the departure-list column setup, select the vSMR **RDF** item, set the width to **2**, and bind its left-click action to vSMR **RDF reset**. vSMR does not rewrite your EuroScope list layout or mouse bindings.
 
-`TX` blinks yellow/grey for each ground aircraft heard transmitting, including simultaneous speakers. It stays pending after the call ends until clicked, so brief calls are not lost between refreshes. Reset acknowledges only the selected aircraft in the local TrackAudio session (shared by same-computer vSMR instances), without changing its flight plan or the live RDF ring. A new transmission activates it again; duplicate events or reception on another frequency during the same call do not undo a reset. Ground filtering follows vSMR's departure-tag speed threshold (reported ground speed at most 50 kt); an uncorrelated aircraft has no indication. Aircraft disconnect/takeoff clear pending indications; temporarily missing radar data in a Proxy view does not. Disabling Native RDF only hides the map overlay: list detection, blinking and reset remain active, even when starting with the overlay off. A TrackAudio reconnect clears live rings but preserves known ground calls awaiting acknowledgement.
+`TX` blinks yellow/grey for each ground aircraft heard transmitting on a frequency open for reception in the current EuroScope instance (`RCV TXT` or `RCV VOICE`). The same per-instance filter applies to native RDF rings, including in Proxy views: an instance without the frequency open shows neither indication for that call. Simultaneous eligible speakers are tracked independently. `TX` stays pending after the call ends until clicked, so brief calls are not lost between refreshes. Reset acknowledges only the selected aircraft in the local TrackAudio session, without changing its flight plan or a live RDF ring. A new eligible transmission activates it again; duplicate events during the same call do not undo a reset. Ground filtering follows vSMR's departure-tag speed threshold (reported ground speed at most 50 kt); an uncorrelated aircraft has no indication. Aircraft disconnect/takeoff clear pending indications; temporarily missing radar data in a Proxy view does not. Disabling Native RDF only hides the map overlay: list detection, blinking and reset remain active, even when starting with the overlay off. A TrackAudio reconnect clears live rings but preserves known ground calls awaiting acknowledgement.
 
 ### Two EuroScope instances through Proxy
 
@@ -221,9 +227,9 @@ Use the same vSMR build in both instances, on the same computer and Windows sess
 | State | Behavior between instances |
 | --- | --- |
 | Timers | Shared start/reset/deadlines; one expiration alarm; survive closing one participant while the other remains connected. |
-| RDF | One TrackAudio receiver with takeover on exit; TX/reset shared even with the overlay off; overlay visibility remains local. |
+| RDF | One TrackAudio receiver with takeover on exit; each instance filters TX/rings by its own open RX frequencies. Reset state is synchronized, while overlay visibility remains local. |
 | Companion fields and Rules | vSID/CDM/Ramp snapshots relayed from the primary; updates reach the secondary on its next timer tick. vSID buttons send validated actions to the primary, never the secondary command line. |
-| PDC/CPDLC | Primary connection/status flags displayed in both instances. Connection, credentials, polling and sending stay in the primary; the secondary shows **Primary** with write controls disabled. No automatic takeover/reconnection. |
+| PDC | Primary connection/status flags displayed in both instances. The PINEDE connection, key, polling and sending stay in the primary; the secondary shows **Primary** with write controls disabled. No automatic takeover/reconnection. |
 | User configuration | Shared when using the same configuration/data paths. Saves are serialized and stale edits rejected; other instances reload persisted changes. Independent installation folders do not merge configurations automatically. |
 | ASR, airport selection, layouts, zoom, manual display choices | Remain per view. Explicit Apply to all terrains is persisted and propagated through shared configuration. |
 | Ground status, HP, scratchpad, SID, runway, flight plans | Use EuroScope's normal Proxy transport and permissions; vSMR adds no new synchronization markers to flight plans. Active runways continue to come from EuroScope's committed operational sector. |
@@ -245,8 +251,7 @@ Before releasing a Proxy change, test in two actual EuroScope instances: start/r
 
 ## Build and test
 
-The `FPS-Killer` rendering changes, measured component results, and host testing
-limits are documented in AVISO performance.
+The `FPS-Killer` rendering changes are covered by the in-repository benchmark and regression tests.
 The subsequent native zoom pipeline and geographic anchoring checks are described
 in AVISO zoom rendering.
 
@@ -262,9 +267,9 @@ After building the native test executable, run the regression suite independentl
 powershell -NoProfile -ExecutionPolicy Bypass -File .\vSMR\tests\run_tests.ps1
 ```
 
-Release-input checks enforce matching 2.0.1 versions, the reviewed hashes of all 161 AVISO files (including the separate LFPO_Work variant), and an update policy that never deletes a bundled airport. LFPG contains 1,470 ungrouped features, including the two 60 m limit lines, plus six grouped features carrying 89 East arrows and 97 West arrows, independently controlled through the **East Arrows** and **West Arrows** groups. The hash manifest records these committed geometries.
+Release-input checks enforce matching 2.1.0 versions, the reviewed hashes of all 161 AVISO files (including the separate LFPO_Work variant), and an update policy that never deletes a bundled airport. The hash manifest records the committed geometries, including LFPG's Real palette and its independently controlled groups.
 
-Publishable artifacts require a clean source commit and passing release checks. Signing is optional; configuring a signing certificate/pin or `-RequireSignature` enforces signed binaries and the matching detached update signature. The packager, binary product versions, and AppVeyor settings target 2.0.1; loader version remains 1.3.0 and runtime ABI remains 1. Local validation packages are not distributable releases. Publication of the GitHub release and update feed remains an explicit maintainer action.
+Publishable artifacts require a clean source commit and passing release checks. Signing is optional; configuring a signing certificate/pin or `-RequireSignature` enforces signed binaries and the matching detached update signature. The packager, binary product versions, and AppVeyor settings target 2.1.0; loader version remains 1.3.0 and runtime ABI remains 1. Local validation packages are not distributable releases. Publication of the GitHub release and update feed remains an explicit maintainer action.
 
 ### Per-file update feed
 
@@ -308,8 +313,14 @@ vSMR also attaches to the geo-referenced `CoFrance radar display` type. CoFrance
 
 Load vSMR together with CoFrance, then reopen a CoFrance ASR (an already-open screen must be recreated). The vSMR rail starts expanded on a new CoFrance view: select the airport, then open **Insets** and enable the desired windows. `.smr insets` expands and recenters the rail on all attached CoFrance views and reports received refresh phases and radar bounds; if no view is attached, it reports that explicitly. `.smr editor` opens the Control Center. Saving the ASR stores vSMR's inset state in its own plugin namespace. Keep a backup/test copy of the ASR and test disconnected from VATSIM first.
 
-The adapter skips the main vSMR map, targets, tags, RDF, RIMCAS panels and FPS overlay. AVISO presets cannot recenter the CoFrance map, and linked main/inset movement is unavailable on this host. The shared vSMR profiles and maps remain available to the insets. Custom displays with `DisplayTypeNeedRadarContent:0` use EuroScope's before-TAG phase rather than depending on native TAG/list phases; hosts enabling native radar content use the after-lists phase. If the rail is missing, enable `.smr log normal`, reopen the ASR, run `.smr insets`, and export `.smr diagnostics`. This feature is integrated in `dev` for the upcoming release; integration does not publish a release or update feed.
+The adapter skips the main vSMR map, targets, tags, RDF and RIMCAS panels. AVISO presets cannot recenter the CoFrance map, and linked main/inset movement is unavailable on this host. The shared vSMR profiles and maps remain available to the insets. Custom displays with `DisplayTypeNeedRadarContent:0` use EuroScope's before-TAG phase rather than depending on native TAG/list phases; hosts enabling native radar content use the after-lists phase. If the rail is missing, enable `.smr log normal`, reopen the ASR, run `.smr insets`, and export `.smr diagnostics`. This feature is integrated in `dev` for the upcoming release; integration does not publish a release or update feed.
 
 ## License
 
 vSMR source code is licensed under the [GNU General Public License v3.0](LICENSE). Bundled dependencies and data assets retain their own terms; notices are under `vSMR/data/Licenses/`. Aircraft silhouettes from VATSIM Radar are separately attributed under CC BY-NC 4.0, not GPL.
+
+AVISO group folders: in Control Center > Groups, set the optional Folder field on each group (for example LVP). Groups sharing a folder appear under `Folder >` in the native Groups menu; hover opens the adjacent submenu. Leave Folder empty to keep a group at the root. Each child keeps its independent visibility and runway rules. Folder assignments are saved as per-airport user overrides.
+
+Language: add the `language` token in a tag definition or the vSMR `Language` item/function to a EuroScope list. Both use `/FR` and `/EN` in flight-plan remarks; click to change or clear the marker without altering other remarks.
+
+Released: add the `released` token in a tag definition or the vSMR `Released` item with its `Toggle released` function to a EuroScope list. REL is green when the flight is released to ground and red otherwise; click to toggle. The flag is a `VSMRREL/HHMM` token (UTC release time) in the flight-plan remarks, shared with other controllers and DMAN. Releasing a flight with no ASRT also makes it ready through CDM (the RLD cell invokes CDM's RDY toggle); un-releasing leaves the ASRT as it is. The token is removed once the aircraft is airborne.

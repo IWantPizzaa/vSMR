@@ -8,6 +8,8 @@ namespace VsmrScene { struct RadarScene; }
 // from position callbacks; additional views never count as fresh measurements.
 namespace VsmrSmartGroundBridge
 {
+    bool IsEnabled();
+    void SetEnabled(bool enabled);
     void Initialize();
     void Observe(EuroScopePlugIn::CRadarTarget target, bool onlyIfMissing = false);
     void Forget(const std::string& callsign);

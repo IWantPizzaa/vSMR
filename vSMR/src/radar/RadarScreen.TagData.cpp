@@ -3,6 +3,8 @@
 #include "radar/RadarScreen.hpp"
 #include "aircraft/GroundState.hpp"
 #include "aircraft/HoldingPoint.hpp"
+#include "aircraft/Language.hpp"
+#include "aircraft/Released.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
 #include "integrations/VsidBridgeClient.hpp"
 #include "tags/CdmTagHelpers.hpp"
@@ -67,11 +69,16 @@ namespace
 				// A shared ground state wins over the EuroScope status here as well.
 				if (correlated) input.lineup = classifyGroundStateWithSharedState(
 					input.groundState.c_str(), input.groundSpeed, false, assigned.GetAssignedSpeed()) == GroundStateCategory::Lnup;
+				if (correlated) input.crossing = classifyGroundStateWithSharedState(
+					input.groundState.c_str(), input.groundSpeed, false, assigned.GetAssignedSpeed()) == GroundStateCategory::Cross;
 			}
 		}
 		const std::string holdingCallsign = !stableCallsign.empty() ? stableCallsign : (input.hasFlightPlan ? CopyTagText(fp.GetCallsign()) : "");
+		input.language = VsmrLanguage::Read(input.hasFlightPlan ? CopyTagText(fp.GetFlightPlanData().GetRemarks()) : "");
 		input.holdingPoint = VsmrHoldingPoint::Resolve(holdingCallsign,
 			input.hasFlightPlan ? CopyTagText(fp.GetFlightPlanData().GetRemarks()) : "");
+		input.released = input.hasFlightPlan && !VsmrReleased::Resolve(holdingCallsign,
+			CopyTagText(fp.GetFlightPlanData().GetRemarks())).empty();
 		return input;
 	}
 
@@ -93,13 +100,15 @@ namespace
 		output["rule.wake"] = input.receivedFlightPlan &&
 			(input.wake == 'L' || input.wake == 'M' || input.wake == 'H' || input.wake == 'J')
 			? std::string(1, input.wake) : std::string();
-		output["rule.groundstatus"] = input.lineup ? "LNUP" : input.groundState;
+		output["rule.groundstatus"] = input.crossing ? "CROSS" : input.lineup ? "LNUP" : input.groundState;
 		output["rule.gs"] = input.hasRadarTarget ? std::to_string(input.groundSpeed) : std::string();
 		// Numeric flight levels are in hundreds of feet (FL100 -> 100).
 		output["rule.flightlevel"] = input.hasRadarTarget && !input.primary
 			? std::to_string(input.flightLevel / 100) : std::string();
 		output["rule.clearance"] = input.receivedFlightPlan
 			? (input.clearance ? "true" : "false") : "";
+		output["rule.released"] = input.hasFlightPlan
+			? (input.released ? "true" : "false") : "";
 		output["rule.uk_stand"] = input.stand;
 		output["rule.remark"] = input.remark;
 	}
