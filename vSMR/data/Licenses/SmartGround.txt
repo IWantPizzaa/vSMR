@@ -15,12 +15,4 @@ https://github.com/vaccfr/RampAgent-Config
 No configuration-repository license was identified in that source snapshot;
 the aggregate is supplied for the requested local development/testing.
 
-Operational references: SIA AIP France LFPG, the supplied LFPG MANEX documents,
-IVAO France LFPG MANEX and French vACC documentation. Source dates, rule
-provenance and exclusions are retained in the operational catalogues. This
-dataset does not include the supplied PDF documents or the raw EuroScope logs.
-
-Dataset hashes: SmartGround/source_manifest.json.
-Detailed construction/source notes: smart-ground/docs/DATA.md,
-smart-ground/docs/OPERATIONS.md and smart-ground/docs/AIRCRAFT-RESTRICTIONS.md
-in the source workspace. Redistribution terms of each source remain applicable.
+Redistribution terms of each dataset remain applicable.
