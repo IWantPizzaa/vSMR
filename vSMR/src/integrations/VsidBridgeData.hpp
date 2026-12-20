@@ -59,6 +59,21 @@ namespace VsmrVsid
 
 	enum class LfpgTaxiMode { MinimumTaxiing, GroundCrossing };
 
+	// Consuming the text in EuroScope is only transport acknowledgement.
+	// A provider with live areas can confirm the requested state separately.
+	struct TaxiConfirmation
+	{
+		enum class Result { Waiting, Applied, TimedOut };
+		LfpgTaxiMode requested;
+		std::uint64_t started;
+
+		Result Observe(std::optional<LfpgTaxiMode> published, std::uint64_t now) const noexcept
+		{
+			if (published == requested) return Result::Applied;
+			return now - started >= 5000 ? Result::TimedOut : Result::Waiting;
+		}
+	};
+
 	inline std::optional<LfpgTaxiMode> ParseLfpgTaxiMode(std::string_view value) noexcept
 	{
 		if (value == "M") return LfpgTaxiMode::MinimumTaxiing;

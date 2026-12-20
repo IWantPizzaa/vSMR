@@ -99,6 +99,14 @@ namespace
 	// after ambiguous delivery. Renderers only read the busy flag and last result.
 	std::deque<std::string> PendingAreaCommands;
 	std::optional<VsmrVsid::LfpgTaxiMode> PendingTaxiMode;
+	std::optional<VsmrVsid::TaxiConfirmation> AwaitingTaxiState;
+	std::string TaxiWarning;
+
+	void WarnTaxi(const std::string& reason)
+	{
+		TaxiWarning = reason;
+		Logger::info("vSID LFPG: " + reason);
+	}
 	std::atomic<bool> AreaSequenceActive{ false };
 	void (*UiRefreshCallback)() = nullptr;
 	// A native-window callback can request a repaint, but must not consume the
@@ -115,6 +123,9 @@ namespace
 
 	bool DisconnectProvider()
 	{
+		if (PendingTaxiMode || AwaitingTaxiState)
+			WarnTaxi("vSID disconnected during the LFPG mode change. Check the active areas.");
+		AwaitingTaxiState.reset();
 		VsmrEuroScopeCommandLine::Cancel(VsmrEuroScopeCommandLine::Owner::Vsid);
 		ClearAreaSequence();
 		Provider.Reset();
@@ -199,7 +210,7 @@ bool PollState(const VsmrPluginBridge::Tick& tick, bool configurationOnly)
 	switch (submission)
 	{
 	case VsmrEuroScopeCommandLine::SubmissionStatus::Confirmed:
-		Logger::info("vSID command consumed by EuroScope");
+		Logger::info("vSID command transport completed");
 		commandStateChanged = true;
 		break;
 	case VsmrEuroScopeCommandLine::SubmissionStatus::Ambiguous:
@@ -238,7 +249,10 @@ bool PollState(const VsmrPluginBridge::Tick& tick, bool configurationOnly)
 				if (PendingAreaCommands.empty())
 				{
 					std::lock_guard<std::mutex> guard(StateMutex);
-					LastSubmittedLfpgTaxiMode = PendingTaxiMode;
+					if (LiveLfpgTaxiAvailable)
+						AwaitingTaxiState = TaxiConfirmation{ *PendingTaxiMode, ::GetTickCount64() };
+					else
+						LastSubmittedLfpgTaxiMode = PendingTaxiMode;
 					ClearAreaSequence();
 				}
 				else
@@ -246,10 +260,13 @@ bool PollState(const VsmrPluginBridge::Tick& tick, bool configurationOnly)
 					std::string error;
 					if (VsmrEuroScopeCommandLine::Begin(VsmrEuroScopeCommandLine::Owner::Vsid,
 						PendingAreaCommands.front(), &error, PollCommandProgress))
+					{
+						Logger::info("vSID submitted " + PendingAreaCommands.front());
 						PendingAreaCommands.pop_front();
+					}
 					else
 					{
-						Logger::info("LFPG area sequence stopped: " + error);
+						WarnTaxi("LFPG area sequence stopped. Check the active areas. " + error);
 						ClearAreaSequence();
 					}
 				}
@@ -257,7 +274,7 @@ bool PollState(const VsmrPluginBridge::Tick& tick, bool configurationOnly)
 			else if (submission == VsmrEuroScopeCommandLine::SubmissionStatus::Ambiguous ||
 				submission == VsmrEuroScopeCommandLine::SubmissionStatus::Idle)
 			{
-				Logger::info("LFPG area sequence stopped without retrying; verify areas in vSID.");
+				WarnTaxi("LFPG command delivery was uncertain. Check the active areas before retrying.");
 				ClearAreaSequence();
 				commandStateChanged = true;
 			}
@@ -274,7 +291,9 @@ bool PollState(const VsmrPluginBridge::Tick& tick, bool configurationOnly)
 		if (!configurationOnly && !Provider.SourceChanged() && !commandStateChanged && providerRevision == LastProviderRevision &&
 			tick.callsigns == LastScannedCallsigns)
 		{
-			return finish(false);
+			if (!AwaitingTaxiState) return finish(false);
+			// A delayed area update only needs a configuration read.
+			configurationOnly = true;
 		}
 
 		bool snapshotComplete = true;
@@ -352,6 +371,28 @@ bool PollState(const VsmrPluginBridge::Tick& tick, bool configurationOnly)
 			}
 			else if (result == ReadStatus::Value)
 				configurationStates = ParseConfigurationStatuses(snapshot);
+		}
+
+		if (AwaitingTaxiState)
+		{
+			const auto result = AwaitingTaxiState->Observe(taxiMode, ::GetTickCount64());
+			if (result == TaxiConfirmation::Result::Applied)
+			{
+				Logger::info("vSID confirmed LFPG taxi mode through live areas");
+				std::lock_guard<std::mutex> guard(StateMutex);
+				LastSubmittedLfpgTaxiMode = AwaitingTaxiState->requested;
+			}
+			else if (result == TaxiConfirmation::Result::TimedOut)
+			{
+				WarnTaxi(AwaitingTaxiState->requested == LfpgTaxiMode::GroundCrossing
+					? "Ground Crossing unconfirmed. Check LFPG areas in vSID before using .vsid area LFPG OFF manually."
+					: "Minimum Taxiing unconfirmed. Check the LFPG NORTH and SOUTH areas in vSID.");
+			}
+			if (result != TaxiConfirmation::Result::Waiting)
+			{
+				AwaitingTaxiState.reset();
+				commandStateChanged = true;
+			}
 		}
 
 		if (configurationOnly)
@@ -448,6 +489,11 @@ bool VsmrVsid::Poll(const VsmrPluginBridge::Tick& tick)
 	const bool pendingRefresh = std::exchange(CommandRefreshPending, false);
 	const bool changed = PollState(tick, false);
 	return changed || pendingRefresh;
+}
+
+std::string VsmrVsid::TakeTaxiWarning()
+{
+	return std::exchange(TaxiWarning, {});
 }
 
 void VsmrVsid::SetUiRefreshCallback(void (*callback)()) noexcept
@@ -579,6 +625,7 @@ bool VsmrVsid::SubmitCommand(
 	}
 	if (IsLfpgTaxiAction(action))
 	{
+		Logger::info("vSID submitted " + commands.front());
 		PendingAreaCommands.assign(commands.begin() + 1, commands.end());
 		PendingTaxiMode = action == CommandAction::LfpgMinimumTaxiing
 			? LfpgTaxiMode::MinimumTaxiing : LfpgTaxiMode::GroundCrossing;
@@ -586,6 +633,8 @@ bool VsmrVsid::SubmitCommand(
 	}
 	if (IsLfpgTaxiAction(action) || action == CommandAction::ReloadConfiguration)
 	{
+		AwaitingTaxiState.reset();
+		TaxiWarning.clear();
 		std::lock_guard<std::mutex> guard(StateMutex);
 		LastSubmittedLfpgTaxiMode.reset();
 	}
@@ -611,6 +660,8 @@ void VsmrVsid::Shutdown() noexcept
 {
 	UiRefreshCallback = nullptr;
 	CommandRefreshPending = false;
+	AwaitingTaxiState.reset();
+	TaxiWarning.clear();
 	ClearAreaSequence();
 	VsmrEuroScopeCommandLine::Cancel(
 		VsmrEuroScopeCommandLine::Owner::Vsid);

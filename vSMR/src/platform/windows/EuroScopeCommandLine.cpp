@@ -122,8 +122,8 @@ namespace
 		if (search == nullptr)
 			return TRUE;
 		DWORD processId = 0;
-		::GetWindowThreadProcessId(window, &processId);
-		if (processId != search->processId || !::IsWindowVisible(window) ||
+		const DWORD thread = ::GetWindowThreadProcessId(window, &processId);
+		if (processId != search->processId || thread != ::GetCurrentThreadId() || !::IsWindowVisible(window) ||
 			::GetWindow(window, GW_OWNER) != nullptr)
 		{
 			return TRUE;
@@ -185,20 +185,19 @@ namespace
 		if (mainSearch.bestWindow == nullptr)
 			return nullptr;
 
+		// Prefer the host's command line even when NeoChat hides it. Another
+		// plug-in may have a perfectly plausible edit in the bottom strip.
+		// If the real control is disabled, never redirect its input elsewhere.
+		const HWND hostEdit = ::GetDlgItem(mainSearch.bestWindow, EuroScopeCommandLineId);
+		if (hostEdit != nullptr)
+			return IsUsableEditControl(hostEdit) ? hostEdit : nullptr;
+
 		EditControlSearch editSearch;
 		if (!::GetWindowRect(mainSearch.bestWindow, &editSearch.mainRect))
 			return nullptr;
 		::EnumChildWindows(mainSearch.bestWindow, FindCommandEdit,
 			reinterpret_cast<LPARAM>(&editSearch));
-		if (editSearch.bestEdit != nullptr)
-			return editSearch.bestEdit;
-
-		// No visible command line: NeoChat hid EuroScope's command bar. Use
-		// EuroScope's own (hidden) command edit instead.
-		const HWND hiddenEdit = ::GetDlgItem(mainSearch.bestWindow, EuroScopeCommandLineId);
-		if (hiddenEdit != nullptr && !::IsWindowVisible(hiddenEdit) && IsUsableEditControl(hiddenEdit))
-			return hiddenEdit;
-		return nullptr;
+		return editSearch.bestEdit;
 	}
 
 	bool ReadWindowText(HWND window, std::string& outText)
@@ -395,7 +394,9 @@ VsmrEuroScopeCommandLine::Poll(Owner owner)
 	if (currentText != ActiveSubmission.command)
 	{
 		ClearActiveSubmission(false);
-		return SubmissionStatus::Confirmed;
+		// Replaced text is not an acknowledgement. In particular it must
+		// never advance an LFPG area toggle sequence.
+		return currentText.empty() ? SubmissionStatus::Confirmed : SubmissionStatus::Ambiguous;
 	}
 	if (std::chrono::steady_clock::now() - ActiveSubmission.startedAt <
 		std::chrono::seconds(4))

@@ -133,7 +133,9 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 
 	// NeoChat hides EuroScope's command bar: the hidden command edit (ID 1003)
 	// still receives the command, and a pending mirrored command is never replaced.
-	::ShowWindow(edit, SW_HIDE);
+	// Leave the other edit visible in the bottom strip, as a competing
+	// input from another plug-in. It must not be used in place of ID 1003.
+	::SetWindowTextA(edit, "unrelated draft");
 	HWND hiddenEdit = ::CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
 		10, 560, 700, 24, host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1003)),
 		::GetModuleHandle(nullptr), nullptr);
@@ -148,12 +150,28 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 		PumpFor(300);
 		check(Completed == 1 && EnterCount == 1 && !Adapter::IsBusy(),
 			"hidden command edit runs the command once");
+		char text[32] = {};
+		::GetWindowTextA(edit, text, static_cast<int>(sizeof(text)));
+		check(std::string(text) == "unrelated draft", "other visible inputs keep their text");
+		::SetWindowTextA(edit, "");
+		check(Adapter::Begin(Adapter::Owner::Vsid, ".vsid area LFPG OFF", nullptr, Progress),
+			"begin interrupted LFPG command");
+		::SetWindowTextA(hiddenEdit, ".different");
+		check(Adapter::Poll(Adapter::Owner::Vsid) == Adapter::SubmissionStatus::Ambiguous && !Adapter::IsBusy(),
+			"replaced command is not confirmed or left busy");
+		::GetWindowTextA(hiddenEdit, text, static_cast<int>(sizeof(text)));
+		check(std::string(text) == ".different", "uncertain delivery leaves the replacement text intact");
+		::SetWindowTextA(hiddenEdit, "");
+		PumpFor(50);
+		::EnableWindow(hiddenEdit, FALSE);
+		check(!Adapter::Begin(Adapter::Owner::Vsid, ".vsid area LFPG OFF", nullptr, Progress),
+			"disabled host command line cannot redirect vSID commands to a different edit");
+		::EnableWindow(hiddenEdit, TRUE);
 		::SetWindowTextA(hiddenEdit, ".contactme");
 		std::string error;
 		check(!Adapter::Begin(Adapter::Owner::Cdm, ".test hidden", &error, Progress) &&
 			error.find("NeoChat") != std::string::npos,
 			"pending NeoChat mirrored command is never overwritten");
-		char text[32] = {};
 		::GetWindowTextA(hiddenEdit, text, static_cast<int>(sizeof(text)));
 		check(std::string(text) == ".contactme", "mirrored command left untouched");
 

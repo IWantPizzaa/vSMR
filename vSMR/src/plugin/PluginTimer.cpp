@@ -276,6 +276,8 @@ void CSMRPlugin::OnTimerImpl(int Counter)
 	// One bridge attach and one flight-plan scan per tick, shared by every provider.
 	const VsmrPluginBridge::Tick bridgeTick = VsmrPluginBridge::BeginTick(*this);
 	const bool vsidChanged = VsmrVsid::Poll(bridgeTick);
+	if (const auto warning = VsmrVsid::TakeTaxiWarning(); !warning.empty())
+		DisplayUserMessage("vSMR", "vSID", warning.c_str(), true, true, true, false, false);
 	const bool cdmChanged = VsmrCdm::Poll(bridgeTick);
 	const bool rampAgentChanged = VsmrRampAgent::Poll(bridgeTick);
 	// read by the PDC cycle below
