@@ -46,6 +46,13 @@ namespace vsmr::updater::files
     };
 
     bool IsManagedPath(const std::string& path);
+    namespace detail
+    {
+        // Injectable attribute lookup for testing Wine mappings on native Windows.
+        using AttributeReader = unsigned long (*)(const wchar_t*);
+        bool CheckPath(const std::filesystem::path& root, const std::filesystem::path& path,
+            bool wine, AttributeReader attributes);
+    }
     bool SafePath(const std::filesystem::path& root, const std::filesystem::path& path);
     bool ParseManifest(const std::string& json, Manifest& manifest, std::string& error);
     bool ReadText(const std::filesystem::path& path, std::string& text, std::uint64_t maximumBytes = 2 * 1024 * 1024);

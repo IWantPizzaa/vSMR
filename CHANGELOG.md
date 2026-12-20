@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Allow Wine folder mappings above the installation while retaining path checks on the vSMR directory and its contents (#59).
 - Group METARs opened for different airports on FIR screens without requiring a separate AVISO screen (#61).
 - Send CDM and vSID commands through NeoChat API v4 when available, even with a pending dot-command. Older versions keep using the EuroScope command line (#58).
 - Suggest checking the PDC key when PINEDE cannot verify it (#60).
