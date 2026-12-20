@@ -355,6 +355,7 @@ private:
 	std::string ActiveAirport = "EGKK";
 	bool ActiveAirportChosen = false;
 	bool WeatherAllAirports = true;
+	std::set<std::string> OtherFirWeatherStations;
 	char CrashActiveProfile[96] = "unavailable";
 	mutable char CrashLastAirport[16]{};
 	mutable char CrashLastProfile[96]{};

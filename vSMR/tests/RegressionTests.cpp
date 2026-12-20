@@ -1853,6 +1853,23 @@ void TestRunwayVisibilityRules(const std::filesystem::path& repositoryRoot)
 void TestWeatherInsetLayout()
 {
 	using namespace VsmrWeatherInset;
+	std::set<std::string> otherStations;
+	std::vector<std::string> candidates;
+	SwitchFirStation(otherStations, "EGKK", false, "LFPG");
+	SwitchFirStation(otherStations, "LFPG", true, "lfpo");
+	AppendFirStations(candidates, otherStations, "LFPO", true);
+	Expect(NormalizeStations(candidates) == std::vector<std::string>({"LFPG", "LFPO"}),
+		"FIR groups Weather selections without an AVISO screen or the startup sentinel");
+	AppendFirStations(candidates, {}, "LFBO", true);
+	candidates.push_back("LFPG");
+	Expect(NormalizeStations(candidates) == std::vector<std::string>({"LFBO", "LFPG", "LFPO"}),
+		"FIR and AVISO screens share weather stations without duplicates");
+	SwitchFirStation(otherStations, "LFPO", true, "LFPG");
+	candidates.clear();
+	AppendFirStations(candidates, otherStations, "LFPG", false);
+	Expect(candidates == std::vector<std::string>({"LFPO"}), "closing FIR Weather removes just the current station");
+	SwitchFirStation(otherStations, "LFPG", false, "LFPO");
+	Expect(otherStations.empty(), "closed FIR selections stay closed after switching");
 	Expect(NormalizeStations({"lfpg", "LFPO", "LFPG", "", "LFPN"}) == std::vector<std::string>({"LFPG", "LFPN", "LFPO"}), "open AVISO weather stations are normalized, sorted and deduplicated");
 	Expect(ResolveLayout(306, 175, 1).detail == Detail::Full, "single station automatically retains wind rose when it fits");
 	Expect(ResolveLayout(240, 175, 1).detail == Detail::Compact, "narrow weather window automatically removes only rose");
