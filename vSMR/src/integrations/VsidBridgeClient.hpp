@@ -39,6 +39,9 @@ namespace VsmrVsid
 	// use a short-lived UI-thread timer to advance delivery and refresh buttons,
 	// without scanning aircraft. Rendering reads snapshots; no worker calls the bridge.
 	bool Poll(const VsmrPluginBridge::Tick& tick);
+	// Drain UI-thread errors from the regular host callback, never from a
+	// command-line subclass or a NeoChat completion message.
+	std::string TakeTaxiWarning();
 	// UI thread only; cleared on shutdown. Uses the host's radar refresh API,
 	// since invalidating a native window alone may repaint a cached radar image.
 	void SetUiRefreshCallback(void (*callback)()) noexcept;

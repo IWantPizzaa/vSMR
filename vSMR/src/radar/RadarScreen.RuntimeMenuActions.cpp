@@ -307,13 +307,14 @@ bool CSMRRadar::HandleRuntimeDatalinkClick(const char* id, RECT /*area: no PDC f
 			const std::string message = error.empty()
 				? "The vSID action could not be submitted."
 				: error;
+			Logger::info(std::string("vSID rejected ") + id + ": " + message);
 			GetPlugIn()->DisplayUserMessage(
 				"vSMR",
 				"vSID",
 				message.c_str(),
 				true,
-				false,
-				false,
+				true,
+				true,
 				false,
 				false);
 		}

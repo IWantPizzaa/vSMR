@@ -41,6 +41,14 @@ using VsmrInsetWindowInternal::kTimerContentWidth;
 
 void CInsetWindow::ResetAvisoInteractionState(bool releaseRendering)
 {
+	if (IsWeather())
+	{
+		// In single-station mode the previous airport can still be in the
+		// grouped set. Start the new context on its own station.
+		m_WeatherSelectedStation.clear();
+		m_WeatherPage = 0;
+		m_WeatherPageCount = 1;
+	}
 	m_AvisoTagHits.Clear();
 	m_SrwTagHits.Clear();
 	m_AvisoRightPanning = false;

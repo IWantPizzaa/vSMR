@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <algorithm>
 #include <cstdio>
+#include <set>
 #include <vector>
 
 namespace VsmrWeatherInset
@@ -11,6 +12,25 @@ namespace VsmrWeatherInset
 	inline constexpr int MinimumWidth = 240;
 	inline constexpr int MinimumContentHeight = 24;
 	enum class Detail { Full, Compact, Mini };
+	// On a FIR screen each airport has its own saved Weather visibility.
+	// Keep only the other contexts opened in this ASR session. The current
+	// context always uses the live flag, including immediately after closing it.
+	inline void SwitchFirStation(std::set<std::string>& otherStations,
+		const std::string& previous, bool wasOpen, const std::string& next)
+	{
+		const auto station = VsmrWeather::NormalizeIcao(previous);
+		if (wasOpen && !station.empty()) otherStations.insert(station);
+		else otherStations.erase(station);
+		otherStations.erase(VsmrWeather::NormalizeIcao(next));
+	}
+
+	inline void AppendFirStations(std::vector<std::string>& candidates,
+		const std::set<std::string>& otherStations, const std::string& current, bool open)
+	{
+		candidates.insert(candidates.end(), otherStations.begin(), otherStations.end());
+		if (open) candidates.push_back(current);
+	}
+
 	inline std::vector<std::string> NormalizeStations(const std::vector<std::string>& candidates)
 	{
 		std::vector<std::string> result;

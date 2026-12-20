@@ -29,12 +29,15 @@ std::vector<std::string> CSMRRadar::GetOpenWeatherAirports() const
 	for (const auto* radar : RadarScreensOpened)
 	{
 		if (radar == nullptr || radar->IsShutdownRequested()) continue;
-		if (!radar->IsInsetsOnly()) candidates.push_back(radar->getActiveAirport());
+		if (radar->IsInsetsOnly())
+			VsmrWeatherInset::AppendFirStations(candidates, radar->OtherFirWeatherStations,
+				radar->ActiveAirport, radar->ActiveAirportChosen && radar->IsAppWindowDisplayed(APPWINDOW_WEATHER - APPWINDOW_BASE));
+		else if (radar->ActiveAirportChosen) candidates.push_back(radar->ActiveAirport);
 		for (const auto& entry : radar->appWindows)
 			if (entry.second && entry.second->IsAvisoViewport() && radar->IsAppWindowDisplayed(entry.first))
 				candidates.push_back(entry.second->GetAirport().empty() ? radar->getActiveAirport() : entry.second->GetAirport());
 	}
-	if (candidates.empty()) candidates.push_back(getActiveAirport());
+	if (candidates.empty() && ActiveAirportChosen) candidates.push_back(ActiveAirport);
 	return VsmrWeatherInset::NormalizeStations(candidates);
 }
 
@@ -1171,6 +1174,9 @@ std::string CSMRRadar::setActiveAirport(
 	const std::string airport = NormalizeInsetAirport(value);
 	if (airport.empty())
 		return ActiveAirport;
+	if (IsInsetsOnly() && switchInsetContext && airport != ActiveAirport)
+		VsmrWeatherInset::SwitchFirStation(OtherFirWeatherStations, ActiveAirport,
+			ActiveAirportChosen && IsAppWindowDisplayed(APPWINDOW_WEATHER - APPWINDOW_BASE), airport);
 	ActiveAirportChosen = true;
 	if (switchInsetContext)
 		SaveDataToAsr("AirportSelected", "Airport explicitly selected in vSMR", "1");
@@ -1259,6 +1265,7 @@ std::string CSMRRadar::setActiveAirport(
 
 void CSMRRadar::OnAsrContentLoaded(bool Loaded)
 {
+	OtherFirWeatherStations.clear();
 	VsmrCrashRuntime::RecordEuroScopeCallback(
 		"CSMRRadar::OnAsrContentLoaded",
 		reinterpret_cast<std::uintptr_t>(this));

@@ -5,6 +5,7 @@
 #define VsmrEuroScopeCommandLine VsmrCommandLineWindowTests
 #include "platform/windows/EuroScopeCommandLine.hpp"
 #undef VsmrEuroScopeCommandLine
+#include "integrations/NeoChatClient.hpp"
 
 #include <string>
 #include <vector>
@@ -18,11 +19,31 @@ namespace
 	int Remaining = 0;
 	bool FollowupFailed = false;
 
+	// Fake NeoChat: like the real one, queues the line behind a posted message.
+	constexpr UINT NeoChatFlushMessage = WM_APP + 40U;
+	HWND NeoChatWindow = nullptr; // null = NeoChat absent or too old
+	std::vector<std::string> NeoChatQueue;
+	std::vector<std::string> NeoChatSent;
+	bool ConfirmedBeforeSent = false;
+
+	LRESULT CALLBACK FakeNeoChat(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
+		UINT_PTR, DWORD_PTR)
+	{
+		if (message == NeoChatFlushMessage)
+		{
+			NeoChatSent.insert(NeoChatSent.end(), NeoChatQueue.begin(), NeoChatQueue.end());
+			NeoChatQueue.clear();
+			return 0;
+		}
+		return ::DefSubclassProc(window, message, wParam, lParam);
+	}
+
 	bool Progress()
 	{
 		const auto state = Adapter::Poll(TestOwner);
 		if (state != Adapter::SubmissionStatus::Confirmed)
 			return false;
+		ConfirmedBeforeSent = ConfirmedBeforeSent || !NeoChatQueue.empty();
 		++Completed;
 		if (--Remaining > 0)
 			FollowupFailed = !Adapter::Begin(TestOwner, ".test next", nullptr, Progress);
@@ -55,6 +76,14 @@ namespace
 			::MsgWaitForMultipleObjects(0, nullptr, FALSE, 5, QS_ALLINPUT);
 		} while (::GetTickCount64() < end);
 	}
+}
+
+bool VsmrNeoChat::Submit(const std::string& command)
+{
+	if (NeoChatWindow == nullptr)
+		return false;
+	NeoChatQueue.push_back(command);
+	return ::PostMessageA(NeoChatWindow, NeoChatFlushMessage, 0, 0) != FALSE;
 }
 
 void RunCommandLineWindowTests(std::vector<std::string>& failures)
@@ -104,7 +133,9 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 
 	// NeoChat hides EuroScope's command bar: the hidden command edit (ID 1003)
 	// still receives the command, and a pending mirrored command is never replaced.
-	::ShowWindow(edit, SW_HIDE);
+	// Leave the other edit visible in the bottom strip, as a competing
+	// input from another plug-in. It must not be used in place of ID 1003.
+	::SetWindowTextA(edit, "unrelated draft");
 	HWND hiddenEdit = ::CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
 		10, 560, 700, 24, host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1003)),
 		::GetModuleHandle(nullptr), nullptr);
@@ -119,14 +150,58 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 		PumpFor(300);
 		check(Completed == 1 && EnterCount == 1 && !Adapter::IsBusy(),
 			"hidden command edit runs the command once");
+		char text[32] = {};
+		::GetWindowTextA(edit, text, static_cast<int>(sizeof(text)));
+		check(std::string(text) == "unrelated draft", "other visible inputs keep their text");
+		::SetWindowTextA(edit, "");
+		check(Adapter::Begin(Adapter::Owner::Vsid, ".vsid area LFPG OFF", nullptr, Progress),
+			"begin interrupted LFPG command");
+		::SetWindowTextA(hiddenEdit, ".different");
+		check(Adapter::Poll(Adapter::Owner::Vsid) == Adapter::SubmissionStatus::Ambiguous && !Adapter::IsBusy(),
+			"replaced command is not confirmed or left busy");
+		::GetWindowTextA(hiddenEdit, text, static_cast<int>(sizeof(text)));
+		check(std::string(text) == ".different", "uncertain delivery leaves the replacement text intact");
+		::SetWindowTextA(hiddenEdit, "");
+		PumpFor(50);
+		::EnableWindow(hiddenEdit, FALSE);
+		check(!Adapter::Begin(Adapter::Owner::Vsid, ".vsid area LFPG OFF", nullptr, Progress),
+			"disabled host command line cannot redirect vSID commands to a different edit");
+		::EnableWindow(hiddenEdit, TRUE);
 		::SetWindowTextA(hiddenEdit, ".contactme");
 		std::string error;
 		check(!Adapter::Begin(Adapter::Owner::Cdm, ".test hidden", &error, Progress) &&
 			error.find("NeoChat") != std::string::npos,
 			"pending NeoChat mirrored command is never overwritten");
-		char text[32] = {};
 		::GetWindowTextA(hiddenEdit, text, static_cast<int>(sizeof(text)));
 		check(std::string(text) == ".contactme", "mirrored command left untouched");
+
+		// NeoChat API version 4 submits the commands: same completion and ordering,
+		// without touching the command edit, even with a pending command there.
+		::SetWindowSubclass(host, FakeNeoChat, 2, 0);
+		NeoChatWindow = host;
+		TestOwner = Adapter::Owner::Vsid;
+		Completed = 0; Remaining = 3; EnterCount = 0; FollowupFailed = false;
+		check(Adapter::Begin(Adapter::Owner::Vsid, ".test first", nullptr, Progress),
+			"NeoChat submits despite a pending mirrored command");
+		check(Adapter::Poll(Adapter::Owner::Vsid) == Adapter::SubmissionStatus::Pending,
+			"queued NeoChat command is not confirmed early");
+		check(!Adapter::Begin(Adapter::Owner::Cdm, ".test busy", nullptr, Progress),
+			"one NeoChat submission at a time");
+		PumpFor(600);
+		check(Completed == 3 && !FollowupFailed && !ConfirmedBeforeSent && !Adapter::IsBusy() &&
+			NeoChatSent == std::vector<std::string>({ ".test first", ".test next", ".test next" }),
+			"NeoChat command sequence completes in order without duplicates");
+		::GetWindowTextA(hiddenEdit, text, static_cast<int>(sizeof(text)));
+		check(EnterCount == 0 && std::string(text) == ".contactme",
+			"NeoChat submission leaves the command edit untouched");
+
+		check(Adapter::Begin(Adapter::Owner::Vsid, ".test cancel", nullptr, Progress),
+			"start NeoChat cancellation test");
+		Adapter::Cancel(Adapter::Owner::Vsid);
+		PumpFor(100);
+		check(Completed == 3 && !Adapter::IsBusy(), "cancelled NeoChat submission reports nothing");
+		NeoChatWindow = nullptr;
+		::RemoveWindowSubclass(host, FakeNeoChat, 2);
 		TestOwner = Adapter::Owner::Vsid;
 	}
 	::DestroyWindow(host);

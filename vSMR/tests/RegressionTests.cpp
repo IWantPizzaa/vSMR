@@ -1853,6 +1853,23 @@ void TestRunwayVisibilityRules(const std::filesystem::path& repositoryRoot)
 void TestWeatherInsetLayout()
 {
 	using namespace VsmrWeatherInset;
+	std::set<std::string> otherStations;
+	std::vector<std::string> candidates;
+	SwitchFirStation(otherStations, "EGKK", false, "LFPG");
+	SwitchFirStation(otherStations, "LFPG", true, "lfpo");
+	AppendFirStations(candidates, otherStations, "LFPO", true);
+	Expect(NormalizeStations(candidates) == std::vector<std::string>({"LFPG", "LFPO"}),
+		"FIR groups Weather selections without an AVISO screen or the startup sentinel");
+	AppendFirStations(candidates, {}, "LFBO", true);
+	candidates.push_back("LFPG");
+	Expect(NormalizeStations(candidates) == std::vector<std::string>({"LFBO", "LFPG", "LFPO"}),
+		"FIR and AVISO screens share weather stations without duplicates");
+	SwitchFirStation(otherStations, "LFPO", true, "LFPG");
+	candidates.clear();
+	AppendFirStations(candidates, otherStations, "LFPG", false);
+	Expect(candidates == std::vector<std::string>({"LFPO"}), "closing FIR Weather removes just the current station");
+	SwitchFirStation(otherStations, "LFPG", false, "LFPO");
+	Expect(otherStations.empty(), "closed FIR selections stay closed after switching");
 	Expect(NormalizeStations({"lfpg", "LFPO", "LFPG", "", "LFPN"}) == std::vector<std::string>({"LFPG", "LFPN", "LFPO"}), "open AVISO weather stations are normalized, sorted and deduplicated");
 	Expect(ResolveLayout(306, 175, 1).detail == Detail::Full, "single station automatically retains wind rose when it fits");
 	Expect(ResolveLayout(240, 175, 1).detail == Detail::Compact, "narrow weather window automatically removes only rose");
@@ -2212,6 +2229,10 @@ void TestProxyProcesses(const std::filesystem::path& repositoryRoot)
 	mutex.Unlock();
 	{
 		ProxySessionChannel bridge;
+		bool success = true;
+		std::string proxyError;
+		Expect(bridge.Result(1, success, proxyError) && !success && !proxyError.empty(),
+			"A lost proxy channel releases pending vSID controls with a warning");
 		Expect(bridge.Open(identity) && bridge.Publish(R"({"callsigns":["TEST123"],"providers":{"vsid":{"major":1,"minor":1,"fields":{"sid":{"TEST123":"BUB6B"},"automode":{"":"LFPG=1;"}}},"com.viffsys.cdm":{"major":1,"minor":0,"fields":{"tobt":{"TEST123":742}}}}})"), "Primary publishes companion fields without credentials or SDK pointers");
 		Expect(spawn(identity, L"bridge-read", child), "Secondary companion reader process starts");
 		ProxySessionChannel::Command request; bool taken = false;

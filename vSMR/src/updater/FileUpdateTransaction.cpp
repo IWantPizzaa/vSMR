@@ -167,21 +167,42 @@ namespace vsmr::updater::files
 
     bool SafePath(const fs::path& root, const fs::path& path)
     {
+        static const bool wine = [] {
+            const auto ntdll = ::GetModuleHandleW(L"ntdll.dll");
+            return ntdll && ::GetProcAddress(ntdll, "wine_get_version") != nullptr;
+        }();
+        return detail::CheckPath(root, path, wine, [](const wchar_t* name) { return ::GetFileAttributesW(name); });
+    }
+
+    bool detail::CheckPath(const fs::path& root, const fs::path& path, bool wine, AttributeReader readAttributes)
+    {
         if (!root.is_absolute() || !path.is_absolute()) return false;
+        for (const auto& part : path) if (part == L"..") return false;
+        auto install = root.lexically_normal();
+        if (!install.has_filename()) install = install.parent_path();
         const auto normalized = path.lexically_normal();
-        const auto relative = normalized.lexically_relative(root.lexically_normal());
+        const auto relative = normalized.lexically_relative(install);
         if (relative.empty() || relative.is_absolute()) return false;
         for (const auto& part : relative) if (part == L"..") return false;
-        // Do not follow a junction/symlink either at the installation root or below it.
-        fs::path current = root.root_path();
+        // Wine maps user folders such as Documents to Unix directories above
+        // the loaded plug-in. Never allow a link at the install root or inside
+        // it, including vSMR_Data, staging, rollback and payload destinations.
+        fs::path current = install.root_path();
+        bool aboveInstall = current != install;
         for (const auto& part : normalized.relative_path())
         {
             current /= part;
-            const DWORD attributes = ::GetFileAttributesW(current.c_str());
-            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
-            if (attributes == INVALID_FILE_ATTRIBUTES && ::GetLastError() != ERROR_FILE_NOT_FOUND && ::GetLastError() != ERROR_PATH_NOT_FOUND) return false;
+            if (current == install) aboveInstall = false;
+            const DWORD attributes = readAttributes(current.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+            {
+                const DWORD error = ::GetLastError();
+                if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return false;
+            }
+            else if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                !(wine && aboveInstall && (attributes & FILE_ATTRIBUTE_DIRECTORY))) return false;
         }
-        return true;
+        return !aboveInstall;
     }
 
     bool ParseManifest(const std::string& json, Manifest& manifest, std::string& error)

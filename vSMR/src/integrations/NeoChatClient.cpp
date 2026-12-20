@@ -8,20 +8,30 @@ namespace
 	// Resolved on every use, never cached: NeoChat may be unloaded at any time,
 	// which would leave a cached pointer aiming at freed memory.
 	template <typename Fn>
-	Fn Resolve(const char* name)
+	Fn Resolve(const char* name, int minimumVersion = 1)
 	{
 		const HMODULE neochat = ::GetModuleHandleA("NeoChat.dll");
 		if (neochat == nullptr)
 			return nullptr;
 		const auto version = reinterpret_cast<NeoChat_GetApiVersion_t>(
 			::GetProcAddress(neochat, "NeoChat_GetApiVersion"));
-		if (version == nullptr || version() < 1)
+		if (version == nullptr || version() < minimumVersion)
 			return nullptr;
 		return reinterpret_cast<Fn>(::GetProcAddress(neochat, name));
 	}
 
 	HMODULE RegisteredWith = nullptr;
 	int CallsSinceRegister = 0;
+}
+
+bool VsmrNeoChat::Submit(const std::string& command)
+{
+	const auto submit = Resolve<NeoChat_SubmitText_t>("NeoChat_SubmitText", 4);
+	if (submit == nullptr)
+		return false;
+	// EuroScope strings are ANSI, NeoChat takes UTF-8.
+	const CW2A utf8(CA2W(command.c_str()), CP_UTF8);
+	return submit(utf8) == NEOCHAT_OK;
 }
 
 const std::vector<const char*>& VsmrNeoChat::Commands()

@@ -355,6 +355,8 @@ void RunPluginBridgePollingTests(std::vector<std::string>& failures)
 	state = VsmrVsid::GetInterfaceState("LFPG");
 	check(!state.lastSubmittedLfpgTaxiMode && !state.commandLineBusy && SubmittedCommands.size() == beforeAmbiguous,
 		"ambiguous area delivery aborts without retrying toggles or claiming a selection");
+	check(!VsmrVsid::TakeTaxiWarning().empty() && VsmrVsid::TakeTaxiWarning().empty(),
+		"uncertain LFPG delivery produces one warning on the host callback");
 	check(VsmrVsid::SubmitCommand(VsmrVsid::CommandAction::LfpgMinimumTaxiing, "LFPG", error), "start failed-followup test");
 	AcceptCommand = false;
 	completeCommand();
@@ -451,6 +453,7 @@ void RunPluginBridgePollingTests(std::vector<std::string>& failures)
 	check(!VsmrVsid::GetInterfaceState("LFPG").paris, "deactivation clears the Paris selection");
 	// Generic upstream schema: all regional interpretation stays in vSMR.
 	VsmrVsid::Shutdown();
+	VsmrVsid::SetUiRefreshCallback([] { ++UiRefreshes; });
 	Providers["vsid"] = 1U;
 	Published[4].declared = false;
 	Published.back().declared = false;
@@ -470,6 +473,29 @@ void RunPluginBridgePollingTests(std::vector<std::string>& failures)
 		"generic LFPB has linked/unlinked publication and controls");
 	check(VsmrVsid::GetInterfaceState("LFPG").lfpgTaxiMode == VsmrVsid::LfpgTaxiMode::MinimumTaxiing,
 		"generic LFPG areas determine taxi selection");
+	{
+		using Mode = VsmrVsid::LfpgTaxiMode;
+		using Confirmation = VsmrVsid::TaxiConfirmation;
+		const Confirmation confirmation{ Mode::GroundCrossing, 1000 };
+		check(confirmation.Observe(Mode::MinimumTaxiing, 5999) == Confirmation::Result::Waiting &&
+			confirmation.Observe(std::nullopt, 6000) == Confirmation::Result::TimedOut &&
+			confirmation.Observe(Mode::GroundCrossing, 6000) == Confirmation::Result::Applied,
+			"live confirmation allows delayed publication but bounds stale or missing area state");
+		const auto beforeGroundCrossing = SubmittedCommands.size();
+		check(VsmrVsid::SubmitCommand(VsmrVsid::CommandAction::LfpgGroundCrossing, "LFPG", error),
+			"request Ground Crossing while live LFPG areas are active");
+		completeQuickly();
+		state = VsmrVsid::GetInterfaceState("LFPG");
+		check(!state.lastSubmittedLfpgTaxiMode && state.lfpgTaxiMode == Mode::MinimumTaxiing && !state.commandLineBusy,
+			"transport completion alone cannot confirm Ground Crossing or block the next click");
+		Published[areasIndex].text = R"({"LFPG":{"NORTH":false,"SOUTH":false}})";
+		// Even a missed revision notification must not keep the old selection.
+		poll();
+		state = VsmrVsid::GetInterfaceState("LFPG");
+		check(state.lfpgTaxiMode == Mode::GroundCrossing && state.lastSubmittedLfpgTaxiMode == Mode::GroundCrossing &&
+			SubmittedCommands.size() == beforeGroundCrossing + 1 && VsmrVsid::TakeTaxiWarning().empty(),
+			"live LFPG areas confirm the change without repeated commands");
+	}
 	check(!VsmrVsid::SubmitCommand(VsmrVsid::CommandAction::ResumeAutoConfiguration, "LFOB", error),
 		"auto resume is unavailable without a manual override");
 	check(VsmrVsid::SubmitCommand(VsmrVsid::CommandAction::BeauvaisWest, "LFOB", error) && SubmittedCommand == ".vsid rules LFOB PGEAST=off",

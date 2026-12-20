@@ -45,6 +45,7 @@ public:
         if (data_) ::UnmapViewOfFile(data_);
         if (mapping_) ::CloseHandle(mapping_);
         data_ = nullptr; mapping_ = nullptr; identity_.clear(); purpose_.clear();
+        submittedId_ = 0;
         lock_.Close(); publisher_.Close();
     }
     bool Active() const { return data_ && !identity_.empty(); }
@@ -89,6 +90,8 @@ public:
         id = ++data_->nextCommand;
         data_->commandId = id; data_->sender = ::GetCurrentProcessId(); data_->action = action;
         strcpy_s(data_->airport, airport.c_str()); data_->commandTime = ::GetTickCount64(); data_->commandState = 1;
+        submittedId_ = id;
+        submittedAt_ = data_->commandTime;
         return true;
     }
     bool Take(Command& command)
@@ -113,7 +116,14 @@ public:
     }
     bool Result(std::uint64_t id, bool& success, std::string& error)
     {
-        if (!Active() || !lock_.Lock()) return false;
+        // A closed channel or an unavailable shared mutex must not leave the
+        // local vSID/CDM controls disabled indefinitely. Never resend on timeout.
+        if (!Active() || id != submittedId_ || !lock_.Lock()) {
+            if (Active() && id == submittedId_ && ::GetTickCount64() - submittedAt_ < FreshnessMs) return false;
+            success = false;
+            error = "Proxy confirmation unavailable. Check the current state before retrying.";
+            return true;
+        }
         VsmrProcessSync::ScopedUnlock unlock(lock_);
         if (data_->commandId != id || data_->sender != ::GetCurrentProcessId()) {
             success = false; error = "Proxy command result unavailable; verify vSID state. Command was not retried."; return true;
@@ -143,6 +153,7 @@ private:
         char airport[5]{}, error[256]{}, payload[MaximumPayload]{};
     };
     std::wstring identity_, purpose_;
+    std::uint64_t submittedId_ = 0, submittedAt_ = 0;
     HANDLE mapping_ = nullptr;
     Shared* data_ = nullptr;
     VsmrProcessSync::Mutex lock_, publisher_;

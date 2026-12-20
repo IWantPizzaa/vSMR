@@ -146,6 +146,30 @@ std::vector<std::string> RunFileUpdateTests()
     const auto check = [&](bool condition, const std::string& label) { if (!condition) failures.push_back("file updater: " + label); };
     try
     {
+        {
+            const fs::path root = L"C:/users/pilot/Documents/EuroScope/Plugins/vSMR";
+            const auto staging = fu::UpdateRoot(root);
+            const auto mapped = [](const wchar_t* path) -> DWORD {
+                const auto name = fs::path(path).filename();
+                if (name == L"denied") { ::SetLastError(ERROR_ACCESS_DENIED); return INVALID_FILE_ATTRIBUTES; }
+                if (name == L"Documents" || name == L"junction")
+                    return FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+                return FILE_ATTRIBUTE_DIRECTORY;
+            };
+            const auto probe = [&](const fs::path& base, const fs::path& target, bool wine = true) {
+                return fu::detail::CheckPath(base, target, wine, mapped);
+            };
+            check(probe(root, staging) && probe(root / L"", staging / L"new/vSMR.dll"),
+                "Wine accepts mapped Documents above the installation");
+            check(!probe(root, staging, false), "native Windows still rejects a junction above the installation");
+            const auto linked = root.parent_path() / L"junction";
+            check(!probe(linked, fu::UpdateRoot(linked)) && !probe(linked / L"", fu::UpdateRoot(linked)),
+                "Wine rejects a linked install root even with a trailing separator");
+            check(!probe(root, root / L"junction/.update") && !probe(root, staging / L"junction/file") &&
+                !probe(root, staging / L"denied") && !probe(root, root / L"../outside") &&
+                !probe(root, root.parent_path() / L"vSMR2/file"),
+                "Wine rejects descendant links, unreadable components and traversal");
+        }
         for (const auto* path : { "../config.json", "vSMR_Data/config.json", "vSMR_Data/CONFIG.JSON", "vSMR_Data/UserData/mine.json",
             "vSMR_Data/UpdateBaselines/default.json", "vSMR_Data/profiles.json", "vSMR_Data/vSMR_Profiles.json", "vSMR_Data/version.json",
             "vSMR_Data/.update/journal.json", "vSMR_Data/logs/log.txt", "vSMR_Data/AVISO/LFPG.geojson.bak", "vSMR_Data/Runtime/con.dll",

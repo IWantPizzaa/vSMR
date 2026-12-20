@@ -22,7 +22,7 @@
 #ifndef NEOCHAT_API_H
 #define NEOCHAT_API_H
 
-#define NEOCHAT_API_VERSION 3   // 2: NeoChat_SetInputText; 3: window visibility, unread count, mark all read
+#define NEOCHAT_API_VERSION 4   // 2: NeoChat_SetInputText; 3: window visibility, unread count, mark all read; 4: NeoChat_SubmitText
 
 // Return codes
 #define NEOCHAT_OK              0
@@ -90,6 +90,13 @@ typedef int (__cdecl *NeoChat_GetUnreadCount_t)(void);
 
 // (API version 3) Marks every message of every tab read (tabs stop blinking).
 typedef int (__cdecl *NeoChat_MarkAllRead_t)(void);
+
+// (API version 4) Sends a dot-command line (UTF-8) through EuroScope, as if typed and sent by the user, e.g.
+// ".msg AFR123 HELLO". Unlike NeoChat_SetInputText there is nothing to review: use it only for what the user
+// just asked to send. NeoChat's input box, active tab and keyboard focus are left untouched.
+// `text` must be a single line starting with '.', else NEOCHAT_ERR_ARGUMENT.
+// NEOCHAT_OK means queued: the line is sent right after the current plugin callback returns, in call order.
+typedef int (__cdecl *NeoChat_SubmitText_t)(const char* text);
 
 #ifdef __cplusplus
 }
