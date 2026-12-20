@@ -271,7 +271,8 @@ namespace VsmrPinede
 		case 404: return reason.empty() ? "No open PDC request for this aircraft." : reason + ".";
 		case 409: return reason.empty() ? "Another controller is handling this request." : reason + ".";
 		case 502: return "PINEDE could not deliver the message to the aircraft. Try again.";
-		case 503: return "PINEDE cannot check the PDC key right now. Try again shortly.";
+		// Sent when the key check itself failed: a malformed key, or a real outage
+		case 503: return "PINEDE could not verify the PDC key. Check it in the runtime menu; if it is correct, try again shortly.";
 		default:
 			return "PINEDE answered " + std::to_string(status) + (reason.empty() ? "." : ": " + reason);
 		}

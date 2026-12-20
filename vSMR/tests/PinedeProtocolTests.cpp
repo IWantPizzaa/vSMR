@@ -255,6 +255,8 @@ std::vector<std::string> RunPinedeProtocolTests()
 		"PINEDE: an unreachable server is reported as such", failures);
 	Check(DescribeFailure(true, 401, "").find("PDC key") != std::string::npos,
 		"PINEDE: a refused key points at the key", failures);
+	Check(DescribeFailure(true, 503, "").find("Check it in the runtime menu") != std::string::npos,
+		"PINEDE: a key that could not be verified asks to check the key", failures);
 	Check(DescribeFailure(true, 409, R"({"message":"Handled by LFPG_N_GND","statusCode":409})") == "Handled by LFPG_N_GND.",
 		"PINEDE: a conflict shows PINEDE's reason", failures);
 	Check(DescribeFailure(true, 400, R"({"message":"Clearance not sent: SID, SQUAWK missing","statusCode":400})") == "Clearance not sent: SID, SQUAWK missing.",

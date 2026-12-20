@@ -2,7 +2,8 @@
 
 ## [Unreleased]
 
-- Send CDM and vSID button commands through NeoChat when it supports it (NeoChat API version 4), so the buttons also work while a dot-command is pending in NeoChat. Older NeoChat versions and EuroScope alone keep the current behaviour.
+- Send CDM and vSID commands through NeoChat API v4 when available, even with a pending dot-command. Older versions keep using the EuroScope command line (#58).
+- Suggest checking the PDC key when PINEDE cannot verify it (#60).
 
 ## [2.0.8] - 2026-12-15
 
