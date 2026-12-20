@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Say that the PDC key may need correcting when PINEDE cannot verify it, instead of only asking to try again.
+
 ## [2.0.8] - 2026-12-15
 
 - Fix loading a selected local AVISO GeoJSON through the Control Center (#54).
