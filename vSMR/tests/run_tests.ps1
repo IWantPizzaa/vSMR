@@ -4,6 +4,8 @@
 param(
     [string]$RepositoryRoot = "",
     [switch]$BrowserOnly,
+    [string]$ReplayDirectory = $env:VSMR_REPLAY_DIRECTORY,
+    [string]$PythonPath = "python",
     [string]$BuildOutputDirectory = ""
 )
 
@@ -61,6 +63,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "The generated Control Center bundle is stale."
 }
 
+& node (Join-Path $PSScriptRoot "test-smart-ground-airac.js")
+if ($LASTEXITCODE -ne 0) { throw "Smart Ground AIRAC validation failed." }
+
 & node (Join-Path $PSScriptRoot "test-smart-ground-alert-settings.js")
 if ($LASTEXITCODE -ne 0) {
     throw "Smart Ground alert settings regression tests failed."
@@ -87,6 +92,9 @@ if (-not (Test-Path -LiteralPath $nativeTests -PathType Leaf)) {
 & $nativeTests $RepositoryRoot
 if ($LASTEXITCODE -ne 0) {
     throw "Native regression tests failed with exit code $LASTEXITCODE."
+}
+if ($ReplayDirectory) {
+    & (Join-Path $PSScriptRoot "run_smart_ground_replays.ps1") -RepositoryRoot $RepositoryRoot -ReplayDirectory $ReplayDirectory -PythonPath $PythonPath
 }
 
 }
