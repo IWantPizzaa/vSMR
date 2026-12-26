@@ -59,7 +59,18 @@ int RunSmartGroundOfflineReplayTests(const std::filesystem::path& root)
     using namespace VsmrSmartGround;
     try {
         const auto cache = root / "smart-ground" / "tmp" / "replay-cache";
-        const auto metadata = ReadOfflineJson(cache / "replay-14.metadata.json");
+        // Cache numbers depend on the user's other recordings.
+        const auto inventory = ReadOfflineJson(cache / "inventory.json");
+        if (!inventory.HasMember("files") || !inventory["files"].IsArray()) throw std::runtime_error("Missing replay inventory");
+        std::filesystem::path recording;
+        for (const auto& source : inventory["files"].GetArray()) {
+            if (ReplayText(source, "fileName") != "PBN_09_04_26.txt") continue;
+            recording = ReplayText(source, "cache");
+            break;
+        }
+        if (recording != recording.filename() || recording.extension() != ".jsonl")
+            throw std::runtime_error("Missing or invalid PBN_09_04_26 cache entry");
+        const auto metadata = ReadOfflineJson(cache / recording.stem().concat(".metadata.json"));
         if (ReplayText(metadata, "fileName") != "PBN_09_04_26.txt" || !metadata.HasMember("targets") || !metadata["targets"].IsObject()) throw std::runtime_error("Wrong offline replay corpus");
         const auto references = ReadOfflineJson(root / "smart-ground" / "docs" / "replay-validation-results.json");
         if (!references.HasMember("comparedTracks") || !references["comparedTracks"].IsArray()) throw std::runtime_error("Missing replay track selection");
@@ -72,7 +83,7 @@ int RunSmartGroundOfflineReplayTests(const std::filesystem::path& root)
         Data data; data.Load((root / "vSMR" / "data" / "SmartGround").u8string());
         Engine engine; std::string error;
         if (!engine.Load((root / "vSMR" / "data" / "SmartGround").u8string(), error)) throw std::runtime_error(error);
-        std::ifstream input(cache / "replay-14.jsonl");
+        std::ifstream input(cache / recording);
         if (!input) throw std::runtime_error("Missing anonymized PBN_09_04_26 cache");
         std::map<std::string, Sample> previous;
         std::set<std::string> gateChecked, taxiChecked, arrivalChecked;
