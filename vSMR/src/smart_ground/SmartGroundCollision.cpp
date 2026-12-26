@@ -9,6 +9,7 @@ struct Box { double offset = 0.0, halfLength = 0.0, halfWidth = 0.0; };
 using Motion = PhysicalMotion;
 struct Forecast { std::string callsign; const Track* track = nullptr; std::vector<Box> boxes; std::vector<Motion> motions; double radius = 0.0, age = 0.0, horizon = 120.0; bool reliable = false; Point minimum{ Infinity, Infinity }, maximum{ -Infinity, -Infinity }; };
 struct Candidate { double time = Infinity; bool credible = false, contactNow = false; };
+constexpr double LiveConflictAge = 7.0;
 
 void AddMotion(Forecast& forecast, const Motion& motion)
 {
@@ -19,9 +20,9 @@ void AddMotion(Forecast& forecast, const Motion& motion)
     forecast.motions.push_back(motion);
 }
 
-Forecast Predict(const Data& data, const std::string& callsign, const Track& track, double now)
+Forecast Predict(const Data& data, const std::string& callsign, const Track& track, double age)
 {
-    Forecast f; f.callsign = callsign; f.track = &track; f.age = (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds;
+    Forecast f; f.callsign = callsign; f.track = &track; f.age = age;
     const Profile profile = data.EffectiveProfile(track.context.profile); const bool primary = profile.typeCode == "A320" || profile.typeCode == "A388" || profile.typeCode == "B744" || profile.typeCode == "B748";
     const double l = profile.lengthMetres, w = profile.wingspanMetres;
     if (primary) {
@@ -29,25 +30,42 @@ Forecast Predict(const Data& data, const std::string& callsign, const Track& tra
         f.boxes = { { 0.0, l / 2.0, bodyWidth / 2.0 }, { -.025 * l, .295 * l, w / 2.0 }, { -.37 * l, .13 * l, .225 * w } };
     } else f.boxes = { { 0.0, l / 2.0, w / 2.0 } };
     for (const auto& box : f.boxes) f.radius = (std::max)(f.radius, std::hypot(std::abs(box.offset) + box.halfLength, box.halfWidth));
-    f.reliable = f.age <= 7.0 && track.match.valid && !track.match.ambiguous && !track.suspect;
-    f.horizon = f.age > 10.0 ? 5.0 : track.offTrack || track.instructionsNeedReview || track.path.empty() || !f.reliable ? 10.0 : 120.0;
+    f.reliable = f.age <= LiveConflictAge && track.match.valid && !track.match.ambiguous && !track.suspect;
+    if (track.pushing) {
+        // The nose and the outbound stand route are not pushback vectors.
+        // Only extrapolate measured displacement, briefly, from the report.
+        f.reliable = f.reliable && track.movementHeadingMeasured;
+        f.horizon = 5.0;
+        Point velocity{};
+        if (track.movementHeadingMeasured && f.age <= f.horizon && track.speed >= .5)
+            velocity = { track.speed * std::cos(track.movementHeading), track.speed * std::sin(track.movementHeading) };
+        AddMotion(f, { 0.0, f.horizon, track.raw, velocity, track.bodyHeading, 0.0 });
+        return f;
+    }
+    f.horizon = track.offTrack || track.instructionsNeedReview || track.path.empty() || !f.reliable ? 10.0 : 120.0;
     // A report at a holding point does not grant the following nominal route.
     // Measured motion may still be projected on its currently observed arc.
     const bool atLimit = !track.path.progressiveStop.empty() && !track.offTrack &&
         (track.holdingAtStop || track.progress >= track.path.distance - .1);
-    const bool onPath = !track.instructionsNeedReview && !track.path.empty() && track.match.routeIndex >= 0 && !track.offTrack && !track.suspect && !track.match.ambiguous && data.NextStop(track.path, track.context, track.progress) > track.progress + 1e-8;
     if (atLimit || track.speed < .5 || !track.match.valid || track.match.ambiguous || track.suspect) {
-        AddMotion(f, { 0.0, f.horizon, track.match.valid && !track.match.ambiguous ? track.match.p : track.raw, {}, track.bodyHeading, 0.0 }); return f;
+        // Matching to a taxiway can move a parked aircraft by up to 45 m.
+        // An uncertain branch is not evidence that the aircraft moved there.
+        AddMotion(f, { 0.0, f.horizon, track.raw, {}, track.bodyHeading, 0.0 });
+        return f;
     }
-    Path path;
-    double distance;
-    if (onPath) {
-        path = track.path;
-        distance = (std::min)(data.NextStop(path, track.context, track.progress), track.progress + track.speed * (std::min)(10.0, f.age));
-    } else { path.nodes = { track.match.from, track.match.to }; path.edges = { track.match.edge }; data.Rebuild(path); distance = (std::min)(path.distance, track.match.progress * path.distance + track.speed * (std::min)(10.0, f.age)); }
+    const bool assigned = !track.instructionsNeedReview && !track.path.empty() && track.match.routeIndex >= 0 && !track.offTrack;
+    const double limit = assigned ? data.NextStop(track.path, track.context, track.progress) : 0.0;
+    const bool onPath = assigned && limit > track.progress + 1e-8;
+    Path observed;
+    if (!onPath) {
+        observed.nodes = { track.match.from, track.match.to };
+        observed.edges = { track.match.edge };
+        data.Rebuild(observed);
+    }
+    const Path& path = onPath ? track.path : observed;
+    const double stop = onPath ? limit : path.distance;
+    const double distance = (std::min)(stop, (onPath ? track.progress : track.match.progress * path.distance) + track.speed * f.age);
     const Match current = data.PointAt(path, distance); if (!current.valid) { AddMotion(f, { 0, f.horizon, track.raw, {}, track.bodyHeading, 0 }); return f; }
-    if (f.age > 10.0) { AddMotion(f, { 0.0, f.horizon, current.p, {}, current.heading + Wrap(track.bodyHeading - track.match.heading), 0.0 }); return f; }
-    const double stop = onPath ? data.NextStop(path, track.context, track.progress) : path.distance;
     const double offset = Wrap(track.bodyHeading - track.match.heading); double previousBody = current.heading + offset;
     Point last = current.p; double lastTime = 0.0;
     for (std::size_t i = static_cast<std::size_t>(current.routeIndex); i < path.edges.size(); ++i) {
@@ -102,6 +120,68 @@ Candidate Encounter(const Forecast& a, const Forecast& b, double margin)
     }
     result.credible = a.reliable && b.reliable; return result;
 }
+
+// Consume a pair only when both targets have new reports. Asynchronous
+// callbacks may update one target several times before its peer reports.
+bool NewPairReports(CollisionState& state, const Forecast& a, const Forecast& b)
+{
+    const auto sequenceA = a.track->sample.sequence, sequenceB = b.track->sample.sequence;
+    if (state.hasReports && (sequenceA == state.sequenceA || sequenceB == state.sequenceB)) return false;
+    state.hasReports = true;
+    state.sequenceA = sequenceA;
+    state.sequenceB = sequenceB;
+    return true;
+}
+
+void ConfirmConflict(CollisionState& state, const Forecast& a, const Forecast& b, const Candidate& positive, double now)
+{
+    const bool liveContact = positive.contactNow && a.age <= LiveConflictAge && b.age <= LiveConflictAge;
+    const bool imminent = positive.credible && positive.time <= 15.0;
+    state.timeToConflict = positive.time;
+    state.critical = liveContact || imminent;
+    if (state.critical) state.active = true;
+    if (!NewPairReports(state, a, b)) return;
+    // Predictive evidence must span five seconds on both source clocks.
+    // A long gap between evaluations cannot bridge two unrelated encounters.
+    const double older = now - (std::max)(a.age, b.age);
+    if (state.positives == 0 || older - state.lastPositive > MaxConflictAgeSeconds) {
+        state.firstEvidence = now - (std::min)(a.age, b.age);
+        state.positives = 0;
+    }
+    state.lastPositive = older;
+    state.negatives = 0;
+    if (++state.positives >= 2 && older - state.firstEvidence >= 5.0) state.active = true;
+}
+
+void CheckSeparation(CollisionState& state, const Forecast& a, const Forecast& b, double now)
+{
+    if (!NewPairReports(state, a, b)) return;
+    state.positives = 0;
+    if (std::isfinite(Encounter(a, b, 5.0).time)) {
+        state.negatives = 0;
+        return;
+    }
+    if (state.negatives == 0) state.clearStart = now - (std::min)(a.age, b.age);
+    if (++state.negatives >= 2 && now - (std::max)(a.age, b.age) - state.clearStart >= 5.0) state.active = false;
+}
+
+struct ConflictChoice
+{
+    const std::string* peer = nullptr;
+    bool critical = false;
+    double time = Infinity;
+
+    void Consider(const std::string& callsign, const CollisionState& state)
+    {
+        // A retained warning waiting for separation has infinite TTC.
+        // Use the callsign only to resolve an otherwise identical risk.
+        if (peer && (critical != state.critical ? critical :
+            time != state.timeToConflict ? time < state.timeToConflict : *peer < callsign)) return;
+        peer = &callsign;
+        critical = state.critical;
+        time = state.timeToConflict;
+    }
+};
 }
 
 double SweptEnvelopeProximity(const Profile& first, const std::vector<PhysicalMotion>& a, const Profile& second, const std::vector<PhysicalMotion>& b, double margin)
@@ -121,41 +201,74 @@ double SweptEnvelopeProximity(const Profile& first, const std::vector<PhysicalMo
 
 void Engine::Impl::EvaluateCollisions(double now)
 {
-    std::vector<Forecast> forecasts; forecasts.reserve(tracks.size());
+    std::vector<Forecast> forecasts;
+    forecasts.reserve(tracks.size());
     for (auto& target : tracks) {
-        target.second.collision = false; target.second.critical = false; target.second.collisionWith.clear(); target.second.collisionMessage.clear();
-        if (!target.second.hasSample || now - target.second.sample.receivedAt + target.second.sample.reportedAgeSeconds > 20.0) continue;
-        forecasts.push_back(Predict(data, target.first, target.second, now));
+        auto& track = target.second;
+        track.collision = track.critical = false;
+        track.collisionWith.clear();
+        track.collisionMessage.clear();
+        if (!track.hasSample) continue;
+        const double age = (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds;
+        if (age <= MaxConflictAgeSeconds) forecasts.push_back(Predict(data, target.first, track, age));
     }
-    std::sort(forecasts.begin(), forecasts.end(), [](const Forecast& a, const Forecast& b) { return a.callsign < b.callsign; });
-    std::unordered_set<std::string> visited;
-    for (std::size_t i = 0; i < forecasts.size(); ++i) for (std::size_t j = i + 1; j < forecasts.size(); ++j) {
-        const auto& a = forecasts[i]; const auto& b = forecasts[j]; const std::string key = a.callsign + "|" + b.callsign;
-        const Candidate positive = Encounter(a, b, 2.0); auto found = pairs.find(key);
-        if (!std::isfinite(positive.time) && found == pairs.end()) continue;
-        visited.insert(key);
-        if (found == pairs.end()) { CollisionState state; state.first = a.callsign; state.second = b.callsign; state.firstEvidence = now; found = pairs.emplace(key, std::move(state)).first; }
-        auto& state = found->second;
-        const double sourceAt = (std::max)(a.track->sample.receivedAt, b.track->sample.receivedAt);
-        const bool fresh = !state.hasReports || state.sequenceA != a.track->sample.sequence || state.sequenceB != b.track->sample.sequence;
-        if (fresh) { state.hasReports = true; state.sequenceA = a.track->sample.sequence; state.sequenceB = b.track->sample.sequence; }
-        if (std::isfinite(positive.time)) {
-            if (fresh) { if (state.positives == 0) state.firstEvidence = sourceAt; state.positives++; state.lastPositive = sourceAt; state.negatives = 0; }
-            const bool urgent = positive.credible && positive.time <= 15.0;
-            if (urgent || positive.contactNow && a.age <= 7.0 && b.age <= 7.0 || state.positives >= 2 && sourceAt - state.firstEvidence >= 5.0) state.active = true;
-            state.critical = state.active && urgent; state.timeToConflict = positive.time;
-        } else {
-            const Candidate release = Encounter(a, b, 5.0);
-            if (!std::isfinite(release.time) && fresh) { if (state.negatives == 0) state.clearStart = sourceAt; state.negatives++; if (state.negatives >= 2 && sourceAt - state.clearStart >= 5.0) state.active = false; }
-            state.critical = false;
+    if (forecasts.size() < 2) { pairs.clear(); return; }
+
+    // Only overlapping swept extents need a narrow-phase check. Keep the
+    // pair key in callsign order even when the aircraft exchange sides.
+    std::sort(forecasts.begin(), forecasts.end(), [](const Forecast& a, const Forecast& b) {
+        return a.minimum.x < b.minimum.x;
+    });
+    for (auto& entry : pairs) {
+        entry.second.timeToConflict = Infinity;
+        entry.second.critical = false;
+    }
+    for (std::size_t i = 0; i < forecasts.size(); ++i) {
+        const auto& left = forecasts[i];
+        for (std::size_t j = i + 1; j < forecasts.size(); ++j) {
+            const auto& right = forecasts[j];
+            if (right.minimum.x > left.maximum.x) break;
+            if (right.minimum.y > left.maximum.y || left.minimum.y > right.maximum.y) continue;
+            const auto& a = left.callsign < right.callsign ? left : right;
+            const auto& b = left.callsign < right.callsign ? right : left;
+            const auto positive = Encounter(a, b, 2.0);
+            if (!std::isfinite(positive.time)) continue;
+            auto& state = pairs[a.callsign + "|" + b.callsign];
+            if (!state.hasReports) { state.first = a.callsign; state.second = b.callsign; }
+            ConfirmConflict(state, a, b, positive, now);
+        }
+    }
+    if (pairs.empty()) return;
+
+    // Revisit retained pairs even after they leave the sweep. A missing
+    // report retires the pair immediately, without a new separation vote.
+    std::unordered_map<std::string, std::size_t> index;
+    index.reserve(forecasts.size());
+    for (std::size_t i = 0; i < forecasts.size(); ++i) index.emplace(forecasts[i].callsign, i);
+    std::vector<ConflictChoice> choices(forecasts.size());
+    for (auto it = pairs.begin(); it != pairs.end();) {
+        auto& state = it->second;
+        const auto a = index.find(state.first), b = index.find(state.second);
+        if (a == index.end() || b == index.end()) { it = pairs.erase(it); continue; }
+        if (!std::isfinite(state.timeToConflict)) {
+            if (state.active) CheckSeparation(state, forecasts[a->second], forecasts[b->second], now);
+            if (!state.active) { it = pairs.erase(it); continue; }
         }
         if (state.active) {
-            auto& first = tracks[state.first]; auto& second = tracks[state.second];
-            if (!first.collision || state.critical) { first.collision = true; first.critical = state.critical; first.collisionWith = state.second; first.collisionMessage = "Predicted airframe proximity with " + state.second; }
-            if (!second.collision || state.critical) { second.collision = true; second.critical = state.critical; second.collisionWith = state.first; second.collisionMessage = "Predicted airframe proximity with " + state.first; }
+            choices[a->second].Consider(state.second, state);
+            choices[b->second].Consider(state.first, state);
         }
+        ++it;
     }
-    for (auto it = pairs.begin(); it != pairs.end();) { if (!visited.count(it->first) || !it->second.active && now - it->second.lastPositive > 30.0) it = pairs.erase(it); else ++it; }
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+        const auto& selected = choices[i];
+        if (!selected.peer) continue;
+        auto& track = tracks.at(forecasts[i].callsign);
+        track.collision = true;
+        track.critical = selected.critical;
+        track.collisionWith = *selected.peer;
+        track.collisionMessage = "Predicted airframe proximity with " + *selected.peer;
+    }
 }
 
 void Engine::Advance(double now)

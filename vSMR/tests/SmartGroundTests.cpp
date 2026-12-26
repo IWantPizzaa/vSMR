@@ -155,6 +155,91 @@ std::vector<std::string> RunSmartGroundTests(const std::filesystem::path& root)
 
     Engine deviations;
     expect(deviations.Load(WriteTrackingFixture(root).u8string(), error), "load deterministic tracking fixture: " + error);
+    {
+        Engine traffic;
+        expect(traffic.Load(WriteTrackingFixture(root).u8string(), error), "load conflict tracking fixture");
+        const auto place = [&](const char* id, Point point, int t, double knots = 0.0, double age = 0.0,
+                               const Context* intent = nullptr) {
+            const auto geo = Geographic(point);
+            Sample report;
+            report.callsign = id; report.sessionId = "conflicts"; report.sequence = t;
+            report.receivedAt = t; report.reportedAgeSeconds = age;
+            report.latitude = geo.latitude; report.longitude = geo.longitude;
+            report.headingTrueDegrees = 90; report.groundSpeedKnots = knots; report.altitudeFeet = 350;
+            traffic.SetContext(id, intent ? *intent : physical);
+            expect(traffic.Observe(report), std::string("accept conflict position for ") + id);
+        };
+        // Both targets match the same point on edge AB. The actual aircraft
+        // are separated by 50 m, wider than the A320 envelope.
+        place("A", {50,25}, 100); place("B", {50,-25}, 100); traffic.Advance(100);
+        expect(!traffic.GetSnapshot("A", 100).collisionAlert, "stationary reports cannot collapse onto one centreline");
+        traffic.Clear();
+        place("A", {50,10}, 100); place("B", {50,-10}, 100); traffic.Advance(100);
+        expect(traffic.GetSnapshot("A", 100).collisionCritical, "actual parked overlap remains urgent");
+        place("A", {50,10}, 111);
+        const auto expired = traffic.GetSnapshot("A", 111);
+        expect(!expired.collisionAlert && expired.collisionWith.empty() && expired.collisionMessage.empty(),
+            "a stale opponent expires between prediction ticks");
+        traffic.Advance(111);
+        expect(!traffic.GetSnapshot("A", 111).collisionAlert, "a stale peer retires the active pair");
+        traffic.Clear();
+        place("A", {50,10}, 100); place("B", {50,-10}, 100, 0, 11); traffic.Advance(100);
+        place("A", {50,10}, 105); traffic.Advance(105);
+        expect(!traffic.GetSnapshot("A", 105).collisionAlert, "repeated callbacks cannot confirm a stale opponent");
+
+        // A is equidistant from AB and BU. The aircraft are inside the
+        // safety margin but do not physically overlap (37 m apart).
+        traffic.Clear();
+        place("A", {80,20}, 100); place("B", {80,-17}, 100); traffic.Advance(100);
+        expect(traffic.GetSnapshot("A", 100).dataQuality == "AMBIGUOUS", "junction ambiguity fixture");
+        place("A", {80,20}, 105); traffic.Advance(105);
+        expect(!traffic.GetSnapshot("A", 105).collisionAlert, "one-sided updates do not confirm a prediction");
+        place("B", {80,-17}, 106); traffic.Advance(106);
+        const auto caution = traffic.GetSnapshot("A", 106);
+        expect(caution.collisionAlert && !caution.collisionCritical, "two asynchronous paired reports confirm a caution");
+        place("B", {80,-11}, 107); traffic.Advance(107);
+        expect(traffic.GetSnapshot("A", 107).collisionCritical, "live contact bypasses the predictive vote at an ambiguous junction");
+        traffic.Clear();
+        for (int t : {100, 105, 110}) {
+            place("A", {80,20}, t);
+            place("B", {80, t == 105 ? -26.0 : -17.0}, t);
+            traffic.Advance(t);
+        }
+        expect(!traffic.GetSnapshot("A", 110).collisionAlert, "a separated report interrupts predictive evidence");
+
+        traffic.Clear();
+        Context pushing = physical;
+        pushing.configuration = "east"; pushing.standId = "A"; pushing.runway = "08L"; pushing.holdingPointId = "D";
+        place("PUSH", {0,0}, 100, 0, 0, &pushing);
+        expect(traffic.GetSnapshot("PUSH", 100).routeAvailable, "a nominal taxi route exists before pushback");
+        pushing.pushback = true;
+        for (int t : {105, 110}) {
+            place("PUSH", {0,0}, t, 5, 0, &pushing);
+            place("TAXI", {90,0}, t);
+            traffic.Advance(t);
+        }
+        const auto push = traffic.GetSnapshot("PUSH", 110);
+        expect(push.dataQuality == "PUSHBACK" && !push.collisionAlert,
+            "a push without measured direction cannot continue along an old departure route");
+        place("NEAR", {15,0}, 111);
+        traffic.Advance(111);
+        expect(traffic.GetSnapshot("PUSH", 111).collisionWith == "NEAR",
+            "pushback does not suppress nearby physical overlap");
+
+        // Two credible conflicts in the same ten-second forecast. The nearer
+        // aircraft must win independently of callsign and insertion order.
+        for (bool reverse : {false, true}) {
+            traffic.Clear();
+            const char* nearId = reverse ? "ZULU" : "ALFA";
+            place("OWN", {10,0}, 100, 10);
+            place(nearId, {55,0}, 100);
+            place(reverse ? "ALFA" : "ZULU", {95,0}, 100);
+            traffic.Advance(100);
+            const auto ranking = traffic.GetSnapshot("OWN", 100);
+            expect(ranking.collisionCritical && ranking.collisionWith == nearId,
+                "when two conflicts are urgent, show the earliest encounter");
+        }
+    }
     Context assigned; assigned.configuration = "east"; assigned.standId = "A"; assigned.runway = "08L"; assigned.holdingPointId = "D"; assigned.profile = physical.profile;
     deviations.SetContext("SGDEV", assigned);
     Sample observed; observed.callsign = "SGDEV"; observed.sessionId = "deviation"; observed.altitudeFeet = 350; observed.groundSpeedKnots = 10;
