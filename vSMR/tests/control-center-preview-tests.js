@@ -17,6 +17,10 @@ async function runPreviewTests(api, expect, { initial, outbound, waitFor }) {
   let before = latest();
   find('[data-profile-tab="tags"]').click();
   if (!await waitFor(() => latest() !== before, "Tags requests a native preview")) return;
+  const sgTokens = find('#tagTokenSelect optgroup[label="Smart Ground"]');
+  expect(sgTokens && ["sg_route", "sg_next", "sg_stop", "sg_hp", "sg_distance", "sg_eta", "sg_status", "sg_conflict"]
+    .every(token => sgTokens.querySelector(`option[value="${token}"]`)?.textContent.length > token.length),
+    "The tag editor lists Smart Ground tokens with explanatory labels");
   const tag = latest();
   reply(tag, "<img id=unsafeTag>");
   expect(find("#tagPreviewNormal").textContent === "<img id=unsafeTag>" && !find("#unsafeTag") &&

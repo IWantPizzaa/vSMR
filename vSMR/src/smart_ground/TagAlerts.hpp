@@ -7,6 +7,7 @@ namespace VsmrSmartGround
 {
 	inline constexpr const char* CollisionAlertSetting = "SG COLLISION";
 	inline constexpr const char* OffTrackAlertSetting = "OFF TRACK";
+	inline constexpr const char* StopAlertSetting = "STOP PASSED";
 
 	struct TagAlertState
 	{
@@ -46,7 +47,8 @@ namespace VsmrSmartGround
 		TagAlerts result;
 		if (!enabled) return result;
 		const bool showCollision = state.collision && inactive.count(CollisionAlertSetting) == 0;
-		const bool showOffTrack = state.offTrack && inactive.count(OffTrackAlertSetting) == 0;
+		const bool showStop = state.stopOverrun && inactive.count(StopAlertSetting) == 0;
+		const bool showOffTrack = state.offTrack && !state.stopOverrun && inactive.count(OffTrackAlertSetting) == 0;
 		if (showCollision)
 		{
 			result.text = "SG COLL";
@@ -56,17 +58,19 @@ namespace VsmrSmartGround
 			if (!other.empty()) result.tooltip += " with " + other;
 			result.warning = state.critical;
 		}
-		if (showOffTrack)
+		if (showOffTrack || showStop)
 		{
 			if (!result.text.empty()) result.text += " | ";
-			result.text += state.stopOverrun ? "STOP PASSED" : "OFF TRACK";
-			result.warning = result.warning || state.stopOverrun;
+			result.text += showStop ? StopAlertSetting : OffTrackAlertSetting;
+			result.warning = result.warning || showStop;
 			if (!result.tooltip.empty()) result.tooltip += "; ";
-			result.tooltip += "Smart Ground: confirmed deviation from the assigned taxi route";
+			result.tooltip += showStop ? "Smart Ground: assigned stop passed"
+				: "Smart Ground: confirmed deviation from the assigned taxi route";
 		}
 		// A shared engine reason can describe both conditions. Do not leak a
 		// disabled condition back into the tooltip of the still-visible one.
-		const bool reasonVisible = (!state.collision || showCollision) && (!state.offTrack || showOffTrack);
+		const bool reasonVisible = (!state.collision || showCollision) &&
+			(!(state.offTrack || state.stopOverrun) || showOffTrack || showStop);
 		if (!result.tooltip.empty() && !state.reason.empty() && reasonVisible)
 		{
 			result.tooltip += ". ";

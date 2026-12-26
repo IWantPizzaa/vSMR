@@ -781,7 +781,8 @@ namespace VsmrTagColorRules
 
 		bool IsRuleEffectField(std::string_view field)
 		{
-			return InNames(field, { "event_booking", "ready_startup", "released", "groundstatus", "holdingpoint",
+			return InNames(field, { "sg_route", "sg_next", "sg_stop", "sg_hp", "sg_distance", "sg_eta", "sg_status", "sg_conflict",
+				"event_booking", "ready_startup", "released", "groundstatus", "holdingpoint",
 				"flightlevel", "scratchpad", "clearance", "callsign", "systemid", "tendency", "uk_stand",
 				"vsid_cfl", "vsid_rwy", "vsid_sid", "sqerror", "actype", "arvrwy", "deprwy", "origin",
 				"remark", "sctype", "seprwy", "srvrwy", "aobt", "aort", "asat", "asid", "asrt", "atot",

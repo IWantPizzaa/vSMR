@@ -107,7 +107,8 @@ namespace
 
 	std::vector<VsmrTags::TextPart> CompileText(const std::string& text)
 	{
-		static constexpr std::string_view keys[] = { "event_booking", "ready_startup", "language", "released", "groundstatus", "holdingpoint", "flightlevel", "scratchpad", "clearance", "callsign", "systemid", "tendency", "uk_stand", "vsid_cfl", "vsid_rwy", "vsid_sid", "sqerror", "actype", "arvrwy", "deprwy", "origin", "remark", "sctype", "seprwy", "srvrwy", "aobt", "aort", "asat", "asid", "asrt", "atot", "ctot", "dest", "gate", "sate", "ssid", "tobt", "tsac", "tsat", "ttot", "wake", "ssr", "gs" };
+		static constexpr std::string_view keys[] = { "sg_route", "sg_next", "sg_stop", "sg_hp", "sg_distance", "sg_eta", "sg_status", "sg_conflict",
+			"event_booking", "ready_startup", "language", "released", "groundstatus", "holdingpoint", "flightlevel", "scratchpad", "clearance", "callsign", "systemid", "tendency", "uk_stand", "vsid_cfl", "vsid_rwy", "vsid_sid", "sqerror", "actype", "arvrwy", "deprwy", "origin", "remark", "sctype", "seprwy", "srvrwy", "aobt", "aort", "asat", "asid", "asrt", "atot", "ctot", "dest", "gate", "sate", "ssid", "tobt", "tsac", "tsat", "ttot", "wake", "ssr", "gs" };
 		std::vector<VsmrTags::TextPart> result;
 		std::string literal;
 		for (std::size_t offset = 0; offset < text.size();)
@@ -221,7 +222,8 @@ bool VsmrTags::UpdateTagVariant(const CompiledDefinition& definition,
 			else for (const auto& part : source.text)
 			{
 				const auto value = part.token ? target.tag.tokens.find(part.text) : target.tag.tokens.end();
-				element.text += value == target.tag.tokens.end() ? part.text : value->second;
+				if (value != target.tag.tokens.end()) element.text += value->second;
+				else if (!part.token || part.text.rfind("sg_", 0) != 0) element.text += part.text;
 			}
 			if (!detailed && ToLowerAsciiCopy(element.token) == "scratchpad" && element.text == "...") element.text.clear();
 			if (detailed && element.action == TAG_CITEM_HOLDINGPOINT && element.text.empty()) element.text = "HP";

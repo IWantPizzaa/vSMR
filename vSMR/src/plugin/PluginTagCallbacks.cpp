@@ -51,12 +51,12 @@ void CSMRPlugin::OnGetTagItem(
 		return;
 	}
 
-	if (ItemCode == TAG_ITEM_ROUTE)
+	if (ItemCode == TAG_ITEM_ROUTE || (ItemCode >= TAG_ITEM_SG_ROUTE && ItemCode <= TAG_ITEM_SG_CONFLICT))
 	{
 		if (pColorCode != nullptr) *pColorCode = TAG_COLOR_DEFAULT;
 		if (!VsmrSmartGroundBridge::IsEnabled())
 		{
-			strcpy_s(sItemString, 16, VsmrSmartGroundList::DisplayRoute("", false).c_str());
+			strcpy_s(sItemString, 16, "No Data");
 			return;
 		}
 		strcpy_s(sItemString, 16, " ");
@@ -64,13 +64,17 @@ void CSMRPlugin::OnGetTagItem(
 		const char* raw = FlightPlan.GetCallsign();
 		if (raw == nullptr || *raw == '\0') return;
 		const std::string callsign = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(raw));
-		const auto snapshot = VsmrSmartGround::Service().GetSnapshot(callsign, static_cast<double>(::GetTickCount64()) / 1000.0);
-		const std::string text = VsmrSmartGroundList::DisplayRoute(snapshot.taxiwayRoute);
+		using VsmrSmartGroundList::Field;
+		static_assert(TAG_ITEM_SG_CONFLICT - TAG_ITEM_SG_ROUTE == static_cast<int>(Field::Conflict));
+		const auto field = ItemCode == TAG_ITEM_ROUTE ? Field::Route : static_cast<Field>(ItemCode - TAG_ITEM_SG_ROUTE);
+		const auto snapshot = VsmrSmartGround::Service().GetListSnapshot(callsign, static_cast<double>(::GetTickCount64()) / 1000.0);
+		const auto text = VsmrSmartGroundList::Cell(snapshot, field);
 		strcpy_s(sItemString, 16, text.c_str());
-		if (snapshot.offTrackDeviation)
+		const bool conflict = field == Field::Conflict && snapshot.collisionAlert;
+		if (snapshot.stopOverrun || snapshot.offTrackDeviation || snapshot.instructionsNeedReview || conflict)
 		{
 			if (pColorCode != nullptr) *pColorCode = TAG_COLOR_RGB_DEFINED;
-			if (pRGB != nullptr) *pRGB = RGB(255, 215, 0);
+			if (pRGB != nullptr) *pRGB = snapshot.stopOverrun || (conflict && snapshot.collisionCritical) ? RGB(255, 80, 80) : RGB(255, 215, 0);
 		}
 		return;
 	}

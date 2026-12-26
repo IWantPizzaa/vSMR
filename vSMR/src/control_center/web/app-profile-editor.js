@@ -235,7 +235,8 @@
         <input class="tag-line-input" data-kind="detailed" data-line="${index}" type="text" value="${escapeHtml((detailed[index] || []).join(" "))}" spellcheck="false" ${inherits ? "disabled" : ""}>
       </div>`).join("");
     const tokenSelect = $("#tagTokenSelect");
-    tokenSelect.innerHTML = TAG_TOKENS.map(token => `<option value="${token}">${token}</option>`).join("");
+    tokenSelect.innerHTML = TAG_TOKENS.filter(token => !SG_TOKEN_LABELS[token]).map(token => `<option value="${token}">${token}</option>`).join("")
+      + '<optgroup label="Smart Ground">' + Object.entries(SG_TOKEN_LABELS).map(([token, label]) => `<option value="${token}">${token} — ${label}</option>`).join("") + '</optgroup>';
 
     const labels = activeProfile().labels ||= {};
     $("#tagRoundedCorners").checked = Boolean(labels.rounded_corners);

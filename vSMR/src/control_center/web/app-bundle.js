@@ -63,7 +63,17 @@
     },
     uncorrelated: { default: "background_on_ground_color" }
   };
-  const TAG_TOKENS = ["callsign", "actype", "sctype", "wake", "deprwy", "gs", "flightlevel", "tendency", "scratchpad", "holdingpoint", "language", "released", "remark", "asid", "vsid_sid", "vsid_rwy", "vsid_cfl", "ready_startup", "tobt", "tsat", "ttot", "ctot", "tsac", "asrt", "asat", "uk_stand", "sqerror", "groundstatus", "systemid"];
+  const SG_TOKEN_LABELS = {
+    sg_route: "Remaining route with stops and holding point",
+    sg_next: "Next taxiway",
+    sg_stop: "Next stop",
+    sg_hp: "Departure holding point",
+    sg_distance: "Metres to next stop or destination",
+    sg_eta: "Estimated time to next stop or destination (min:sec)",
+    sg_status: "Route status",
+    sg_conflict: "Conflicting aircraft"
+  };
+  const TAG_TOKENS = ["callsign", "actype", "sctype", "wake", "deprwy", "gs", "flightlevel", "tendency", "scratchpad", "holdingpoint", "language", "released", "remark", "asid", "vsid_sid", "vsid_rwy", "vsid_cfl", "ready_startup", "tobt", "tsat", "ttot", "ctot", "tsac", "asrt", "asat", "uk_stand", "sqerror", "groundstatus", "systemid", ...Object.keys(SG_TOKEN_LABELS)];
   const RULE_LIMITS = { depth: 8, nodes: 128, effects: 32, values: 128, rules: 256 };
   const RULE_FIELDS = [
     ...["tobt", "tsat", "ttot", "ctot", "tsac", "asrt", "asat"].map(token => ({
@@ -90,7 +100,7 @@
     ...["deice", "tobt_set_by", "flow_restriction", "ecfmp_restriction", "manual_ctot"]
       .map(token => ({ id: `cdm.${token}`, label: `CDM · ${humanize(token)}` }))
   ];
-  const RULE_EFFECT_FIELDS = ["event_booking", "ready_startup", "released", "groundstatus", "holdingpoint", "flightlevel", "scratchpad",
+  const RULE_EFFECT_FIELDS = [...Object.keys(SG_TOKEN_LABELS), "event_booking", "ready_startup", "released", "groundstatus", "holdingpoint", "flightlevel", "scratchpad",
     "clearance", "callsign", "systemid", "tendency", "uk_stand", "vsid_cfl", "vsid_rwy", "vsid_sid", "sqerror", "actype",
     "arvrwy", "deprwy", "origin", "remark", "sctype", "seprwy", "srvrwy", "aobt", "aort", "asat", "asid", "asrt", "atot",
     "ctot", "dest", "gate", "sate", "ssid", "tobt", "tsac", "tsat", "ttot", "wake", "ssr", "gs"];
@@ -102,7 +112,7 @@
   const RULE_EFFECT_LABELS = { target_color: "Aircraft icon color", tag_color: "Tag background color", text_color: "All tag text color",
     field_color: "Field text color", field_background: "Field background color", field_bold: "Field bold", field_blink: "Field blink" };
   const AVISO_BACKGROUND_STYLE_ID = "__aviso_background__";
-  const ALERT_TYPES = ["NO PUSH", "NO TAXI", "NO TKOF", "STAT RPA", "RWY INC", "RWY TYPE", "RWY CLSD", "HIGH SPD", "EMERG", "SG COLLISION", "OFF TRACK"];
+  const ALERT_TYPES = ["NO PUSH", "NO TAXI", "NO TKOF", "STAT RPA", "RWY INC", "RWY TYPE", "RWY CLSD", "HIGH SPD", "EMERG", "SG COLLISION", "OFF TRACK", "STOP PASSED"];
   const DEFAULT_ALERT_RUNWAYS = [
     { id: "09L / 27R", arrival: true, departure: true, closed: false },
     { id: "09R / 27L", arrival: true, departure: true, closed: false },
@@ -2909,7 +2919,8 @@
         <input class="tag-line-input" data-kind="detailed" data-line="${index}" type="text" value="${escapeHtml((detailed[index] || []).join(" "))}" spellcheck="false" ${inherits ? "disabled" : ""}>
       </div>`).join("");
     const tokenSelect = $("#tagTokenSelect");
-    tokenSelect.innerHTML = TAG_TOKENS.map(token => `<option value="${token}">${token}</option>`).join("");
+    tokenSelect.innerHTML = TAG_TOKENS.filter(token => !SG_TOKEN_LABELS[token]).map(token => `<option value="${token}">${token}</option>`).join("")
+      + '<optgroup label="Smart Ground">' + Object.entries(SG_TOKEN_LABELS).map(([token, label]) => `<option value="${token}">${token} — ${label}</option>`).join("") + '</optgroup>';
 
     const labels = activeProfile().labels ||= {};
     $("#tagRoundedCorners").checked = Boolean(labels.rounded_corners);

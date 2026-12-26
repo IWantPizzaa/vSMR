@@ -167,9 +167,9 @@ void CSMRRadar::RenderTags(Graphics& graphics, CDC& dc)
 				sceneTarget.smartGround.critical, sceneTarget.smartGround.conflictingCallsign,
 				sceneTarget.smartGround.reason, sceneTarget.smartGround.stopOverrun }, inactiveAlerts, smartGroundEnabled);
 		const std::string alertText = VsmrSmartGround::AppendTagAlertText(movementAlertText, smartGroundAlerts);
-		const bool offTrackVisible = smartGroundEnabled && sceneTarget.smartGround.offTrack &&
+		const bool offTrackVisible = smartGroundEnabled && sceneTarget.smartGround.offTrack && !sceneTarget.smartGround.stopOverrun &&
 			inactiveAlerts.count(VsmrSmartGround::OffTrackAlertSetting) == 0;
-		const char* deviationText = sceneTarget.smartGround.stopOverrun ? "STOP PASSED" : "OFF TRACK";
+		const char* deviationText = VsmrSmartGround::OffTrackAlertSetting;
 		const bool onlyOffTrack = offTrackVisible && alertText == deviationText;
 		const bool warningBand = smartGroundAlerts.warning ||
 			(!movementAlertText.empty() && severity == CRimcas::RimcasAlertSeverity::WARNING);

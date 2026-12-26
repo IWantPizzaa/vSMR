@@ -148,7 +148,7 @@ void CInsetWindow::renderAvisoTags(std::vector<AvisoTagTarget>& visibleTagTarget
 	const auto& rimcasStageOneColor = pass.rimcasStageOneColor;
 	const auto& rimcasStageTwoColor = pass.rimcasStageTwoColor;
 	const bool showStopAlerts = VsmrSmartGroundBridge::IsEnabled() &&
-		(!radar_screen->CurrentConfig || radar_screen->CurrentConfig->getInactiveAlert().count(VsmrSmartGround::OffTrackAlertSetting) == 0);
+		(!radar_screen->CurrentConfig || radar_screen->CurrentConfig->getInactiveAlert().count(VsmrSmartGround::StopAlertSetting) == 0);
 	auto& tagFonts = pass.tagFonts;
 	auto clipToViewport = [&](CRect rect) -> CRect
 	{

@@ -119,6 +119,14 @@ CSMRPlugin::CSMRPlugin(void) :CPlugIn(
 	RegisterTagItemType("RDF", TAG_ITEM_RDF);
 	RegisterTagItemFunction("RDF reset", TAG_FUNC_RDF_RESET);
 	RegisterTagItemType("Route", TAG_ITEM_ROUTE);
+	RegisterTagItemType("SG Route", TAG_ITEM_SG_ROUTE);
+	RegisterTagItemType("SG Next Taxiway", TAG_ITEM_SG_NEXT);
+	RegisterTagItemType("SG Next Stop", TAG_ITEM_SG_STOP);
+	RegisterTagItemType("SG Holding Point", TAG_ITEM_SG_HP);
+	RegisterTagItemType("SG Distance", TAG_ITEM_SG_DISTANCE);
+	RegisterTagItemType("SG ETA", TAG_ITEM_SG_ETA);
+	RegisterTagItemType("SG Status", TAG_ITEM_SG_STATUS);
+	RegisterTagItemType("SG Conflict", TAG_ITEM_SG_CONFLICT);
 	RegisterTagItemFunction("Route", TAG_FUNC_ROUTE_MENU);
 
 	LoadDatalinkSettings();
