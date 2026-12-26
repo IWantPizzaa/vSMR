@@ -29,6 +29,27 @@ Current source version: **2.1.0**. Release artifacts are prepared from clean com
 
 PDC **NEXT FREQ** is selected from connected positions at the flight plan's departure airport, independently of the issuing station or selected AVISO airport. For example, a clearance issued by LFPG approach for a flight departing LFPO selects the lowest staffed LFPO position. The field remains editable; if no departure frequency can be identified, enter it before sending. An unrelated issuing/coordinated station is never substituted automatically.
 
+## Smart Ground at LFPG
+
+Enable Smart Ground for the current EuroScope session with `.smr sg on` and select an aircraft on the AVISO. The solid line ends at the next STOP. The grey dashed line shows the planned continuation. Smart Ground limits its route prediction to the next STOP until you release it.
+
+| Action | On the AVISO |
+| --- | --- |
+| Set or replace the next stop | Right-click near a holding point or its label |
+| Append a later stop | Shift + right-click another point |
+| Release the first stop or remove a later one | Right-click its red marker or label |
+| Move a stop | Drag its marker onto another holding point. Escape cancels the drag |
+| Open stop controls | Left-click the marker |
+| Undo or redo a route edit | Use the Route menu, or right-click a route handle for undo and Shift + right-click for redo |
+
+In EuroScope lists, assign the vSMR **Route** function to a cell to open the full route and edit it. Use `STOP` before each stop name, including spaced names such as `STOP MIDDLE 1`. Removing a STOP from the full route releases that instruction. The engine rejects stops that are behind the aircraft or out of sequence. A new edit clears redo history.
+
+**Route** and **SG Route** share the compact format. For example, `N !MID2+>T9` shows MIDDLE 2 as the next stop, at least one later stop and T9 as the departure holding point. The SDK limits each cell to 15 characters. Open **Route** to see all taxiways and stops.
+
+The list fields **SG Next Taxiway**, **SG Next Stop**, **SG Holding Point**, **SG Distance**, **SG ETA**, **SG Status** and **SG Conflict** are also available individually. The corresponding tag tokens are `sg_route`, `sg_next`, `sg_stop`, `sg_hp`, `sg_distance`, `sg_eta`, `sg_status` and `sg_conflict`. Distance and estimated time refer to the first stop or, with no stop, the route destination. ETA uses the current speed and disappears when the estimate is unreliable.
+
+**REVIEW** means a changed context prevents Smart Ground from confirming the existing instructions. Open the Route menu to review the saved sequence or reset the route. **STOP PASSED** has its own alert setting. Disregarding **OFF TRACK** leaves stop monitoring active.
+
 ## Control Center tools in 2.1
 
 - Press **Ctrl+F** to find a setting. Use the arrow keys and **Enter** to open a result. Opening a result never runs an action.

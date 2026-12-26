@@ -3,7 +3,10 @@
 ## [2.1.0] - Unreleased
 
 - Integrate Smart Ground for LFPG, including progressive taxi stops, holding points and route monitoring.
-
+- Queue, move and release individual stops from the AVISO. Show the planned continuation as a dashed line and limit route prediction to the first stop.
+- Include stops and the departure holding point in route lists. Add eight Smart Ground list items and matching tag tokens.
+- Preserve compatible manual instructions during route recalculation, flag incompatible changes for review and support undo and redo per aircraft.
+- Separate STOP PASSED from OFF TRACK alerts and account for short stops, position jitter and crossings between reports.
 - Remember the confirmed CDM Original panel setting across EuroScope sessions. Restore it only when the primary CDM instance reports a different state.
 - Search Control Center settings with Ctrl+F and jump directly to a matching field or section.
 - Undo and redo editor changes across autosaves with Ctrl+Z and Ctrl+Y. Keep text editing shortcuts local to the focused field.
