@@ -1,5 +1,6 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "integrations/SmartGroundIntegration.hpp"
+#include "aircraft/HoldingPoint.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
 #include "smart_ground/SmartGroundActivation.hpp"
 #include "bootstrap/RuntimeContext.hpp"
@@ -178,12 +179,16 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
             : ToUpperAsciiCopy(target.destination) == "LFPG" ? "arrival" : "unknown";
         context.profile = { ToUpperAsciiCopy(target.aircraftType), target.style.wingspanMeters, target.style.lengthMeters };
         VsmrRampAgent::AircraftData ramp;
-        if (VsmrRampAgent::TryGetAircraftData(target.callsign, ramp) && !ramp.stand.empty()) context.standId = "stand:" + ramp.stand;
+        if (VsmrRampAgent::TryGetAircraftData(target.callsign, ramp)) context.standId = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(ramp.stand));
         context.runway = NormalizeRunway(context.movement == "arrival" ? target.arrivalRunway : target.departureRunway);
         VsmrVsid::AircraftData vsid;
         if (context.movement == "departure" && VsmrVsid::TryGetAircraftData(target.callsign, vsid) && !NormalizeRunway(vsid.runway).empty()) context.runway = NormalizeRunway(vsid.runway);
         if (context.configuration.empty() && !context.runway.empty()) context.configuration = context.runway.rfind("08", 0) == 0 || context.runway.rfind("09", 0) == 0 ? "east" : "west";
-        context.holdingPointId = target.holdingPoint;
+        if (context.movement == "departure") {
+            context.holdingPointId = target.holdingPoint;
+            context.preferredHoldingPointId = VsmrHoldingPoint::SmartGroundPreference(context.airport, context.runway, target.wakeCategory);
+            context.pushback = target.groundState == GroundStateCategory::Push;
+        }
         for (const auto& runway : scene.airport.runwayStatuses) {
             if (runway.second == CRimcas::DEP || runway.second == CRimcas::BOTH) context.activeDepartureRunways.push_back(runway.first);
             if (runway.second == CRimcas::ARR || runway.second == CRimcas::BOTH) context.activeArrivalRunways.push_back(runway.first);
@@ -199,8 +204,11 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
     const double now = Now();
     for (auto& target : scene.targets) {
         const auto snapshot = VsmrSmartGround::Service().GetSnapshot(target.normalizedCallsign, now);
+        if (target.holdingPoint.empty() && !snapshot.departureHoldingPoint.empty())
+            target.tag.tokens["holdingpoint"] = snapshot.departureHoldingPoint;
         target.smartGround.collision = snapshot.collisionAlert;
         target.smartGround.offTrack = snapshot.offTrackAlert;
+        target.smartGround.stopOverrun = snapshot.stopOverrun;
         target.smartGround.critical = snapshot.collisionCritical;
         target.smartGround.conflictingCallsign = snapshot.collisionWith;
         target.smartGround.reason = snapshot.collisionMessage;

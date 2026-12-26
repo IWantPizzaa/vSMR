@@ -61,6 +61,55 @@ std::vector<std::string> RunSmartGroundTests(const std::filesystem::path& root)
         }
     }
     Data data; try { data.Load(dataRoot.u8string()); } catch (const std::exception& e) { failures.push_back(e.what()); return failures; }
+    // Independent route checks for the LFPG morning traffic. A measured
+    // directed prefix is fixed, including after a change of holding point.
+    const auto observedRoute = [&](const char* source, bool forward, const std::string& destination, const Context& intent) {
+        const int edge = data.edgeById.at(source);
+        Path prefix; prefix.edges = { edge }; prefix.nodes = { data.edges[edge].from, data.edges[edge].to };
+        if (!forward) std::swap(prefix.nodes.front(), prefix.nodes.back());
+        const auto path = data.Search(prefix.nodes.back(), data.locations.at(destination).node, intent, "observed:" + data.nodes[prefix.nodes.front()].id, destination, false, &prefix);
+        expect(!path.empty() && path.nodes.front() == prefix.nodes.front() && data.Validate(path, intent), std::string(source) + " valid directed route to " + destination);
+        expect(std::unordered_set<int>(path.nodes.begin(), path.nodes.end()).size() == path.nodes.size(), std::string(source) + " route has no repeated node");
+        return path;
+    };
+    const auto uses = [&](const Path& path, const std::string& name) {
+        return std::any_of(path.edges.begin(), path.edges.end(), [&](int e) { return data.edges[e].name == name; });
+    };
+    Context south; south.configuration = "west"; south.movement = "departure"; south.runway = "26R"; south.holdingPointId = "T9"; south.profile.typeCode = "A318";
+    const auto fromP1 = observedRoute("osm:5663516:20", true, "operation:departure:26R:T9", south);
+    expect(uses(fromP1, "TA3") && uses(fromP1, "R") && !uses(fromP1, "T"), "P1 departure joins R, preserving T for final access");
+    expect(std::find(fromP1.edges.begin(), fromP1.edges.end(), data.edgeById.at("osm:179316367:0")) != fromP1.edges.end(), "eastbound P1 takes the smooth TA3 tangent");
+    const auto oneWay = [&](const char* id, bool forward, const Context& intent) {
+        const int index = data.edgeById.at(id); const auto& edge = data.edges[index];
+        expect(data.AllowArc(index, forward ? edge.from : edge.to, intent) && !data.AllowArc(index, forward ? edge.to : edge.from, intent), std::string(id) + " accepts only the expected direction");
+    };
+    oneWay("osm:222951653:1", true, south); // E6 northbound
+    oneWay("osm:222951655:12", false, south);
+    oneWay("osm:112642878:56", true, south);
+    oneWay("osm:172859840:50", true, south);
+    const int rt15 = data.edgeById.at("osm:170975338:1");
+    expect(!data.AllowArc(rt15, data.edges[rt15].from, south), "RT15 cannot be used to reach a different holding point");
+    south.holdingPointId = "T12"; south.profile.typeCode = "B77W";
+    oneWay("osm:179458121:16", false, south); // P2 eastbound
+    oneWay("osm:170975338:1", true, south);
+    const auto fromP2 = observedRoute("osm:179458121:16", false, "operation:departure:26R:T12", south);
+    expect(uses(fromP2, "R") && uses(fromP2, "RT15") && !uses(fromP2, "T"), "B77W uses aircraft catalogue and reaches T12 via R");
+    south.profile.typeCode = "A359";
+    const auto changed = observedRoute("osm:170606401:47", true, "operation:departure:26R:T12", south);
+    expect(changed.distance < 800 && uses(changed, "RT15") && !uses(changed, "P") && !uses(changed, "RP11"), "T9 to T12 reassignment avoids a loop behind RP12");
+    const int rt14 = data.edgeById.at("osm:222951687:0");
+    expect(!data.AllowArc(rt14, data.edges[rt14].from, south), "T12 final access does not open other deicing bays");
+    observedRoute("osm:170975338:2", true, "operation:departure:26R:T12", south);
+    Context north; north.runway = "27L"; north.profile.typeCode = "A21N";
+    const auto fromA = observedRoute("osm:222939615:1", false, "operation:departure:27L:Q4", north);
+    expect(uses(fromA, "N") && fromA.distance < 2600, "eastbound A feeder joins N without circling T1");
+    Context inbound; inbound.movement = "arrival"; inbound.runway = "26L"; inbound.profile.typeCode = "A388";
+    for (const auto* destination : { "stand:L33", "stand:L39" }) {
+        const auto inboundPath = observedRoute("osm:158959143:4", true, destination, inbound);
+        expect(uses(inboundPath, "T6") && uses(inboundPath, "R") && uses(inboundPath, "RP10") && uses(inboundPath, "G"), std::string("A388 on V3 reaches ") + destination);
+    }
+    const int p2 = data.edgeById.at("osm:179458121:16");
+    expect(!data.AllowArc(p2, data.edges[p2].to, inbound), "P2 direction cannot bypass Code F dimensions");
     Context context; context.configuration = "east"; context.movement = "departure"; context.standId = "M09"; context.runway = "08L"; context.holdingPointId = "T3"; context.profile = { "A320", 35.8, 37.57 };
     engine.SetContext("SGTEST1", context);
     const auto stand = data.locations.find("stand:M09"); expect(stand != data.locations.end(), "M09 is connected"); if (stand == data.locations.end()) return failures;

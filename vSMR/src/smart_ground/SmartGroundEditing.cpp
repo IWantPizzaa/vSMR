@@ -5,6 +5,120 @@
 
 namespace VsmrSmartGround
 {
+void Data::AddStop(const std::string& name, Point label, Point position, int node)
+{
+    // MIDDLE labels are deliberately offset from their respective axes.
+    static const char* const axes[] = { "N", "F", "B", "Q" };
+    const bool middle = name.size() == 8 && name.compare(0, 7, "MIDDLE ") == 0 && name[7] >= '1' && name[7] <= '4';
+    if (name.empty() || !std::isfinite(position.x) || !std::isfinite(position.y)) return;
+    Stop best{ -1, 0, {}, label };
+    double nearest = middle ? 150.0 : 60.0;
+    const auto candidates = node >= 0 ? nodes[node].edges : NearbyEdges(position, nearest);
+    for (int i : candidates) {
+        const auto& edge = edges[i];
+        if (edge.kind != 0 || edge.excluded || (middle && edge.name != axes[name[7] - '1'])) continue;
+        const Point a = nodes[edge.from].p, b = nodes[edge.to].p;
+        const double dx = b.x - a.x, dy = b.y - a.y, length2 = dx * dx + dy * dy;
+        if (length2 < 1e-8) continue;
+        const double fraction = Clamp(((position.x - a.x) * dx + (position.y - a.y) * dy) / length2, 0.0, 1.0);
+        const Point location{ a.x + dx * fraction, a.y + dy * fraction };
+        const double distance = Distance(position, location) + (edge.name == name ? 0.0 : 6.0);
+        if (distance > nearest || (distance == nearest && best.edge >= 0 && best.edge < i)) continue;
+        nearest = distance;
+        best = { i, fraction, Geographic(location), label };
+    }
+    if (best.edge < 0) return;
+    best.point.nodeId = name;
+    // Repeated labels (e.g. TU1) must select the clicked location.
+    int occurrence = 1;
+    for (const auto& stop : stops) if (stop.point.nodeId == best.point.nodeId)
+        best.point.nodeId = name + "#" + std::to_string(++occurrence);
+    stops.push_back(std::move(best));
+}
+
+std::string Engine::NearestStop(double latitude, double longitude, double radius) const
+{
+    if (!std::isfinite(radius) || radius <= 0 || !std::isfinite(latitude) || !std::isfinite(longitude)) return {};
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->data.ready) return {};
+    const Point click = Project(latitude, longitude);
+    std::string result;
+    for (const auto& stop : impl_->data.stops) {
+        const double distance = (std::min)(Distance(click, stop.label),
+            Distance(click, Project(stop.point.latitude, stop.point.longitude)));
+        if (distance < radius) { radius = distance; result = stop.point.nodeId; }
+    }
+    return result;
+}
+
+std::vector<RoutePoint> Engine::ProgressiveStops() const
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<RoutePoint> result;
+    for (const auto& stop : impl_->data.stops) result.push_back(stop.point);
+    return result;
+}
+
+Path Engine::Impl::ControllerPath(const Track& track, const Path& prefix,
+    const std::vector<int>& waypoints, const std::string& stop, const std::vector<std::string>& names) const
+{
+    if (stop.empty()) {
+        const Path& original = track.standard.empty() ? track.path : track.standard;
+        return data.Search(prefix.nodes.back(), original.nodes.back(), track.context, track.originId,
+            track.destinationId, true, &prefix, waypoints, names);
+    }
+    const auto marker = std::find_if(data.stops.begin(), data.stops.end(),
+        [&](const Data::Stop& item) { return item.point.nodeId == stop; });
+    if (marker == data.stops.end()) return {};
+
+    // Keep the entire last directed edge for matching and subsequent edits,
+    // but terminate the displayed route and prediction at the actual stop.
+    const auto& edge = data.edges[marker->edge];
+    const double measured = track.offTrack ? track.match.progress * data.edges[prefix.edges.front()].length : track.progress;
+    if (marker->fraction <= 1e-8 || marker->fraction >= 1.0 - 1e-8) {
+        const int node = marker->fraction < .5 ? edge.from : edge.to;
+        auto leg = data.Search(prefix.nodes.back(), node, track.context, track.originId, stop,
+            true, &prefix, waypoints, names);
+        if (leg.empty() || leg.distance <= measured + 1.0) return {};
+        leg.progressiveStop = stop;
+        return leg;
+    }
+    Path best;
+    for (const int end : { edge.from, edge.to }) {
+        const int entry = end == edge.to ? edge.from : edge.to;
+        if (!data.AllowArc(marker->edge, entry, track.context)) continue;
+        const double fraction = entry == edge.from ? marker->fraction : 1.0 - marker->fraction;
+        Path leg = data.Search(prefix.nodes.back(), end, track.context, track.originId, stop,
+            true, &prefix, waypoints, names, marker->edge);
+        if (leg.empty() || leg.edges.back() != marker->edge) continue;
+        leg.distance = leg.cumulative[leg.edges.size() - 1] + fraction * edge.length;
+        if (leg.distance <= measured + 1.0 || (!best.empty() && best.distance <= leg.distance)) continue;
+        leg.progressiveStop = stop;
+        best = std::move(leg);
+    }
+    return best;
+}
+
+bool Engine::SetProgressiveStop(const std::string& callsign, const std::string& stop, std::string& error)
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto found = impl_->tracks.find(callsign);
+    if (found == impl_->tracks.end() || found->second.path.empty()) { error = "No route for this aircraft"; return false; }
+    auto& track = found->second;
+    if (stop.empty() && track.path.progressiveStop.empty()) { error = "No active stop"; return false; }
+    Path prefix;
+    if (!impl_->CurrentPrefix(track, prefix, error)) return false;
+    Path candidate = impl_->ControllerPath(track, prefix, {}, stop);
+    if (candidate.empty()) { error = "No legal route to the selected destination"; return false; }
+    Track proposed = track;
+    impl_->ApplyRoute(proposed, candidate, true);
+    if (!impl_->SnapshotFor(callsign, proposed, (std::max)(proposed.sample.receivedAt, impl_->lastAdvance)).routeAvailable) {
+        error = "The last position report is too old"; return false;
+    }
+    impl_->CommitRoute(track, std::move(candidate), true);
+    error.clear(); return true;
+}
+
 void MarkControllerSegments(Path& candidate, const Path& standard)
 {
     // Hunt-Szymanski alignment of directed source-edge occurrences. This is
@@ -56,7 +170,7 @@ void Engine::Impl::ApplyRoute(Track& track, Path candidate, bool controller) con
     const auto entered = oldPoint.valid ? static_cast<std::size_t>(oldPoint.routeIndex) + 1 : 0;
     const bool keepPrefix = !wasOffTrack && entered && candidate.edges.size() >= entered &&
         candidate.nodes.front() == track.path.nodes.front() && std::equal(track.path.edges.begin(), track.path.edges.begin() + static_cast<std::ptrdiff_t>(entered), candidate.edges.begin());
-    track.path = std::move(candidate); track.recovery = Path();
+    track.path = std::move(candidate); track.recovery = Path(); track.approachedStop = false;
     track.match = data.Associate(track.raw, track.speed >= 1.5 ? track.movementHeading : std::numeric_limits<double>::quiet_NaN(), track.speed, track.path, keepPrefix ? previousProgress : 0.0, 0, keepPrefix);
     track.progress = track.match.routeIndex >= 0 ? (keepPrefix ? (std::max)(previousProgress, track.match.routeDistance) : track.match.routeDistance) : 0.0;
     track.offTrack = false; track.suspect = false; track.evidence = 0; track.normalEvidence = 0; track.deviationKind = 0; track.disregardEpisode = false; track.routeError.clear();
@@ -98,7 +212,7 @@ bool Engine::Impl::BuildRouteEdit(const Track& track, const std::string& anchorI
         const auto insertion = std::find_if(waypoints.begin(), waypoints.end(), [&](int node) { return std::find(display.nodes.begin(), display.nodes.end(), node) > anchor; });
         waypoints.insert(insertion, target->second);
     }
-    candidate = data.Search(prefix.nodes.back(), track.path.nodes.back(), track.context, track.originId, track.destinationId, true, &prefix, waypoints);
+    candidate = ControllerPath(track, prefix, waypoints, track.path.progressiveStop);
     if (candidate.empty()) { error = "No legal path through this intersection (direction, turn or aircraft restriction)"; return false; }
     error.clear(); return true;
 }
@@ -141,15 +255,30 @@ bool Engine::SetTaxiwayRoute(const std::string& callsign, const std::string& tex
         else { error = "Use taxiway names separated by spaces"; return false; }
     }
     std::vector<std::string> names; std::istringstream input(normalized); std::string name;
+    std::string stop = found->second.path.progressiveStop;
     while (input >> name) {
+        if (name == "STOP") {
+            std::string requested, word;
+            while (input >> word) requested += (requested.empty() ? "" : " ") + word;
+            if (requested.empty()) { error = "Enter a stop name"; return false; }
+            if (requested != StopName(stop)) {
+                stop.clear();
+                for (const auto& item : impl_->data.stops) if (StopName(item.point.nodeId) == requested) {
+                    if (!stop.empty()) { error = "Multiple stops with this name. Right-click the desired point."; return false; }
+                    stop = item.point.nodeId;
+                }
+                if (stop.empty()) { error = "Unknown stop"; return false; }
+            }
+            break;
+        }
         if (names.empty() || names.back() != name) names.push_back(name);
         if (names.size() > 64) { error = "Too many taxiways"; return false; }
     }
-    if (names.empty()) { error = "Enter at least one taxiway"; return false; }
+    if (names.empty() && name != "STOP") { error = "Enter at least one taxiway"; return false; }
     for (const auto& requested : names) if (std::none_of(impl_->data.edges.begin(), impl_->data.edges.end(), [&](const Edge& edge) { return TaxiwayName(edge) == requested; })) { error = "Unknown taxiway: " + requested; return false; }
     Track& track = found->second; Path prefix;
     if (!impl_->CurrentPrefix(track, prefix, error)) return false;
-    Path candidate = impl_->data.Search(prefix.nodes.back(), track.path.nodes.back(), track.context, track.originId, track.destinationId, true, &prefix, {}, names);
+    Path candidate = impl_->ControllerPath(track, prefix, {}, stop, names);
     if (candidate.empty()) { error = "No legal route through that taxiway sequence"; return false; }
     impl_->CommitRoute(track, std::move(candidate), true); error.clear(); return true;
 }
@@ -166,7 +295,8 @@ bool Engine::ResetRoute(const std::string& callsign, std::string& error)
     if (!observed.valid) { error = "Current directed position is unavailable"; return false; }
     prefix.nodes = { observed.from, observed.to }; prefix.edges = { observed.edge }; impl_->data.Rebuild(prefix);
     const std::string origin = "observed:" + impl_->data.nodes[prefix.nodes.front()].id;
-    Path candidate = impl_->data.Search(prefix.nodes.back(), track.path.nodes.back(), track.context, origin, track.destinationId, false, &prefix);
+    const Path& original = track.standard.empty() ? track.path : track.standard;
+    Path candidate = impl_->data.Search(prefix.nodes.back(), original.nodes.back(), track.context, origin, track.destinationId, false, &prefix);
     if (candidate.empty()) { error = "No legal standard route from the observed position"; return false; }
     impl_->CommitRoute(track, std::move(candidate), false); track.standard = track.path; error.clear(); return true;
 }

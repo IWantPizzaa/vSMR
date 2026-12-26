@@ -49,15 +49,39 @@ void Data::Load(const std::string& directory)
     *this = Data();
     const auto path = std::filesystem::u8path(directory);
     const auto graph = Read(path, "lfpg.json"), operations = Read(path, "lfpg_operations.json"), corridors = Read(path, "lfpg_corridors.json"), aircraft = Read(path, "lfpg_aircraft_restrictions.json");
+    // Replays and early reports sometimes carry only the type designator.
+    // Use the same dimensions as the radar before applying the unknown-type fallback.
+    for (const char* file : { "ICAO_Aircraft.json", "aircraft_types.json" }) {
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(path.parent_path() / file, error)) continue;
+        try {
+            const auto catalogue = Read(path.parent_path(), file);
+            for (auto item = catalogue.MemberBegin(); item != catalogue.MemberEnd(); ++item) {
+                const double span = Number(item->value, "wingspan"), length = Number(item->value, "length");
+                if (span > 0 && span <= 120 && length > 0 && length <= 120)
+                    aircraftDimensions.emplace(item->name.GetString(), Profile{ item->name.GetString(), span, length });
+            }
+        } catch (const std::runtime_error&) { continue; } // Optional user catalogue.
+        if (!aircraftDimensions.empty()) break;
+    }
     for (const auto* document : { &operations, &corridors, &aircraft }) if (Text(*document, "airport") != "LFPG") throw std::runtime_error("Smart Ground airport manifest mismatch");
     for (const auto& value : Array(graph, "nodes").GetArray()) {
         Node node; node.id = Text(value, "id"); node.p = { Number(value, "x"), Number(value, "y") }; node.latitude = Number(value, "lat"); node.longitude = Number(value, "lon");
         if (node.id.empty() || nodeById.count(node.id) || !std::isfinite(node.p.x) || !std::isfinite(node.p.y)) throw std::runtime_error("Invalid Smart Ground node");
         nodeById[node.id] = static_cast<int>(nodes.size()); nodes.push_back(std::move(node));
     }
+    // The outer T1 ring is digitised counterclockwise, the inner A3 chain
+    // clockwise. Their two-way feeder shares the name A, so match the chains.
+    Rule terminalOne; terminalOne.direction = 1;
+    const int terminalOneRule = static_cast<int>(rules.size()); rules.push_back(terminalOne);
     for (const auto& value : Array(graph, "edges").GetArray()) {
         Edge edge; edge.id = Text(value, "id"); edge.name = Text(value, "name"); edge.from = Lookup(nodeById, Text(value, "from")); edge.to = Lookup(nodeById, Text(value, "to")); edge.length = Number(value, "length"); edge.sourceSegment = Text(value, "sourceSegmentId");
         const std::string kind = Text(value, "kind"); edge.kind = kind == "runway" ? 2 : kind == "parking_position" ? 1 : 0;
+        // The eastbound P1 -> TA3 tangent lies inside the broad 2C apron polygon.
+        // It is the junction connector, not an intermediate visit to terminal 2C.
+        const auto way = Number(value, "sourceWayId");
+        if (way == 179316367) edge.connector = true;
+        if (way == 112636526 || way == 112642878 || way == 157180716 || way == 172859840) edge.rules.push_back(terminalOneRule);
         if (edge.id.empty() || edgeById.count(edge.id) || !std::isfinite(edge.length) || edge.length <= 0.0) throw std::runtime_error("Invalid Smart Ground edge");
         const int index = static_cast<int>(edges.size()); edgeById[edge.id] = index; nodes[edge.from].edges.push_back(index); nodes[edge.to].edges.push_back(index); edges.push_back(std::move(edge));
     }
@@ -93,7 +117,13 @@ void Data::Load(const std::string& directory)
         for (const auto& id : Array(value, "edgeIds").GetArray()) edges[Lookup(edgeById, id.GetString())].zones |= std::uint32_t(1) << index;
         for (const auto& id : Array(value, "portalEdgeIds").GetArray()) zonePortals.back().insert(Lookup(edgeById, id.GetString()));
     }
-    for (const auto& value : Array(corridors, "specialAreas").GetArray()) for (const auto& id : Array(value, "edgeIds").GetArray()) edges[Lookup(edgeById, id.GetString())].excluded = true;
+    for (const auto& value : Array(corridors, "specialAreas").GetArray()) for (const auto& id : Array(value, "edgeIds").GetArray()) {
+        auto& edge = edges[Lookup(edgeById, id.GetString())];
+        // SE4 is barred to through traffic. Its final southbound leg also
+        // connects R directly to T12, after the last upstream exit at RT11.
+        edge.t12Access = !edge.excluded && Text(value, "id") == "deicing:SE4" && Text(value, "restriction") == "no-normal-transit" && edge.name == "RT15";
+        edge.excluded = true;
+    }
     auto readRule = [&](const Json& value, bool conditional) {
         Rule rule; rule.configuration = ConfigurationMask(Text(value, "configuration", "both")); rule.movement = MovementMask(Text(value, "movement", "both"));
         const auto direction = Text(value, "direction"); rule.direction = direction == "forward" ? 1 : direction == "reverse" ? -1 : 0; rule.conditional = conditional;
@@ -111,9 +141,17 @@ void Data::Load(const std::string& directory)
         return rule;
     };
     for (const auto* document : { &operations, &corridors, &aircraft }) for (const auto& value : Array(*document, "edgeRules").GetArray()) {
-        if (document == &operations && !Boolean(value, "authoritative", true)) continue;
-        const int index = static_cast<int>(rules.size()); rules.push_back(readRule(value, document == &aircraft));
-        for (const auto& id : Array(value, "edgeIds").GetArray()) edges[Lookup(edgeById, id.GetString())].rules.push_back(index);
+        // AVISO contains local directions as well as advisory arrows that can
+        // conflict with the main flows. Use the former only on these connectors.
+        const bool localDirection = document == &operations && !Boolean(value, "authoritative", true);
+        if (localDirection && Text(value, "id").rfind("arrow:", 0) != 0) continue;
+        const int index = static_cast<int>(rules.size());
+        for (const auto& id : Array(value, "edgeIds").GetArray()) {
+            auto& edge = edges[Lookup(edgeById, id.GetString())];
+            if (localDirection && edge.name != "P2" && edge.name != "E5" && edge.name != "E6") continue;
+            if (rules.size() == static_cast<std::size_t>(index)) rules.push_back(readRule(value, document == &aircraft));
+            edge.rules.push_back(index);
+        }
     }
     for (const auto* document : { &operations, &aircraft }) for (const auto& value : Array(*document, "turnRules").GetArray()) {
         Turn turn; turn.incoming = Lookup(edgeById, Text(value, "fromEdgeId")); turn.outgoing = Lookup(edgeById, Text(value, "toEdgeId")); turn.rule = readRule(value, document == &aircraft);
@@ -150,14 +188,59 @@ void Data::Load(const std::string& directory)
         for (int x = static_cast<int>(std::floor((std::min)(a.x, b.x) / 100.0)); x <= static_cast<int>(std::floor((std::max)(a.x, b.x) / 100.0)); ++x)
             for (int y = static_cast<int>(std::floor((std::min)(a.y, b.y) / 100.0)); y <= static_cast<int>(std::floor((std::max)(a.y, b.y) / 100.0)); ++y) cells[Cell(x, y)].push_back(static_cast<int>(i));
     }
+    // Both the painted label and the physical hold are click targets. Prefer
+    // surveyed graph nodes; some apron holds only have an AVISO label.
+    const auto xy = [](const Json& value) {
+        return Point{ Number(value, "x", Infinity), Number(value, "y", Infinity) };
+    };
+    std::unordered_set<std::string> usedHolds;
+    for (const auto& label : Array(graph, "labels").GetArray()) {
+        const auto name = Text(label, "name");
+        const auto point = xy(label);
+        if (name.size() == 8 && name.compare(0, 7, "MIDDLE ") == 0 && name.back() >= '1' && name.back() <= '4') {
+            AddStop(name, point, point);
+            continue;
+        }
+        if (Text(label, "kind") != "taxiway") continue;
+        const bool apron = name.size() == 3 && name[0] == 'T' && name[1] >= 'A' && name[1] <= 'Z'
+            && name[2] >= '0' && name[2] <= '9';
+        if (!apron && name != "CARGO 1" && name != "CARGO 2") continue;
+        const Json* match = nullptr;
+        double nearest = 65.0;
+        for (const auto& hold : Array(graph, "locations").GetArray()) {
+            if (Text(hold, "kind") != "holding_point") continue;
+            const auto key = Text(hold, "name");
+            if (key != name && key.rfind("HP ", 0) != 0) continue;
+            const double distance = Distance(point, xy(hold));
+            if (distance < nearest) { nearest = distance; match = &hold; }
+        }
+        if (match) usedHolds.insert(Text(*match, "id"));
+        const auto found = match ? nodeById.find(Text(*match, "nodeId")) : nodeById.end();
+        AddStop(name, point, match ? xy(*match) : point, found == nodeById.end() ? -1 : found->second);
+    }
+    for (const auto& hold : Array(graph, "locations").GetArray()) {
+        if (Text(hold, "kind") != "holding_point" || usedHolds.count(Text(hold, "id"))) continue;
+        const auto found = nodeById.find(Text(hold, "nodeId"));
+        if (found == nodeById.end()) continue;
+        const auto& node = nodes[found->second];
+        std::string name = Text(hold, "name");
+        if (name.rfind("HP ", 0) == 0 || name.rfind("CAT ", 0) == 0) {
+            for (int index : node.edges) {
+                const auto axis = TaxiwayName(edges[index]);
+                if (!axis.empty()) { name = axis; break; }
+            }
+        }
+        AddStop(name, node.p, node.p, found->second);
+    }
     ready = true;
 }
 
 Profile Data::EffectiveProfile(const Profile& input) const
 {
     Profile profile = input; if (profile.typeCode == "A380") profile.typeCode = "A388";
-    const double span = profile.typeCode == "A320" ? 35.8 : profile.typeCode == "A388" ? 79.75 : profile.typeCode == "B744" ? 64.92 : profile.typeCode == "B748" ? 68.4 : 80.0;
-    const double length = profile.typeCode == "A320" ? 37.57 : profile.typeCode == "A388" ? 72.73 : profile.typeCode == "B744" ? 70.67 : profile.typeCode == "B748" ? 76.25 : 0.0;
+    const auto known = aircraftDimensions.find(profile.typeCode);
+    const double span = profile.typeCode == "A320" ? 35.8 : profile.typeCode == "A388" ? 79.75 : profile.typeCode == "B744" ? 64.92 : profile.typeCode == "B748" ? 68.4 : known != aircraftDimensions.end() ? known->second.wingspanMetres : 80.0;
+    const double length = profile.typeCode == "A320" ? 37.57 : profile.typeCode == "A388" ? 72.73 : profile.typeCode == "B744" ? 70.67 : profile.typeCode == "B748" ? 76.25 : known != aircraftDimensions.end() ? known->second.lengthMetres : 0.0;
     if (!std::isfinite(profile.wingspanMetres) || profile.wingspanMetres <= 0.0) profile.wingspanMetres = span;
     const double minimumSpan = profile.typeCode == "A320" ? 34.1 : profile.typeCode == "A388" ? 79.75 : profile.typeCode == "B744" ? 64.44 : profile.typeCode == "B748" ? 68.4 : 0.0;
     profile.wingspanMetres = (std::max)(profile.wingspanMetres, minimumSpan);
@@ -182,7 +265,9 @@ bool Data::RuleActive(const Rule& rule, const Context& context) const
 }
 bool Data::AllowArc(int edgeIndex, int from, const Context& context) const
 {
-    const auto& edge = edges[edgeIndex]; if (edge.kind == 2 || edge.excluded) return false;
+    const auto& edge = edges[edgeIndex]; if (edge.kind == 2) return false;
+    if (edge.excluded && !(edge.t12Access && edge.from == from && context.configuration == "west" && context.movement == "departure"
+        && (context.runway.empty() || context.runway == "26R") && (context.holdingPointId.empty() || context.holdingPointId == "T12" || context.holdingPointId == "operation:departure:26R:T12"))) return false;
     for (int index : edge.rules) { const auto& rule = rules[index]; if (RuleActive(rule, context) && (rule.direction == 0 || rule.direction == 1 && edge.from != from || rule.direction == -1 && edge.to != from)) return false; }
     return true;
 }
@@ -191,6 +276,7 @@ bool Data::AllowTurn(int incoming, int node, int outgoing, const Context& contex
     if (incoming < 0) return true;
     if (incoming == outgoing) return false;
     const auto& first = edges[incoming]; const auto& second = edges[outgoing];
+    if (first.t12Access && !second.t12Access && second.name != "T12") return false;
     const auto found = turns.find(node); if (found != turns.end()) for (const auto& turn : found->second) if (turn.incoming == incoming && turn.outgoing == outgoing && RuleActive(turn.rule, context)) return false;
     if (first.kind == 0 && second.kind == 0) {
         const auto before = nodes[first.from == node ? first.to : first.from].p, via = nodes[node].p, after = nodes[second.from == node ? second.to : second.from].p;

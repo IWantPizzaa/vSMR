@@ -364,6 +364,13 @@ std::vector<std::string> RunAuditRegressionTests()
 	const auto detailed = VsmrTags::BuildTagVariant(definitions.Get(labels, "departure", "default", true), target, true);
 	check(detailed.lines[0].elements[2].text == "..." && detailed.lines[0].elements[3].text == "HP" &&
 		detailed.lines[0].elements[4].text == "YES", "detailed inherited tags retain live field behavior");
+	target.tag.tokens["holdingpoint"] = "T12";
+	auto autoHold = VsmrTags::BuildTagVariant(definitions.Get(labels, "departure", "default", true), target, true);
+	check(autoHold.lines[0].elements[3].text == "T12", "routed holding point replaces the detailed HP placeholder");
+	target.tag.tokens["holdingpoint"] = "T9";
+	VsmrTags::UpdateTagVariant(compiled, target, false, normal);
+	check(normal.lines[0].elements[3].text == "T9", "a changed holding point updates the normal ground tag");
+	target.tag.tokens["holdingpoint"] = "";
 	const auto taxi = VsmrTags::BuildTagVariant(definitions.Get(labels, "departure", "taxi", true), target, true);
 	check(taxi.lines[0].elements[0].text == "08L", "compiled tags resolve inherited status-specific definitions");
 	const auto* retainedLine = normal.lines.data();

@@ -55,6 +55,9 @@ void CSMRRadar::ResetSmartGroundInteraction()
 {
     ClearSmartGroundDrag();
     PendingSmartGroundAlertCallsign.clear();
+    SmartGroundSelection = {};
+    SmartGroundStopClick = {}; SmartGroundStopFailure = {};
+    SmartGroundControls.clear();
     SmartGroundUnproject.clear();
     SmartGroundViewAreas.clear();
 }
@@ -96,6 +99,25 @@ void CSMRRadar::UpdateSmartGroundDragPreview(const VsmrSmartGround::Snapshot& sn
             target.nodeId, SmartGroundDragPreview, SmartGroundDragPreviewError);
 }
 
+bool CSMRRadar::AssignStopNear(int viewport, POINT point, const std::string& callsign)
+{
+    const auto inverse = SmartGroundUnproject.find(viewport);
+    if (inverse == SmartGroundUnproject.end()) return false;
+    const auto position = inverse->second(point);
+    const auto east = inverse->second({ point.x + 16, point.y });
+    const double dx = (east.m_Longitude - position.m_Longitude) * 73020.0;
+    const double dy = (east.m_Latitude - position.m_Latitude) * 111320.0;
+    auto& engine = VsmrSmartGround::Service();
+    const auto stop = engine.NearestStop(position.m_Latitude, position.m_Longitude,
+        (std::min)(60.0, std::hypot(dx, dy)));
+    if (stop.empty()) return false;
+    std::string error;
+    SmartGroundStopFailure = {};
+    if (!engine.SetProgressiveStop(callsign, stop, error))
+        SmartGroundStopFailure = { point, viewport, callsign, ::GetTickCount64(), true };
+    return true;
+}
+
 void CSMRRadar::RenderSmartGroundRoute(
     Gdiplus::Graphics& graphics,
     const VsmrScene::RadarScene* scene,
@@ -114,21 +136,35 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
     const std::function<POINT(const CPosition&)>& project,
     const std::function<CPosition(POINT)>& unproject)
 {
-    if (!VsmrSmartGroundBridge::IsEnabled() || !project || !unproject || getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return; }
-    const std::string callsign = SelectedSmartGroundCallsign(*this, scene);
-    if (callsign.empty())
-    {
-        ClearSmartGroundDrag();
+    if (!VsmrSmartGroundBridge::IsEnabled() || !project || !unproject || getActiveAirport() != "LFPG") {
+        if (!SmartGroundSelection.callsign.empty() || SmartGroundDragging) ResetSmartGroundInteraction();
         return;
     }
-    if (SmartGroundDragging && SmartGroundDragCallsign != callsign) ClearSmartGroundDrag();
-    const auto snapshot = VsmrSmartGround::Service().GetSnapshot(callsign, SmartGroundNow());
-    if (!snapshot.routeAvailable || snapshot.remainingRoute.size() < 2) { ClearSmartGroundDrag(); return; }
+    const std::string callsign = SelectedSmartGroundCallsign(*this, scene);
+    if (SmartGroundSelection.callsign != callsign) {
+        ClearSmartGroundDrag();
+        SmartGroundStopClick = {}; SmartGroundStopFailure = {};
+        SmartGroundSelection.Select(callsign);
+        SmartGroundViewAreas.clear(); SmartGroundUnproject.clear(); SmartGroundControls.clear();
+    }
+    if (callsign.empty() || SmartGroundSelection.hidden) return;
+    auto snapshot = VsmrSmartGround::Service().GetSnapshot(callsign, SmartGroundNow());
+    if (!snapshot.routeAvailable || (snapshot.remainingRoute.size() < 2 && snapshot.progressiveStop.empty())) {
+        ClearSmartGroundDrag(); SmartGroundViewAreas.clear(); return;
+    }
+    if (SmartGroundStopClick.released && SmartGroundStopClick.viewport == viewportId) {
+        const auto click = SmartGroundStopClick;
+        SmartGroundStopClick = {};
+        if (click.callsign == callsign && ::GetTickCount64() - click.time < 1500 &&
+            AssignStopNear(viewportId, click.start, callsign))
+            snapshot = VsmrSmartGround::Service().GetSnapshot(callsign, SmartGroundNow());
+    }
 
     CRect clip(radarArea); clip.NormalizeRect();
     if (clip.IsRectEmpty()) return;
     SmartGroundUnproject[viewportId] = unproject;
     SmartGroundViewAreas[viewportId] = clip;
+    SmartGroundControls[viewportId].clear();
     if (SmartGroundDragging && SmartGroundDragViewport == viewportId) UpdateSmartGroundDragPreview(snapshot);
     const SavedSmartGroundGraphics saved(graphics);
     graphics.SetClip(Gdiplus::Rect(clip.left, clip.top, clip.Width(), clip.Height()), Gdiplus::CombineModeIntersect);
@@ -172,6 +208,7 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
         graphics.DrawEllipse(&handlePen, static_cast<Gdiplus::REAL>(pixel.x - 3), static_cast<Gdiplus::REAL>(pixel.y - 3), 6.0f, 6.0f);
         CRect hit(pixel.x - 5, pixel.y - 5, pixel.x + 6, pixel.y + 6), clipped;
         clipped.IntersectRect(hit, clip);
+        SmartGroundControls[viewportId].push_back(clipped);
         AddScreenObject(VsmrSmartGroundOverlay::RoutePointObjectType, objectId.c_str(), clipped, true,
             "Drag to another taxiway intersection; right-click to undo route edit");
         previousHandle = pixel; hasPreviousHandle = true;
@@ -201,6 +238,27 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
         graphics.FillEllipse(&snapFill, static_cast<Gdiplus::REAL>(ghost.x - 6), static_cast<Gdiplus::REAL>(ghost.y - 6), 12.0f, 12.0f);
         graphics.DrawEllipse(&snapPen, static_cast<Gdiplus::REAL>(ghost.x - 6), static_cast<Gdiplus::REAL>(ghost.y - 6), 12.0f, 12.0f);
     }
+    if (!snapshot.progressiveStop.empty() && !points.empty()) {
+        const auto& end = points.back();
+        Gdiplus::SolidBrush marker(Gdiplus::Color(255, 205, 24, 44));
+        Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+        graphics.FillEllipse(&white, end.X - 7.0f, end.Y - 7.0f, 14.0f, 14.0f);
+        graphics.FillEllipse(&marker, end.X - 6.0f, end.Y - 6.0f, 12.0f, 12.0f);
+        Gdiplus::Font font(L"Segoe UI", 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        const auto label = L"STOP " + std::wstring(snapshot.progressiveStop.begin(), snapshot.progressiveStop.end());
+        Gdiplus::RectF bounds;
+        graphics.MeasureString(label.c_str(), -1, &font, Gdiplus::PointF(), &bounds);
+        const float left = end.X + bounds.Width + 16 < clip.right ? end.X + 10 : end.X - bounds.Width - 16;
+        graphics.FillRectangle(&marker, left, end.Y - 10, bounds.Width + 6, 20.0f);
+        graphics.DrawString(label.c_str(), -1, &font, Gdiplus::PointF(left + 3, end.Y - 9), &white);
+    }
+    if (SmartGroundStopFailure.viewport == viewportId && ::GetTickCount64() - SmartGroundStopFailure.time < 3000) {
+        const auto pt = SmartGroundStopFailure.start;
+        Gdiplus::Font font(L"Segoe UI", 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush background(Gdiplus::Color(245, 70, 24, 30)), text(Gdiplus::Color(255, 255, 255, 255));
+        graphics.FillRectangle(&background, static_cast<int>(pt.x), static_cast<int>(pt.y - 23), 144, 20);
+        graphics.DrawString(L"No route to this stop", -1, &font, Gdiplus::PointF(static_cast<float>(pt.x + 3), static_cast<float>(pt.y - 22)), &text);
+    }
     graphics.SetSmoothingMode(previousSmoothing);
 }
 
@@ -214,6 +272,7 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
     const auto inverse = SmartGroundUnproject.find(handle.viewportId);
     const auto viewArea = SmartGroundViewAreas.find(handle.viewportId);
     if (inverse == SmartGroundUnproject.end() || viewArea == SmartGroundViewAreas.end() ||
+        SmartGroundSelection.hidden ||
         SelectedSmartGroundCallsign(*this, GetCurrentRadarScene()) != handle.callsign)
     {
         ClearSmartGroundDrag(); return true;
@@ -235,7 +294,7 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
     SmartGroundDragging = true;
     UpdateSmartGroundDragPreview(VsmrSmartGround::Service().GetSnapshot(handle.callsign, SmartGroundNow()));
     if (!SmartGroundDragging) { RequestRefresh(); return true; }
-    if (released && viewArea->second.PtInRect(point))
+    if (released && SmartGroundOwnsPoint(handle.viewportId, point))
     {
         // Revalidate the snapped intersection against the live track. A preview
         // must never become an assignment by copying its cached geometry.
@@ -253,7 +312,6 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
 
 bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POINT point, RECT area, int button)
 {
-    (void)point; (void)area;
     if (objectType == VsmrSmartGroundOverlay::OffTrackAlertObjectType)
     {
         if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" || objectId == nullptr || *objectId == '\0') return true;
@@ -272,11 +330,13 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
     if (button == BUTTON_RIGHT)
     {
         VsmrSmartGroundOverlay::HandleIdentity handle;
-        if (VsmrSmartGroundOverlay::DecodeHandle(objectId, handle) &&
+        if (VsmrSmartGroundOverlay::DecodeHandle(objectId, handle) && !SmartGroundSelection.hidden &&
+            SmartGroundOwnsPoint(handle.viewportId, point) &&
             SelectedSmartGroundCallsign(*this, GetCurrentRadarScene()) == handle.callsign)
         {
             std::string error;
-            if (!VsmrSmartGround::Service().UndoRoute(handle.callsign, error) && !error.empty())
+            if (!AssignStopNear(handle.viewportId, point, handle.callsign) &&
+                !VsmrSmartGround::Service().UndoRoute(handle.callsign, error) && !error.empty())
                 GetPlugIn()->DisplayUserMessage("vSMR", "Smart Ground", error.c_str(), true, true, false, false, false);
         }
         RequestRefresh();

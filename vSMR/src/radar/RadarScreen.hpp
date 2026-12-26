@@ -17,6 +17,7 @@
 #include "radar/RadarScreenTypes.hpp"
 #include "radar/RadarUiSupport.hpp"
 #include "radar/RadarHoverPointer.hpp"
+#include "radar/SmartGroundOverlayLogic.hpp"
 #include "aircraft/CallsignLookup.hpp"
 #include "config/RuntimeConfig.hpp"
 #include "diagnostics/PerformanceDiagnostics.hpp"
@@ -236,6 +237,18 @@ private:
 	std::set<std::string> DetailedTagCallsigns;
 	std::string TagBeingDragged;
 	std::string SmartGroundDragCallsign;
+	VsmrSmartGroundOverlay::RouteVisibility SmartGroundSelection;
+	std::map<int, std::vector<CRect>> SmartGroundControls;
+	struct StopClick
+	{
+		POINT start{};
+		int viewport = -1;
+		std::string callsign;
+		ULONGLONG time = 0;
+		bool released = false;
+	};
+	StopClick SmartGroundStopClick;
+	StopClick SmartGroundStopFailure;
 	std::string SmartGroundDragAnchor;
 	std::string PendingSmartGroundAlertCallsign;
 	CPosition SmartGroundDragPosition;
@@ -403,6 +416,10 @@ private:
 	bool HandleSmartGroundClick(int objectType, const char* objectId, POINT point, RECT area, int button);
 	bool HandleSmartGroundFunction(int functionId, const char* itemString);
 	void ClearSmartGroundDrag();
+	bool SmartGroundOwnsPoint(int viewportId, POINT point);
+	void TrackStopClick(UINT message, POINT point, bool overMenu);
+	bool AssignStopNear(int viewport, POINT point, const std::string& callsign);
+	void HideSmartGroundRouteAt(POINT point);
 	void UpdateSmartGroundDragPreview(const VsmrSmartGround::Snapshot& snapshot);
 	void RenderRefreshTargets(
 		Gdiplus::Graphics& graphics, CDC& dc, const RECT& radarArea,

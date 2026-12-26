@@ -50,15 +50,27 @@ export class TaxiFlowPolicy {
   private directions = new Map<string, EdgeOperatingRule[]>();
   readonly mainEdgeIds = new Set<string>();
   readonly specialAreaEdgeIds = new Set<string>();
+  private readonly t12Access = new Set<string>();
+  private readonly localDirections = new Set<string>();
+  private readonly terminalOne = new Set<string>();
+  readonly unlistedSourceIds = new Set<string>();
   readonly quality: RouteQuality;
 
   constructor(readonly graph: TaxiGraph, readonly manifest: CorridorManifest) {
     this.quality = new RouteQuality(graph);
+    // The T1 outer ring and the inner A3 chain follow their stored direction.
+    // The A feeder is a separate, bidirectional way.
+    const ringWays = new Set([112636526, 112642878, 157180716, 172859840]);
+    for (const edge of graph.edges.values() as Iterable<TaxiEdge & { sourceWayId?: number }>)
+      if (edge.sourceWayId && ringWays.has(edge.sourceWayId)) this.terminalOne.add(edge.id);
     if (!manifest || manifest.airport !== 'LFPG' || !manifest.version || !Array.isArray(manifest.sources) || !Array.isArray(manifest.axes) || !Array.isArray(manifest.zones) || !Array.isArray(manifest.flowPolicies)) throw new Error('Invalid LFPG corridor manifest');
     const sources = new Set(manifest.sources.map(s => s.id));
     if (sources.size !== manifest.sources.length) this.diagnostics.push('Duplicate corridor source identifier.');
     const checkSources = (ids: string[], subject: string) => {
-      if (!Array.isArray(ids) || !ids.length || ids.some(id => !sources.has(id))) this.diagnostics.push(`${subject}: missing source provenance.`);
+      // The distributed catalogue omits some document metadata. A missing
+      // document is distinct from a malformed rule or an unknown graph edge.
+      if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !id)) this.diagnostics.push(`${subject}: missing source provenance.`);
+      else for (const id of ids) if (!sources.has(id)) this.unlistedSourceIds.add(id);
     };
     for (const axis of manifest.axes) {
       checkSources(axis.sourceIds, axis.id);
@@ -68,6 +80,7 @@ export class TaxiFlowPolicy {
         if (!graph.edges.has(id)) { this.diagnostics.push(`${axis.id}: unknown edge ${id}.`); continue; }
         const list = this.axesByEdge.get(id) || []; list.push(axis); this.axesByEdge.set(id, list);
         if (axis.role === 'main') this.mainEdgeIds.add(id);
+        if (['E5', 'E6', 'P2'].includes(axis.id)) this.localDirections.add(id);
       }
     }
     const specialAreaIds = new Set<string>();
@@ -77,7 +90,11 @@ export class TaxiFlowPolicy {
       specialAreaIds.add(area.id);
       for (const id of area.edgeIds) {
         if (!graph.edges.has(id)) this.diagnostics.push(`${area.id}: unknown special-area edge ${id}.`);
-        else this.specialAreaEdgeIds.add(id);
+        else {
+          if (!this.specialAreaEdgeIds.has(id) && area.id === 'deicing:SE4' && graph.edges.get(id)!.name === 'RT15') this.t12Access.add(id);
+          else this.t12Access.delete(id);
+          this.specialAreaEdgeIds.add(id);
+        }
       }
     }
     const zoneIds = new Set<string>();
@@ -115,14 +132,22 @@ export class TaxiFlowPolicy {
     this.valid = this.diagnostics.length === 0;
   }
 
-  allowArc(edge: TaxiEdge, from: string, to: string, configuration: OperatingConfiguration, movement: MovementMode): boolean {
-    if (!this.valid || this.specialAreaEdgeIds.has(edge.id) || !((edge.from === from && edge.to === to) || (edge.to === from && edge.from === to))) return false;
+  useLocalDirection(id: string): boolean { return this.localDirections.has(id); }
+  allowExit(incoming: string | null, outgoing: string): boolean {
+    return !incoming || !this.t12Access.has(incoming) || this.t12Access.has(outgoing) || this.graph.edges.get(outgoing)?.name === 'T12';
+  }
+  allowArc(edge: TaxiEdge, from: string, to: string, configuration: OperatingConfiguration, movement: MovementMode, destinationId?: string): boolean {
+    if (!this.valid || !((edge.from === from && edge.to === to) || (edge.to === from && edge.from === to))) return false;
+    if (this.terminalOne.has(edge.id) && edge.from !== from) return false;
+    if (this.specialAreaEdgeIds.has(edge.id) && !(this.t12Access.has(edge.id) && configuration === 'west' && movement === 'departure'
+      && edge.from === from && destinationId === 'operation:departure:26R:T12')) return false;
     return (this.directions.get(edge.id) || []).filter(r => active(r, configuration, movement)).every(r => r.direction !== 'closed' && (r.direction === 'forward' ? edge.from === from : edge.to === from));
   }
 
   edgeDirection(edgeId: string, configuration: OperatingConfiguration, movement: MovementMode): 'forward' | 'reverse' | 'closed' | null {
     const edge = this.graph.edges.get(edgeId); if (!edge) return null;
     if (this.specialAreaEdgeIds.has(edgeId)) return 'closed';
+    if (this.terminalOne.has(edgeId)) return 'forward';
     const rules = (this.directions.get(edgeId) || []).filter(r => active(r, configuration, movement));
     if (!rules.length) return null;
     const forward = this.allowArc(edge, edge.from, edge.to, configuration, movement), reverse = this.allowArc(edge, edge.to, edge.from, configuration, movement);
@@ -180,8 +205,22 @@ export class TaxiFlowPolicy {
   initialState(): FlowState { return { stage: 0, mainPhase: 0, originExited: false, destinationEntered: false, lastMainMatches: false, lastMainAxisIds: '' }; }
   complete(context: CompiledTaxiFlow, state: FlowState) { return state.stage === context.stages.length && (!context.lastMainAxisIds.size || state.lastMainMatches); }
 
+  private isConnector(edge: TaxiEdge): boolean {
+    // The P1 -> TA3 curve overlaps the 2C polygon but is part of the junction.
+    return (edge as TaxiEdge & {sourceWayId?: number}).sourceWayId === 179316367 || !!this.axesByEdge.get(edge.id)?.some(a => a.role === 'connector');
+  }
+  preference(context: CompiledTaxiFlow, state: FlowState, edge: TaxiEdge, from: string): number {
+    const { configuration, movement, destinationId } = context.options;
+    if (movement !== 'departure') return 0;
+    if (configuration === 'west' && destinationId?.startsWith('operation:departure:26R:') && edge.name === 'T') {
+      const to = edge.from === from ? edge.to : edge.from;
+      if (this.graph.nodes.get(to)!.x > this.graph.nodes.get(from)!.x) return edge.length;
+    }
+    return configuration === 'east' && destinationId?.startsWith('operation:departure:08L:') && state.mainPhase === 0 && this.isConnector(edge) ? edge.length * .5 : 0;
+  }
   step(context: CompiledTaxiFlow, state: FlowState, edge: TaxiEdge): { state: FlowState; apronTransit: number; reentries: number; axisChanges: number } | null {
-    if (context.forbiddenPortalEdgeIds.has(edge.id) || this.specialAreaEdgeIds.has(edge.id)) return null;
+    if (context.forbiddenPortalEdgeIds.has(edge.id) || (this.specialAreaEdgeIds.has(edge.id)
+      && !(this.t12Access.has(edge.id) && context.options.destinationId === 'operation:departure:26R:T12'))) return null;
     let stage = state.stage;
     if (context.stages[stage]?.edgeIds.has(edge.id)) stage++;
     const zones = this.zonesByEdge.get(edge.id) || new Set<string>();
@@ -189,7 +228,7 @@ export class TaxiFlowPolicy {
     const isMain = this.mainEdgeIds.has(edge.id);
     const declaredAxes = this.axesByEdge.get(edge.id) || [];
     if (isMain && state.mainPhase === 0 && context.firstMainAxisIds.size && !declaredAxes.some(a => context.firstMainAxisIds.has(a.id))) return null;
-    const isConnector = declaredAxes.some(a => a.role === 'connector');
+    const isConnector = this.isConnector(edge);
     // Corridors and their junction connectors are not apron transit, even where
     // a broad apron source polygon touches them.
     const isApron = !isMain && !isConnector && (zones.size > 0 || edge.kind === 'parking_position' || declaredAxes.some(a => a.role === 'apron'));
@@ -216,9 +255,10 @@ export class TaxiFlowPolicy {
     if (cost[0] > .001) warnings.push('Le parcours traverse une aire intermédiaire ou réentre dans une aire déjà quittée ; coordination ATC à vérifier.');
     if (cost[1] > 0) warnings.push('Le parcours quitte puis rejoint un axe principal ; vérifier le raccordement nominal.');
     const applicableDirections = route.edgeIds.flatMap(id => (this.directions.get(id) || []).filter(r => active(r, context.options.configuration, context.options.movement)));
-    let significantTurns = 0, mainAxisChanges = 0, turnCostMetres = 0, curvatureDegrees = 0, curvatureCostMetres = 0, state = this.initialState();
+    let significantTurns = 0, mainAxisChanges = 0, turnCostMetres = 0, curvatureDegrees = 0, curvatureCostMetres = 0, preferenceMetres = 0, state = this.initialState();
     route.edgeIds.forEach((id, index) => {
       const edge = this.graph.edges.get(id)!, step = this.step(context, state, edge);
+      if (route.assignment?.source !== 'controller') preferenceMetres += this.preference(context, state, edge, route.nodeIds[index]);
       if (step) { mainAxisChanges += step.axisChanges; state = step.state; }
       const quality = this.quality.junction(index ? route.edgeIds[index - 1] : null, route.nodeIds[index], edge);
       significantTurns += quality.significantTurns; turnCostMetres += quality.turnCostMetres;
@@ -228,7 +268,7 @@ export class TaxiFlowPolicy {
     return { status: warnings.length ? 'review' : 'nominal', policyIds: context.policyIds, sourceIds: [...new Set([...context.sourceIds, ...applicableDirections.flatMap(r => r.sourceIds)])],
       axes, apronTransitMetres: cost[0], mainAxisReentries: cost[1], physicalDistance: route.distance,
       significantTurns, mainAxisChanges, turnCostMetres, curvatureDegrees, curvatureCostMetres,
-      routingCostMetres: route.distance + curvatureCostMetres + mainAxisChanges * MAIN_AXIS_CHANGE_METRES,
+      routingCostMetres: route.distance + curvatureCostMetres + mainAxisChanges * MAIN_AXIS_CHANGE_METRES + preferenceMetres,
       originId: context.options.originId, destinationId: context.options.destinationId,
       configuration: context.options.configuration, movement: context.options.movement, warnings, requiredStages: context.stages.map(s => s.id) };
   }

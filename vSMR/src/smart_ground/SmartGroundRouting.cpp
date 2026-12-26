@@ -22,6 +22,7 @@ FlowContext Data::Compile(const Context& context, const std::string& origin, con
 {
     FlowContext result;
     const auto a = locations.find(origin), b = locations.find(destination);
+    result.t12Access = destination == "operation:departure:26R:T12" && b != locations.end() && b->second.node == to;
     if (a != locations.end()) result.originZones = a->second.zones;
     if (b != locations.end()) result.destinationZones = b->second.zones;
     if (a == locations.end()) for (const auto& value : locations) if (value.second.node == from && value.second.kind == 1) result.originZones |= value.second.zones;
@@ -64,7 +65,8 @@ FlowContext Data::Compile(const Context& context, const std::string& origin, con
 
 bool Data::Step(const FlowContext& context, const FlowState& previous, int index, FlowState& next, double& apron, int& reentries, int& axisChanges) const
 {
-    const auto& edge = edges[index]; if (edge.excluded || context.forbidden.count(index)) return false;
+    const auto& edge = edges[index];
+    if ((edge.excluded && !(edge.t12Access && context.t12Access)) || context.forbidden.count(index)) return false;
     next = previous;
     if (next.stage < static_cast<int>(context.stages.size()) && context.stages[next.stage].count(index)) next.stage++;
     const bool origin = (edge.zones & context.originZones) != 0, destination = (edge.zones & context.destinationZones) != 0, main = edge.mainAxes != 0;
@@ -95,15 +97,22 @@ struct QueueItem { Cost score{}; int index = -1; Cost cost{}; };
 struct Order { bool operator()(const QueueItem& a, const QueueItem& b) const { return Compare(a.score, b.score) > 0; } };
 }
 
-Path Data::Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller, const Path* prefix, const std::vector<int>& waypoints, const std::vector<std::string>& taxiways) const
+Path Data::Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller, const Path* prefix, const std::vector<int>& waypoints, const std::vector<std::string>& taxiways, int finalEdge) const
 {
     Path failure;
     if (!ready || from < 0 || to < 0 || from >= static_cast<int>(nodes.size()) || to >= static_cast<int>(nodes.size())) return failure;
     const int origin = prefix && !prefix->nodes.empty() ? prefix->nodes.front() : from;
     const FlowContext compiled = Compile(context, originId, destinationId, origin, to, controller);
+    const bool standardDeparture = !controller && context.movement == "departure";
+    const bool towards26R = standardDeparture && context.configuration == "west" && destinationId.rfind("operation:departure:26R:", 0) == 0;
+    const bool towards08L = standardDeparture && context.configuration == "east" && destinationId.rfind("operation:departure:08L:", 0) == 0;
     State initial; initial.node = from;
     if (prefix && !prefix->edges.empty()) {
-        if (!Validate(*prefix, context)) return failure;
+        if (!Validate(*prefix, context) || prefix->nodes.back() != from) return failure;
+        // A report first acquired on the final approach must not be sent
+        // back to a main corridor just to satisfy the nominal convergence.
+        if (compiled.t12Access && originId.rfind("observed:", 0) == 0 && (edges[prefix->edges.front()].t12Access || edges[prefix->edges.front()].name == "T12"))
+            initial.flow.stage = static_cast<int>(compiled.stages.size());
         for (std::size_t i = 0; i < prefix->edges.size(); ++i) {
             initial.parking = ParkingPhase(prefix->edges[i], initial.parking, origin, to); if (initial.parking < 0) return failure;
             FlowState next; double apron = 0; int reentries = 0, changes = 0; if (!Step(compiled, initial.flow, prefix->edges[i], next, apron, reentries, changes)) return failure; initial.flow = next;
@@ -116,11 +125,12 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
     std::unordered_map<State, int, StateHash> indices; indices.emplace(initial, 0);
     std::priority_queue<QueueItem, std::vector<QueueItem>, Order> queue;
     const double heuristic = Distance(nodes[from].p, nodes[to].p); queue.push({ { 0, 0, heuristic, heuristic }, 0, {} });
-    std::unordered_set<int> fixedNodes; if (prefix) fixedNodes.insert(prefix->nodes.begin(), prefix->nodes.end() - 1);
+    std::unordered_set<int> fixedNodes; if (prefix && !prefix->nodes.empty()) fixedNodes.insert(prefix->nodes.begin(), prefix->nodes.end() - 1);
     std::size_t expanded = 0;
     while (!queue.empty() && expanded++ < 800000) {
         const QueueItem item = queue.top(); queue.pop(); const Record current = records[item.index]; if (Compare(current.cost, item.cost) != 0) continue;
-        if (current.state.node == to && current.state.waypoint == static_cast<int>(waypoints.size()) && current.state.taxiway == static_cast<int>(taxiways.size()) && current.state.flow.stage == static_cast<int>(compiled.stages.size()) && (!compiled.last || current.state.flow.lastMatches)) {
+        if (current.state.node == to && (finalEdge < 0 || current.state.incoming == finalEdge) &&
+            current.state.waypoint == static_cast<int>(waypoints.size()) && current.state.taxiway == static_cast<int>(taxiways.size()) && current.state.flow.stage == static_cast<int>(compiled.stages.size()) && (!compiled.last || current.state.flow.lastMatches)) {
             std::vector<int> routeNodes{ to }, routeEdges; int index = item.index;
             while (records[index].parent >= 0) { routeEdges.push_back(records[index].edge); index = records[index].parent; routeNodes.push_back(records[index].state.node); }
             std::reverse(routeNodes.begin(), routeNodes.end()); std::reverse(routeEdges.begin(), routeEdges.end());
@@ -130,6 +140,7 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
         }
         for (int edgeIndex : nodes[current.state.node].edges) {
             const auto& edge = edges[edgeIndex]; const int nextNode = edge.from == current.state.node ? edge.to : edge.from;
+            if (finalEdge >= 0 && nextNode == to && edgeIndex != finalEdge) continue;
             if (fixedNodes.count(nextNode) || !AllowArc(edgeIndex, current.state.node, context) || !AllowTurn(current.state.incoming, current.state.node, edgeIndex, context)) continue;
             State next = current.state; next.node = nextNode; next.incoming = edgeIndex; next.parking = ParkingPhase(edgeIndex, current.state.parking, origin, to); if (next.parking < 0) continue;
             double apron = 0.0; int reentries = 0, changes = 0; if (!Step(compiled, current.state.flow, edgeIndex, next.flow, apron, reentries, changes)) continue;
@@ -145,7 +156,13 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
             double curve = 0.0;
             if (current.state.incoming >= 0) { const auto& previous = edges[current.state.incoming]; const auto before = nodes[previous.from == current.state.node ? previous.to : previous.from].p, via = nodes[current.state.node].p, after = nodes[nextNode].p;
                 curve = 90.0 * std::abs(std::atan2((via.x - before.x) * (after.y - via.y) - (via.y - before.y) * (after.x - via.x), (via.x - before.x) * (after.x - via.x) + (via.y - before.y) * (after.y - via.y))) / (Pi / 2.0); }
-            Cost cost = { current.cost[0] + apron, current.cost[1] + reentries, current.cost[2] + edge.length + curve + changes * 120.0, current.cost[3] + edge.length };
+            // Prefer R for the eastbound trunk, retaining T for final access.
+            // In the opposite configuration converge on a main axis early
+            // instead of using successive apron connectors for long transits.
+            double preference = 0.0;
+            if (towards26R && edge.name == "T" && nodes[nextNode].p.x > nodes[current.state.node].p.x) preference = edge.length;
+            if (towards08L && edge.connector && !current.state.flow.mainPhase) preference = edge.length * 0.5;
+            Cost cost = { current.cost[0] + apron, current.cost[1] + reentries, current.cost[2] + edge.length + curve + changes * 120.0 + preference, current.cost[3] + edge.length };
             const auto found = indices.find(next); int recordIndex;
             if (found != indices.end()) { recordIndex = found->second; if (Compare(cost, records[recordIndex].cost) >= 0) continue; records[recordIndex] = { next, cost, item.index, edgeIndex }; }
             else { recordIndex = static_cast<int>(records.size()); indices.emplace(next, recordIndex); records.push_back({ next, cost, item.index, edgeIndex }); }
@@ -177,6 +194,7 @@ Match Data::PointAt(const Path& path, double distance) const
 double Data::NextStop(const Path& path, const Context& context, double observedDistance) const
 {
     for (std::size_t i = 0; i < path.nodes.size(); ++i) {
+        if (path.cumulative[i] > path.distance) break;
         if (path.cumulative[i] < observedDistance - 6.0) continue;
         const auto found = checkpoints.find(path.nodes[i]); if (found == checkpoints.end()) continue;
         const int incoming = i ? path.edges[i - 1] : -1, outgoing = i < path.edges.size() ? path.edges[i] : -1;

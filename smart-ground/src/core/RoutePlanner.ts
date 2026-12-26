@@ -100,14 +100,15 @@ export class RoutePlanner {
   }
 
   /** Effective permissions shared by route search, simulation and map arrows. */
-  allowArc(edge: TaxiEdge, from: string, to: string, movement: MovementMode = 'transfer', profile: AircraftProfile = this.aircraftProfile): boolean {
+  allowArc(edge: TaxiEdge, from: string, to: string, movement: MovementMode = 'transfer', profile: AircraftProfile = this.aircraftProfile, destinationId?: string): boolean {
     if (edge.kind === 'runway') return false;
-    if (this.operatingRules && !this.operatingRules.allowArc(edge, from, to, this.configuration, movement, this.flowPolicy ? 'hard' : 'all')) return false;
-    if (this.flowPolicy && !this.flowPolicy.allowArc(edge, from, to, this.configuration, movement)) return false;
+    if (this.operatingRules && !this.operatingRules.allowArc(edge, from, to, this.configuration, movement, this.flowPolicy && !this.flowPolicy.useLocalDirection(edge.id) ? 'hard' : 'all')) return false;
+    if (this.flowPolicy && !this.flowPolicy.allowArc(edge, from, to, this.configuration, movement, destinationId)) return false;
     return !this.aircraftRestrictions || this.aircraftRestrictions.allowArc(edge, from, to, this.configuration, movement, profile, this.aircraftRestrictionContext);
   }
 
   allowTurn(previousEdgeId: string | null, viaNodeId: string, nextEdgeId: string, movement: MovementMode = 'transfer', profile: AircraftProfile = this.aircraftProfile): boolean {
+    if (this.flowPolicy && !this.flowPolicy.allowExit(previousEdgeId, nextEdgeId)) return false;
     if (this.operatingRules && !this.operatingRules.allowTurn(previousEdgeId, viaNodeId, nextEdgeId, this.configuration, movement)) return false;
     return !this.aircraftRestrictions || this.aircraftRestrictions.allowTurn(previousEdgeId, viaNodeId, nextEdgeId, this.configuration, movement, profile, this.aircraftRestrictionContext);
   }
@@ -160,7 +161,7 @@ export class RoutePlanner {
       if (!edge || edge.kind === 'runway' || !((edge.from === route.nodeIds[i] && edge.to === route.nodeIds[i + 1]) || (edge.to === route.nodeIds[i] && edge.from === route.nodeIds[i + 1]))) return false;
       distance += edge.length;
       if (!Number.isFinite(route.cumulativeDistances[i + 1]) || Math.abs(route.cumulativeDistances[i + 1] - distance) > 1e-5) return false;
-      if (!this.allowArc(edge, route.nodeIds[i], route.nodeIds[i + 1], effectiveMovement, profile) || !this.allowTurn(i ? route.edgeIds[i - 1] : null, route.nodeIds[i], edge.id, effectiveMovement, profile)) return false;
+      if (!this.allowArc(edge, route.nodeIds[i], route.nodeIds[i + 1], effectiveMovement, profile, request.destinationId) || !this.allowTurn(i ? route.edgeIds[i - 1] : null, route.nodeIds[i], edge.id, effectiveMovement, profile)) return false;
       if (this.operatingRules) {
         const nextPhase = this.operatingRules.parkingPhase(edge, parkingPhase, route.nodeIds[0], route.nodeIds.at(-1)!);
         if (nextPhase === null) return false; parkingPhase = nextPhase;
@@ -275,7 +276,7 @@ export class RoutePlanner {
     let parking: State['parking'] = 'start', flow = policy?.initialState();
     for (let i = 0; i < edges.length; i++) {
       const edge = this.graph.edges.get(edges[i])!;
-      if (!this.allowArc(edge, nodes[i], nodes[i + 1], movement, profile) || !this.allowTurn(i ? edges[i - 1] : null, nodes[i], edge.id, movement, profile)) return null;
+      if (!this.allowArc(edge, nodes[i], nodes[i + 1], movement, profile, options.destinationId) || !this.allowTurn(i ? edges[i - 1] : null, nodes[i], edge.id, movement, profile)) return null;
       const phase: State['parking'] | null = rules?.parkingPhase(edge, parking, origin, destination) ?? (rules ? null : parking); if (phase === null) return null; parking = phase;
       if (policy && context && flow) { const step = policy.step(context, flow, edge); if (!step) return null; flow = step.state; }
     }
@@ -301,7 +302,7 @@ export class RoutePlanner {
       if (state.node === destination) continue;
       for (const arc of this.graph.adjacency.get(state.node) ?? []) {
         const edge = this.graph.edges.get(arc.edgeId)!;
-        if (arc.edgeId === state.incoming || fixedPast.has(arc.to) || !this.allowArc(edge, state.node, arc.to, movement, profile) || !this.allowTurn(state.incoming, state.node, edge.id, movement, profile)) continue;
+        if (arc.edgeId === state.incoming || fixedPast.has(arc.to) || !this.allowArc(edge, state.node, arc.to, movement, profile, options.destinationId) || !this.allowTurn(state.incoming, state.node, edge.id, movement, profile)) continue;
         const nextParking = rules?.parkingPhase(edge, state.parking, origin, destination) ?? (rules ? null : state.parking); if (nextParking === null) continue;
         const step = policy && context && state.flow ? policy.step(context, state.flow, edge) : undefined; if (policy && !step) continue;
         const stage = state.stage + (arc.to === remainingWaypoints[state.stage] ? 1 : 0);
@@ -331,7 +332,7 @@ export class RoutePlanner {
     let flow = policy?.initialState(), parking: State['parking'] = 'start';
     for (let i = 0; i < prefix.edgeIds.length; i++) {
       const edge = this.graph.edges.get(prefix.edgeIds[i]);
-      if (!edge || !this.allowArc(edge, prefix.nodeIds[i], prefix.nodeIds[i + 1], movement, profile)
+      if (!edge || !this.allowArc(edge, prefix.nodeIds[i], prefix.nodeIds[i + 1], movement, profile, options.destinationId)
         || !this.allowTurn(i ? prefix.edgeIds[i - 1] : null, prefix.nodeIds[i], edge.id, movement, profile)) return null;
       const phase: State['parking'] | null = rules ? rules.parkingPhase(edge, parking, origin, destination) : parking;
       if (phase === null) return null; parking = phase;
@@ -373,7 +374,7 @@ export class RoutePlanner {
         // A recovery connector cannot pass through a stand, reverse its incoming
         // edge or borrow the previous route history to make a shortcut.
         if (edge.kind === 'parking_position' || edge.id === state.incoming || prefix.nodeIds.slice(0, -1).includes(arc.to)
-          || !this.allowArc(edge, state.node, arc.to, movement, profile) || !this.allowTurn(state.incoming, state.node, edge.id, movement, profile)) continue;
+          || !this.allowArc(edge, state.node, arc.to, movement, profile, options.destinationId) || !this.allowTurn(state.incoming, state.node, edge.id, movement, profile)) continue;
         const nextParking = rules?.parkingPhase(edge, state.parking, origin, destination) ?? (rules ? null : state.parking); if (nextParking === null) continue;
         const step = policy && context && state.flow ? policy.step(context, state.flow, edge) : undefined; if (policy && !step) continue;
         const next: State = { node: arc.to, incoming: edge.id, parking: nextParking, flow: step?.state };
@@ -438,14 +439,14 @@ export class RoutePlanner {
       }
       for (const arc of this.graph.adjacency.get(state.node)!) {
         const edge = this.graph.edges.get(arc.edgeId)!;
-        if (!this.allowArc(edge, state.node, arc.to, movement, profile) || !this.allowTurn(state.incoming, state.node, edge.id, movement, profile)) continue;
+        if (!this.allowArc(edge, state.node, arc.to, movement, profile, options.destinationId) || !this.allowTurn(state.incoming, state.node, edge.id, movement, profile)) continue;
         const parking = rules ? rules.parkingPhase(edge, state.parking, from, to) : state.parking; if (parking === null) continue;
         const step = policy.step(context, state.flow, edge);
         if (!step || arc.to === to && !policy.complete(context, step.state)) continue;
         const next: State = { node: arc.to, incoming: edge.id, parking, flow: step.state }, key = keyOf(next);
         const curvature = policy.quality.curvature(state.incoming, state.node, edge);
         const cost: FlowCost = [current.cost[0] + step.apronTransit, current.cost[1] + step.reentries,
-          current.cost[2] + arc.length + curvature.costMetres + step.axisChanges * MAIN_AXIS_CHANGE_METRES, current.cost[3] + arc.length];
+          current.cost[2] + arc.length + curvature.costMetres + step.axisChanges * MAIN_AXIS_CHANGE_METRES + policy.preference(context, state.flow, edge, state.node), current.cost[3] + arc.length];
         const old = costs.get(key); if (old && compareFlowCost(cost, old) >= 0) continue;
         states.set(key, next); costs.set(key, cost); previous.set(key, { key: current.id, edge: edge.id });
         heap.push({ id: key, cost, score: [cost[0], cost[1], cost[2] + this.graph.distance(arc.to, to), cost[3] + this.graph.distance(arc.to, to)] });

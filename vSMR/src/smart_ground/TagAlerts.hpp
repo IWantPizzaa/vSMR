@@ -15,6 +15,7 @@ namespace VsmrSmartGround
 		bool critical = false;
 		std::string conflictingCallsign;
 		std::string reason;
+		bool stopOverrun = false;
 	};
 
 	struct TagAlerts
@@ -58,7 +59,8 @@ namespace VsmrSmartGround
 		if (showOffTrack)
 		{
 			if (!result.text.empty()) result.text += " | ";
-			result.text += "OFF TRACK";
+			result.text += state.stopOverrun ? "STOP PASSED" : "OFF TRACK";
+			result.warning = result.warning || state.stopOverrun;
 			if (!result.tooltip.empty()) result.tooltip += "; ";
 			result.tooltip += "Smart Ground: confirmed deviation from the assigned taxi route";
 		}

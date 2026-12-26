@@ -5,17 +5,19 @@
 
 namespace VsmrSmartGround
 {
-Match Data::Associate(Point point, double heading, double speed, const Path& path, double previousDistance, double expectedAdvance, bool useContinuity) const
+Match Data::Associate(Point point, double heading, double speed, const Path& path, double previousDistance, double expectedAdvance, bool useContinuity, bool afterPush) const
 {
     std::vector<Match> candidates;
     for (int index : NearbyEdges(point, 45.0)) {
         const auto& edge = edges[index]; const Point a = nodes[edge.from].p, b = nodes[edge.to].p;
+        if (afterPush && edge.kind != 0) continue;
         const double dx = b.x - a.x, dy = b.y - a.y, denominator = dx * dx + dy * dy; if (denominator < 1e-10) continue;
         const double fraction = Clamp(((point.x - a.x) * dx + (point.y - a.y) * dy) / denominator, 0.0, 1.0);
         const Point p{ a.x + fraction * dx, a.y + fraction * dy }; const double distance = Distance(point, p); if (distance > 45.0) continue;
         for (int direction = 0; direction < 2; ++direction) {
             Match match; match.valid = true; match.edge = index; match.from = direction ? edge.to : edge.from; match.to = direction ? edge.from : edge.to; match.progress = direction ? 1.0 - fraction : fraction;
             match.p = p; match.distance = distance; match.heading = std::atan2(direction ? -dy : dy, direction ? -dx : dx);
+            if (afterPush && std::abs(Wrap(heading - match.heading)) > Pi / 4.0) continue;
             for (std::size_t i = 0; i < path.edges.size(); ++i) if (path.edges[i] == index) {
                 if (path.nodes[i] == match.from && path.nodes[i + 1] == match.to) {
                     if (match.routeIndex < 0 || useContinuity && std::abs(path.cumulative[i] + match.progress * edge.length - previousDistance - expectedAdvance) < std::abs(match.routeDistance - previousDistance - expectedAdvance)) { match.routeIndex = static_cast<int>(i); match.routeDistance = path.cumulative[i] + match.progress * edge.length; }
@@ -23,7 +25,11 @@ Match Data::Associate(Point point, double heading, double speed, const Path& pat
             }
             if (match.routeIndex >= 0) match.opposite = false;
             const double headingPenalty = std::isfinite(heading) && speed >= 1.5 ? 16.0 * std::abs(Wrap(heading - match.heading)) / Pi : 0.0;
-            const double continuity = match.routeIndex >= 0 && useContinuity ? (std::min)(8.0, std::abs(match.routeDistance - previousDistance - expectedAdvance) * .06) : 0.0;
+            // Progress is only comparable on the assigned path. An unrelated
+            // edge cannot get a lower score merely by lacking a progress value.
+            const double continuity = useContinuity && !path.empty()
+                ? (match.routeIndex >= 0 ? (std::min)(8.0, std::abs(match.routeDistance - previousDistance - expectedAdvance) * .06) : 8.0)
+                : 0.0;
             match.score = distance + headingPenalty + continuity - (match.routeIndex >= 0 ? 1.0 : 0.0); candidates.push_back(match);
         }
     }
@@ -34,7 +40,10 @@ Match Data::Associate(Point point, double heading, double speed, const Path& pat
     for (std::size_t i = 0; i < queue.size() && i < 128; ++i) {
         const auto& current = edges[queue[i]];
         for (int node : { current.from, current.to }) {
-            if (nodes[node].edges.size() != 2) continue;
+            // A parking spur splitting an otherwise continuous taxiway
+            // does not create two competing forward taxi directions.
+            if (nodes[node].edges.size() != 2 && (current.kind != 0 ||
+                std::count_if(nodes[node].edges.begin(), nodes[node].edges.end(), [&](int e) { return edges[e].kind != 1; }) != 2)) continue;
             for (int candidate : nodes[node].edges) {
                 if (corridor.count(candidate) || edges[candidate].kind != current.kind) continue;
                 const Point via = nodes[node].p, before = nodes[current.from == node ? current.to : current.from].p, after = nodes[edges[candidate].from == node ? edges[candidate].to : edges[candidate].from].p;
@@ -46,6 +55,9 @@ Match Data::Associate(Point point, double heading, double speed, const Path& pat
     for (std::size_t i = 1; i < candidates.size(); ++i) {
         const auto& alternative = candidates[i];
         if (alternative.edge == best.edge || corridor.count(alternative.edge)) continue;
+        if (afterPush && std::abs(Wrap(alternative.heading - best.heading)) < Pi / 6.0
+            && ((alternative.to == best.from && alternative.progress == 1.0 && best.progress > 0.0)
+                || (alternative.from == best.to && alternative.progress == 0.0 && best.progress < 1.0))) continue;
         if (alternative.score - best.score < 4.0 && Distance(alternative.p, best.p) > 2.0) { best.ambiguous = true; break; }
     }
     // At a fork within source positional precision, do not choose a future turn.
@@ -57,11 +69,46 @@ namespace
 {
 std::string StandKey(std::string id) { if (!id.empty() && id.rfind("stand:", 0) != 0) id = "stand:" + id; return id; }
 bool Contains(const std::vector<std::string>& values, const std::string& value) { return values.empty() || std::find(values.begin(), values.end(), value) != values.end(); }
-bool SameContext(const Context& a, const Context& b)
+bool SameRouteIntent(const Context& a, const Context& b)
 {
     return a.airport == b.airport && a.configuration == b.configuration && a.movement == b.movement && a.standId == b.standId && a.runway == b.runway && a.holdingPointId == b.holdingPointId
-        && a.profile.typeCode == b.profile.typeCode && a.profile.wingspanMetres == b.profile.wingspanMetres && a.profile.lengthMetres == b.profile.lengthMetres && a.coloredDualAxis == b.coloredDualAxis && a.southwestDeicingOccupied == b.southwestDeicingOccupied
+        && (!a.holdingPointId.empty() || a.preferredHoldingPointId == b.preferredHoldingPointId)
+        && a.profile.typeCode == b.profile.typeCode && a.profile.wingspanMetres == b.profile.wingspanMetres && a.coloredDualAxis == b.coloredDualAxis && a.southwestDeicingOccupied == b.southwestDeicingOccupied
         && a.activeArrivalRunways == b.activeArrivalRunways && a.activeDepartureRunways == b.activeDepartureRunways;
+}
+std::string AccessName(const std::string& locationId)
+{
+    const auto separator = locationId.rfind(':');
+    return separator == std::string::npos ? locationId : locationId.substr(separator + 1);
+}
+std::string AssignedHoldingPoint(const Track& track, double now)
+{
+    if (track.context.movement != "departure" || track.path.empty() || !track.hasSample
+        || (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds > 20.0) return {};
+    return AccessName(track.destinationId);
+}
+void ClearDeviation(Track& track)
+{
+    track.offTrack = track.suspect = track.disregardEpisode = false;
+    track.evidence = track.normalEvidence = track.deviationKind = 0;
+    track.recovery = Path();
+}
+// A departure assignment ends at the selected hold. Require a forward
+// crossing of that exact point, including when two reports straddle it.
+bool CrossedDepartureHold(const Data& data, const Track& track, double dt)
+{
+    if (track.context.movement != "departure" || !track.path.progressiveStop.empty() || dt <= 0.0 || dt > 15.0) return false;
+    const auto& nodes = track.path.nodes;
+    const Point end = data.nodes[nodes.back()].p, before = data.nodes[nodes[nodes.size() - 2]].p;
+    const double dx = end.x - before.x, dy = end.y - before.y;
+    const auto along = [&](Point p) { return (p.x - end.x) * dx + (p.y - end.y) * dy; };
+    const double a = along(track.previousRaw), b = along(track.raw);
+    if (a > 0.0 || b < 0.0 || b <= a || Distance(track.previousRaw, end) > 150.0
+        || b - a < .5 * Distance(before, end) * Distance(track.raw, track.previousRaw)) return false;
+    const double t = -a / (b - a);
+    const Point crossing{ track.previousRaw.x + t * (track.raw.x - track.previousRaw.x),
+        track.previousRaw.y + t * (track.raw.y - track.previousRaw.y) };
+    return Distance(crossing, end) <= 15.0;
 }
 }
 
@@ -73,82 +120,106 @@ void Engine::Impl::EnsureRoute(Track& track, double now)
     if (context.movement != "departure" && !arrival) { track.routeError = "No LFPG departure or arrival intent identified"; return; }
     if (context.configuration != "east" && context.configuration != "west") { track.routeError = "No active LFPG runway configuration identified"; return; }
     auto stand = data.locations.find(StandKey(context.standId));
+    if (arrival && (stand == data.locations.end() || stand->second.kind != 1)) {
+        track.routeError = "No connected assigned stand"; return;
+    }
+    if (!arrival && (track.pushing || track.departureComplete)) return;
+    if (!arrival && !track.reanchorRoute && stand == data.locations.end() && context.standId.empty() && track.speed < 1.5) {
+        // Only a unique graph stand can anchor a parked departure without Ramp Agent.
+        double nearest = 45.0, second = Infinity;
+        for (auto candidate = data.locations.begin(); candidate != data.locations.end(); ++candidate) {
+            if (candidate->second.kind != 1) continue;
+            const double distance = Distance(track.raw, data.nodes[candidate->second.node].p);
+            if (distance < nearest || (distance == nearest && stand != data.locations.end() && candidate->first < stand->first)) {
+                if (stand != data.locations.end() && stand->second.node != candidate->second.node) second = nearest;
+                nearest = distance; stand = candidate;
+            } else if (stand == data.locations.end() || stand->second.node != candidate->second.node) second = (std::min)(second, distance);
+        }
+        if (second - nearest < 6.0) {
+            // Adjacent stands can have almost coincident endpoints (Q20/Q21).
+            // Only break the tie on an unmistakable named parking lead-in.
+            stand = data.locations.end();
+            if (track.match.valid && !track.match.ambiguous && track.match.distance <= 3.0) {
+                const auto& edge = data.edges[track.match.edge];
+                const auto candidate = data.locations.find(StandKey(edge.name));
+                if (edge.kind == 1 && candidate != data.locations.end() && candidate->second.kind == 1
+                    && (candidate->second.node == edge.from || candidate->second.node == edge.to)
+                    && Distance(track.raw, data.nodes[candidate->second.node].p) < 45.0) stand = candidate;
+            }
+        }
+    }
     Path observedPrefix;
     std::string observedOrigin;
-    // A new holding point/runway changes the destination, not the observed
-    // origin. Preserve the currently entered legal arc instead of the old gate.
+    // After vacating, the measured arc is the arrival origin even when the
+    // assigned stand first arrives kilometres beyond the runway access.
     const bool awayFromStand = stand == data.locations.end() || Distance(track.raw, data.nodes[stand->second.node].p) > 45.0 || track.speed >= 1.5;
-    if (track.reanchorRoute && awayFromStand && (!track.match.valid || track.match.ambiguous || !data.AllowArc(track.match.edge, track.match.from, context))) {
-        track.routeError = "Waiting for an unambiguous legal directed position after route intent changed"; return;
-    }
-    if (track.reanchorRoute && awayFromStand && track.match.valid && !track.match.ambiguous && data.AllowArc(track.match.edge, track.match.from, context)) {
-        observedPrefix.nodes = { track.match.from, track.match.to }; observedPrefix.edges = { track.match.edge }; data.Rebuild(observedPrefix);
-        observedOrigin = "observed:" + data.nodes[track.match.from].id;
+    const bool directedArrival = arrival && (track.movementHeadingMeasured || track.taxiStarted || track.reanchorRoute);
+    const bool directedDeparture = !arrival && (stand == data.locations.end() || ((track.reanchorRoute || track.taxiStarted) && awayFromStand));
+    if (directedArrival || directedDeparture) {
+        const auto& observed = track.match;
+        const bool directionKnown = track.reanchorRoute || track.movementHeadingMeasured || track.taxiStarted;
+        if (!directionKnown || !observed.valid || observed.ambiguous || observed.distance > 30.0
+            || !data.AllowArc(observed.edge, observed.from, context)) {
+            if (track.speed >= 1.5) track.routeRetryAfter = now;
+            track.routeError = "Waiting for an unambiguous legal directed position"; return;
+        }
+        observedPrefix.nodes = { observed.from, observed.to }; observedPrefix.edges = { observed.edge }; data.Rebuild(observedPrefix);
+        observedOrigin = "observed:" + data.nodes[observed.from].id;
         if (arrival) {
-            if (stand == data.locations.end() || stand->second.kind != 1) { track.routeError = "No connected assigned stand"; return; }
-            Path route = data.Search(observedPrefix.nodes.back(), stand->second.node, context, observedOrigin, stand->first, false, &observedPrefix);
+            Path route = data.Search(observed.to, stand->second.node, context, observedOrigin, stand->first, false, &observedPrefix);
             if (route.empty()) { track.routeError = "No legal standard route from the observed position"; return; }
-            track.path = route; track.standard = route; track.originId = observedOrigin; track.destinationId = stand->first; track.progress = track.match.progress * data.edges[track.match.edge].length;
+            track.path = route; track.standard = route; track.originId = observedOrigin; track.destinationId = stand->first;
+            track.progress = observed.progress * data.edges[observed.edge].length;
             track.match = data.Associate(track.raw, track.movementHeading, track.speed, track.path, track.progress, 0, false);
             track.reanchorRoute = false; track.routeError.clear(); return;
-        }
-    }
-    if (observedPrefix.empty() && stand == data.locations.end() && !arrival && context.standId.empty()) {
-        // A departure's observed origin is independent of Ramp Agent. Only a
-        // real, clearly identified graph stand can anchor a stationary target.
-        if (track.speed < 1.5) {
-            double nearest = 45.0, second = Infinity;
-            for (auto candidate = data.locations.begin(); candidate != data.locations.end(); ++candidate) {
-                if (candidate->second.kind != 1) continue;
-                const double distance = Distance(track.raw, data.nodes[candidate->second.node].p);
-                if (distance < nearest || distance == nearest && stand != data.locations.end() && candidate->first < stand->first) {
-                    if (stand != data.locations.end() && stand->second.node != candidate->second.node) second = nearest;
-                    nearest = distance; stand = candidate;
-                } else if (stand == data.locations.end() || stand->second.node != candidate->second.node) second = (std::min)(second, distance);
-            }
-            if (second - nearest < 6.0) stand = data.locations.end();
-        }
-        if (stand == data.locations.end()) {
-            const bool headingKnown = track.movementHeadingMeasured;
-            const Match observed = data.Associate(track.raw, headingKnown ? track.movementHeading : std::numeric_limits<double>::quiet_NaN(), track.speed, Path(), 0, 0, false);
-            if (track.speed < 1.5 || !headingKnown || !observed.valid || observed.ambiguous || observed.distance > 30.0 || !data.AllowArc(observed.edge, observed.from, context)) {
-                track.routeError = "No unambiguous departure stand or directed taxiway identified"; return;
-            }
-            observedPrefix.nodes = { observed.from, observed.to }; observedPrefix.edges = { observed.edge }; data.Rebuild(observedPrefix);
-            observedOrigin = "observed:" + data.nodes[observed.from].id;
         }
     }
     if (observedPrefix.empty() && (stand == data.locations.end() || stand->second.kind != 1)) { track.routeError = "No connected assigned stand"; return; }
     const Point originPoint = !observedPrefix.empty() ? track.raw : data.nodes[stand->second.node].p;
     std::vector<const Access*> choices;
+    const Access* preferred = nullptr;
     for (const auto& access : data.accesses) {
         if (access.ppr || !(access.configuration & ConfigurationMask(context.configuration)) || access.role != (arrival ? "arrival" : "departure")) continue;
         if (!context.runway.empty() && access.runway != context.runway) continue;
         const auto& active = arrival ? context.activeArrivalRunways : context.activeDepartureRunways; if (!Contains(active, access.runway)) continue;
-        if (!context.holdingPointId.empty()) {
+        if (!arrival && !context.holdingPointId.empty()) {
             const auto location = data.locations.find(context.holdingPointId);
             const bool direct = access.locationId == context.holdingPointId || location != data.locations.end() && location->second.node == access.node;
-            const bool suffix = access.locationId.size() >= context.holdingPointId.size() && access.locationId.compare(access.locationId.size() - context.holdingPointId.size(), context.holdingPointId.size(), context.holdingPointId) == 0;
-            if (!direct && !suffix) continue;
+            if (!direct && AccessName(access.locationId) != context.holdingPointId) continue;
+        } else if (!arrival && !context.preferredHoldingPointId.empty() && AccessName(access.locationId) == context.preferredHoldingPointId) {
+            preferred = &access;
         }
-        if (arrival && Distance(track.raw, data.nodes[access.node].p) > 450.0) continue;
+        if (arrival && Distance(track.raw, data.nodes[access.node].p) > 30.0) continue;
         choices.push_back(&access);
     }
     if (choices.empty()) { track.routeError = "No compatible runway access identified"; return; }
     std::sort(choices.begin(), choices.end(), [&](const Access* a, const Access* b) { return Distance(arrival ? track.raw : originPoint, data.nodes[a->node].p) < Distance(arrival ? track.raw : originPoint, data.nodes[b->node].p); });
+    if (preferred) {
+        const auto it = std::find(choices.begin(), choices.end(), preferred);
+        std::rotate(choices.begin(), it, it + 1);
+    }
     Path best; double bestDistance = Infinity; int attempts = 0;
     for (const auto* access : choices) {
-        if (++attempts > 8) break;
+        if (access != preferred && ++attempts > 8) break;
         Context actual = context; actual.runway = access->runway;
         const int from = arrival ? access->node : !observedPrefix.empty() ? observedPrefix.nodes.back() : stand->second.node, to = arrival ? stand->second.node : access->node;
         const std::string origin = arrival ? access->locationId : !observedPrefix.empty() ? observedOrigin : stand->first, destination = arrival ? stand->first : access->locationId;
         Path route = data.Search(from, to, actual, origin, destination, false, observedPrefix.empty() ? nullptr : &observedPrefix);
         if (!route.empty() && route.distance < bestDistance) { bestDistance = route.distance; best = std::move(route); track.originId = origin; track.destinationId = destination; }
+        if (access == preferred && !best.empty()) break;
     }
     if (best.empty()) { track.routeError = "No legal standard route for this aircraft and configuration"; return; }
-    track.path = best; track.standard = best; track.reanchorRoute = false; track.disregardEpisode = false; track.routeError.clear(); track.progress = 0.0; track.evidence = 0; track.offTrack = false; track.suspect = false;
-    const double heading = track.speed >= 1.5 ? track.movementHeading : std::numeric_limits<double>::quiet_NaN();
-    track.match = data.Associate(track.raw, heading, track.speed, track.path, 0, 0, false);
+    track.path = best; track.standard = best; track.reanchorRoute = false; track.routeError.clear(); track.progress = 0.0;
+    ClearDeviation(track);
+    if (observedPrefix.empty()) {
+        track.match = data.Associate(track.raw, track.movementHeading, track.speed, track.path, 0, 0, false);
+    } else {
+        // Keep the directed arc that was just validated, not a neighbouring
+        // parking spur under the stationary nose after a push.
+        track.match.routeIndex = 0;
+        track.match.routeDistance = track.match.progress * data.edges[track.match.edge].length;
+        track.match.opposite = false;
+    }
     if (track.match.routeIndex >= 0) track.progress = track.match.routeDistance;
 }
 
@@ -167,10 +238,24 @@ void Engine::SetContext(const std::string& callsign, const Context& context)
 {
     if (callsign.empty()) return;
     std::lock_guard<std::mutex> lock(impl_->mutex); auto& track = impl_->tracks[callsign];
-    if (track.hasContext && SameContext(track.context, context)) return;
-    const bool routeChanged = track.hasContext && (track.context.airport != context.airport || track.context.configuration != context.configuration || track.context.movement != context.movement || track.context.standId != context.standId || track.context.runway != context.runway || track.context.holdingPointId != context.holdingPointId || track.context.profile.typeCode != context.profile.typeCode || track.context.profile.wingspanMetres != context.profile.wingspanMetres || track.context.coloredDualAxis != context.coloredDualAxis || track.context.southwestDeicingOccupied != context.southwestDeicingOccupied || track.context.activeArrivalRunways != context.activeArrivalRunways || track.context.activeDepartureRunways != context.activeDepartureRunways);
+    if (track.hasContext && SameRouteIntent(track.context, context)) {
+        // A ground status change must never invalidate a controller route.
+        track.context.pushback = context.pushback;
+        track.context.profile.lengthMetres = context.profile.lengthMetres;
+        return;
+    }
+    if (track.hasContext) {
+        const bool changedMovement = track.context.movement != context.movement;
+        if (changedMovement) track.pushing = track.taxiStarted = false;
+        const auto origin = impl_->data.locations.find(track.originId);
+        const bool stillParked = !track.taxiStarted && track.speed < .5 && origin != impl_->data.locations.end()
+            && origin->second.kind == 1 && Distance(track.raw, impl_->data.nodes[origin->second.node].p) < 45.0;
+        track.reanchorRoute = !changedMovement && !stillParked && track.hasSample && (!track.path.empty() || track.taxiStarted);
+        track.departureComplete = false; track.approachedStop = false;
+        track.path = Path(); track.standard = Path(); track.editHistory.clear();
+        ClearDeviation(track);
+    }
     track.context = context; track.hasContext = true; track.previewRevision = impl_->nextPreviewRevision++;
-    if (routeChanged) { track.reanchorRoute = track.hasSample && !track.path.empty(); track.disregardEpisode = false; track.path = Path(); track.standard = Path(); track.recovery = Path(); track.editHistory.clear(); track.offTrack = false; track.evidence = 0; }
     track.routeRetryAfter = 0.0;
     if (track.path.empty()) impl_->EnsureRoute(track, track.hasSample ? track.sample.receivedAt : 0.0);
 }
@@ -187,27 +272,99 @@ bool Engine::Observe(const Sample& sample)
     const double measured = dt > 0.0 && displacement > 12.0 ? displacement / dt : -1.0;
     const bool bodyValid = std::isfinite(sample.headingTrueDegrees) && sample.headingTrueDegrees >= 0.0 && sample.headingTrueDegrees < 360.0;
     const double body = bodyValid ? (90.0 - sample.headingTrueDegrees) * Pi / 180.0 : track.bodyHeading;
-    const double direction = measured >= 0.0 && dt <= 15.0 ? std::atan2(raw.y - track.raw.y, raw.x - track.raw.x) : bodyValid ? body : std::numeric_limits<double>::quiet_NaN();
+    // Slow taxi and reverse pushes often move less than 12 m per report.
+    // Measure the displacement over several fresh samples, never render ticks.
+    const Point anchor = measured >= 0.0 ? track.raw : track.motionAnchor;
+    const double window = measured >= 0.0 ? dt : sample.receivedAt - track.motionAnchorAt;
+    const bool measuredDirection = window > 0.0 && window <= 15.0 && Distance(raw, anchor) > 12.0;
+    const double direction = measuredDirection ? std::atan2(raw.y - anchor.y, raw.x - anchor.x) : bodyValid ? body : std::numeric_limits<double>::quiet_NaN();
     const double rawSpeed = sample.groundSpeedKnots * KnotsToMetres;
     const double observedSpeed = measured >= 0.0 ? .7 * rawSpeed + .3 * measured : rawSpeed;
     const double speed = rawSpeed < .5 && measured < 0.0 ? 0.0 : track.hasSample ? .65 * observedSpeed + .35 * track.speed : observedSpeed;
     const bool continuity = track.hasSample && dt <= 10.0;
     track.previousRaw = track.raw; track.raw = raw; track.speed = speed; track.bodyHeading = body;
-    const bool measuredDirection = measured >= 0.0 && dt <= 15.0;
+    if (measuredDirection || window > 15.0 || rawSpeed < .5) {
+        track.motionAnchor = raw; track.motionAnchorAt = sample.receivedAt;
+    }
     if (measuredDirection && !track.movementHeadingMeasured && track.path.empty()) track.routeRetryAfter = 0.0;
     if (std::isfinite(direction)) track.movementHeading = direction;
     track.movementHeadingMeasured = measuredDirection;
     const double expected = continuity ? track.speed * dt : 0.0;
     track.sample = sample; track.hasSample = true; track.previewRevision = impl_->nextPreviewRevision++;
     if (!impl_->data.ready) return true;
+    const auto& data = impl_->data;
+    track.match = data.Associate(raw, direction, speed, track.path, track.progress, expected, continuity);
+    const bool forward = measuredDirection && speed >= 1.5 && (!bodyValid || std::cos(direction - body) > .5);
+    if (track.hasContext && track.context.movement == "departure" && !track.taxiStarted && !track.offTrack) {
+        const bool reversing = measuredDirection && bodyValid && std::cos(direction - body) < -.5;
+        if (rawSpeed < 4.0 && !forward && (reversing || (track.context.pushback && rawSpeed >= .5)))
+            track.pushing = true;
+        if (track.pushing) {
+            ClearDeviation(track);
+            // Reverse motion does not tell us which way the pilot will taxi.
+            // Once stopped after a push, the nose identifies the forward arc;
+            // otherwise require measured forward movement before replanning.
+            const bool stopped = bodyValid && rawSpeed < .5 && displacement < 3.0;
+            if (!forward && !stopped) return true;
+            if (!track.path.controller) {
+                const double heading = stopped ? body : direction;
+                const auto observed = data.Associate(raw, heading, (std::max)(1.5, speed), Path(), 0, 0, false, stopped);
+                if (stopped && (!observed.valid || observed.ambiguous || data.edges[observed.edge].kind != 0
+                    || observed.distance > 30.0 || !data.AllowArc(observed.edge, observed.from, track.context))) return true;
+                track.match = observed; track.movementHeading = heading;
+                track.path = Path(); track.standard = Path(); track.progress = 0.0;
+                track.reanchorRoute = true; track.routeRetryAfter = 0.0;
+            }
+            track.pushing = false;
+        }
+    }
+    if (forward) track.taxiStarted = true;
     if (track.path.empty()) impl_->EnsureRoute(track, sample.receivedAt);
-    const Match match = impl_->data.Associate(raw, direction, speed, track.path, track.progress, expected, continuity);
-    track.match = match;
     if (track.path.empty()) return true;
+    if (track.departureComplete || CrossedDepartureHold(data, track, dt)) {
+        track.departureComplete = true; track.progress = track.path.distance;
+        ClearDeviation(track);
+        return true;
+    }
+    // A gate may be several metres from its graph node, often closer to a
+    // neighbouring parking spur. A parked aircraft cannot take a wrong turn.
+    if (!track.taxiStarted && !track.offTrack && track.context.movement == "departure" && rawSpeed < .5
+        && Distance(raw, data.nodes[track.path.nodes.front()].p) < 60.0) {
+        ClearDeviation(track); return true;
+    }
+    const Match& match = track.match;
     int kind = 0;
-    if (!match.valid) kind = 3;
-    else if (!match.ambiguous && match.routeIndex < 0) {
-        if (!match.opposite || speed >= 1.5 && displacement > 12.0) kind = match.opposite ? 2 : 1;
+    if (!track.path.progressiveStop.empty()) {
+        // A report just beyond a junction can already be matched to the
+        // next taxiway. Measure against the physical stop, not its edge ID.
+        constexpr double tolerance = 15.0;
+        const auto end = data.PointAt(track.path, track.path.distance);
+        const double distance = Distance(raw, end.p);
+        const bool onFinal = match.valid && match.routeIndex == static_cast<int>(track.path.edges.size()) - 1;
+        const bool closeAlongRoute = track.path.distance - track.progress <= 100.0 + displacement || onFinal;
+        if (!track.approachedStop && closeAlongRoute) {
+            const double dx = raw.x - track.previousRaw.x, dy = raw.y - track.previousRaw.y;
+            const double fraction = displacement > .01 && dt > 0 && dt <= 15
+                ? Clamp(((end.p.x - track.previousRaw.x) * dx + (end.p.y - track.previousRaw.y) * dy) /
+                    (displacement * displacement), 0.0, 1.0) : 1.0;
+            const Point closest{track.previousRaw.x + fraction * dx, track.previousRaw.y + fraction * dy};
+            track.approachedStop = Distance(closest, end.p) <= tolerance ||
+                (onFinal && match.routeDistance > track.path.distance + tolerance);
+        }
+        if (track.approachedStop) {
+            if (distance <= tolerance) {
+                if (onFinal) track.progress = (std::max)(track.progress, (std::min)(track.path.distance, match.routeDistance));
+                ClearDeviation(track);
+                return true;
+            }
+            kind = 4;
+            track.progress = track.path.distance;
+            track.recovery = {};
+        }
+    }
+    if (!kind && !match.valid) kind = 3;
+    else if (!kind && !match.ambiguous && match.routeIndex < 0) {
+        if (!match.opposite || (speed >= 1.5 && measuredDirection)) kind = match.opposite ? 2 : 1;
     }
     if (kind) {
         if (track.deviationKind != kind || dt > 15.0) { track.evidence = 1; track.evidenceStart = sample.receivedAt; track.lastEvidence = sample.receivedAt; }
@@ -221,7 +378,7 @@ bool Engine::Observe(const Sample& sample)
         if (track.normalEvidence >= 2) { track.offTrack = false; track.disregardEpisode = false; track.recovery = Path(); }
     } else { track.evidence = 0; track.suspect = false; track.deviationKind = 0; }
     if (track.offTrack && (!match.valid || !track.recovery.empty() && (track.recovery.edges.front() != match.edge || track.recovery.nodes.front() != match.from))) track.recovery = Path();
-    if (track.offTrack && match.valid && track.recovery.empty() && impl_->data.AllowArc(match.edge, match.from, track.context)) {
+    if (track.offTrack && kind != 4 && match.valid && track.recovery.empty() && impl_->data.AllowArc(match.edge, match.from, track.context)) {
         Path prefix; prefix.nodes = { match.from, match.to }; prefix.edges = { match.edge }; impl_->data.Rebuild(prefix);
         std::vector<int> remaining;
         for (int waypoint : track.path.waypoints) { auto found = std::find(track.path.nodes.begin(), track.path.nodes.end(), waypoint); if (found != track.path.nodes.end() && track.path.cumulative[static_cast<std::size_t>(found - track.path.nodes.begin())] > track.progress + 1.0) remaining.push_back(waypoint); }
@@ -237,14 +394,16 @@ bool Engine::Observe(const Sample& sample)
         }
         // Never silently discard remaining explicitly entered taxiway names.
         // If those instructions cannot be safely recovered, require a new edit.
-        track.recovery = impl_->data.Search(match.to, track.path.nodes.back(), track.context, track.originId, track.destinationId, true, &prefix, remaining, remainingTaxiways);
+        track.recovery = impl_->ControllerPath(track, prefix, remaining, track.path.progressiveStop, remainingTaxiways);
     }
     return true;
 }
 
 Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& track, double now) const
 {
+    // Keep tag reads independent of route clipping and recovery proposals.
     Snapshot result; result.callsign = callsign; result.previewRevision = track.previewRevision;
+    result.departureHoldingPoint = AssignedHoldingPoint(track, now);
     if (!track.hasSample) { result.dataQuality = "NO DATA"; result.routeMessage = track.routeError; return result; }
     const double age = (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds;
     result.reportAgeSeconds = age; result.dataQuality = age > 20.0 ? "LOST" : age > 10.0 ? "STALE" : track.match.ambiguous ? "AMBIGUOUS" : "TRACKED";
@@ -254,7 +413,9 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
     result.collisionAlert = age <= 20.0 && track.collision && pair != pairs.end() && pair->second.active; result.collisionCritical = result.collisionAlert && track.critical;
     result.collisionWith = track.collisionWith; result.collisionMessage = track.collisionMessage;
     result.offTrackDeviation = age <= 20.0 && track.offTrack; result.offTrackAlert = result.offTrackDeviation && !track.disregardEpisode && !track.disregardPermanent; result.suspectedOffTrack = !result.offTrackDeviation && track.suspect;
-    if (result.offTrackAlert) result.offTrackMessage = track.deviationKind == 2 ? "Opposite movement to assigned route" : track.deviationKind == 3 ? "Position outside matched taxiway network" : "Observed taxiway differs from assigned route";
+    result.stopOverrun = result.offTrackAlert && track.deviationKind == 4;
+    if (result.offTrackAlert) result.offTrackMessage = track.deviationKind == 4 ? "Passed STOP " + StopName(track.path.progressiveStop)
+        : track.deviationKind == 2 ? "Opposite movement to assigned route" : track.deviationKind == 3 ? "Position outside matched taxiway network" : "Observed taxiway differs from assigned route";
     result.controllerRoute = track.path.controller; result.provisionalRoute = !track.path.controller; result.routeMessage = track.routeError;
     if (track.path.empty() || age > 20.0) return result;
     const bool recovery = track.offTrack && !track.recovery.empty(); const Path& display = recovery ? track.recovery : track.path;
@@ -276,13 +437,30 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
         if (!result.taxiwayRoute.empty()) result.taxiwayRoute += " ";
         result.taxiwayRoute += name; lastTaxiway = name;
     }
+    result.progressiveStop = StopName(track.path.progressiveStop);
+    if (!result.progressiveStop.empty()) result.taxiwayRoute += " STOP " + result.progressiveStop;
     for (std::size_t i = 0; i < display.nodes.size(); ++i) {
+        if (i + 1 == display.nodes.size() && !display.progressiveStop.empty()) {
+            if (display.distance > progress + .1) {
+                auto point = Geographic(data.PointAt(display, display.distance).p);
+                point.nodeId = display.progressiveStop;
+                point.controllerSegment = true;
+                result.remainingRoute.push_back(std::move(point));
+            }
+            break;
+        }
         if (display.cumulative[i] <= progress + .1) continue;
         const auto& node = data.nodes[display.nodes[i]]; RoutePoint point; point.latitude = node.latitude; point.longitude = node.longitude; point.nodeId = node.id;
         point.editable = i + 1 < display.nodes.size() && data.IsJunction(display.nodes[i]);
         point.controllerSegment = !recovery && i > 0 && i - 1 < display.controllerSegments.size() && display.controllerSegments[i - 1]; result.remainingRoute.push_back(std::move(point));
     }
     return result;
+}
+std::string Engine::DepartureHoldingPoint(const std::string& callsign, double now) const
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto found = impl_->tracks.find(callsign);
+    return found == impl_->tracks.end() ? std::string() : AssignedHoldingPoint(found->second, now);
 }
 Snapshot Engine::GetSnapshot(const std::string& callsign, double now) const { std::lock_guard<std::mutex> lock(impl_->mutex); const auto found = impl_->tracks.find(callsign); return found == impl_->tracks.end() ? Snapshot() : impl_->SnapshotFor(callsign, found->second, now); }
 std::vector<Snapshot> Engine::GetSnapshots(double now) const { std::lock_guard<std::mutex> lock(impl_->mutex); std::vector<Snapshot> results; results.reserve(impl_->tracks.size()); for (const auto& track : impl_->tracks) results.push_back(impl_->SnapshotFor(track.first, track.second, now)); return results; }

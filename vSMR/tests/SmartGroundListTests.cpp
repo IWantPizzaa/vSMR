@@ -37,6 +37,9 @@ std::vector<std::string> RunSmartGroundListTests()
     check(DisplayRoute("N B3 D C Q E1 E2 E3") == "N B3 D C Q...", "Long list route shows an explicit truncation indicator at a taxiway boundary.");
     check(DisplayRoute("VERYLONGTAXIWAYNAME").size() == 15, "Every Route item fits the SDK's fifteen-character payload.");
     Actions actions; PendingAction result;
+    check(DisplayRoute("A N STOP MIDDLE 2") == "STOP MIDDLE 2", "Keep a progressive stop visible in a narrow cell.");
+    const int stop = actions.Add("TEST", Action::Stop, "MIDDLE 3");
+    check(actions.Take(stop, result) && result.stop == "MIDDLE 3" && result.callsign == "TEST", "Stop belongs to the clicked aircraft.");
     const int first = actions.Add("AFR123", Action::Edit);
     const int second = actions.Add("BAW456", Action::Reset);
     check(actions.Take(first, result) && result.callsign == "AFR123" && result.action == Action::Edit,

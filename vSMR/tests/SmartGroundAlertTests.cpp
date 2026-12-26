@@ -14,6 +14,8 @@ std::vector<std::string> RunSmartGroundAlertTests(const std::filesystem::path& r
 	const auto expect = [&](bool condition, const char* message) { if (!condition) failures.push_back(message); };
 	using namespace VsmrSmartGround;
 	TagAlertState state;
+	const auto overrun = ResolveTagAlerts({false, true, false, "", "Passed STOP TA1", true}, {});
+	expect(overrun.warning && overrun.text == "STOP PASSED", "A stop overrun is a warning with a distinct tag");
 	expect(ResolveTagAlerts(state, {}).text.empty(), "Smart Ground has no tag band without an active alert");
 	state = { true, true, true, "afr123", "Aircraft envelopes may conflict." };
 	const auto sessionDisabled = ResolveTagAlerts(state, {}, false);

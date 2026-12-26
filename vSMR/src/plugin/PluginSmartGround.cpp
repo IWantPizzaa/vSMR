@@ -26,9 +26,9 @@ bool CSMRPlugin::HandleSmartGroundRouteFunctionCall(int functionId, const char* 
         for (CSMRRadar* radar : RadarScreensOpened)
             if (radar != nullptr && !radar->IsShutdownRequested()) radar->RequestRefresh();
     };
-    const auto add = [this](const std::string& callsign, Action action) {
+    const auto add = [this](const std::string& callsign, Action action, const std::string& stop = {}) {
         std::lock_guard<std::mutex> guard(SmartGroundRouteActionsMutex);
-        return SmartGroundRouteActions.Add(callsign, action);
+        return SmartGroundRouteActions.Add(callsign, action, stop);
     };
     if (functionId == TAG_FUNC_ROUTE_MENU)
     {
@@ -41,6 +41,15 @@ bool CSMRPlugin::HandleSmartGroundRouteFunctionCall(int functionId, const char* 
         const std::string title = "Route " + callsign;
         OpenPopupList(area, title.c_str(), 1);
         AddPopupListElement("Edit manually", "", add(callsign, Action::Edit), false);
+        const auto snapshot = VsmrSmartGround::Service().GetSnapshot(callsign, RouteNow());
+        if (snapshot.routeAvailable) {
+            for (const auto& stop : VsmrSmartGround::Service().ProgressiveStops()) {
+                if (stop.nodeId.rfind("MIDDLE ", 0) != 0) continue;
+                const auto label = "STOP " + stop.nodeId;
+                AddPopupListElement(label.c_str(), "", add(callsign, Action::Stop, stop.nodeId), snapshot.progressiveStop == stop.nodeId);
+            }
+            if (!snapshot.progressiveStop.empty()) AddPopupListElement("Resume route", "", add(callsign, Action::Stop), false);
+        }
         AddPopupListElement("Reset route", "", add(callsign, Action::Reset), false);
         AddPopupListElement("Close", "", add(callsign, Action::Close), false);
         return true;
@@ -62,7 +71,9 @@ bool CSMRPlugin::HandleSmartGroundRouteFunctionCall(int functionId, const char* 
         return true;
     }
     std::string error;
-    const bool success = pending.action == Action::Reset
+    const bool success = pending.action == Action::Stop
+        ? VsmrSmartGround::Service().SetProgressiveStop(pending.callsign, pending.stop, error)
+        : pending.action == Action::Reset
         ? VsmrSmartGround::Service().ResetRoute(pending.callsign, error)
         : VsmrSmartGround::Service().SetTaxiwayRoute(pending.callsign, itemString ? itemString : "", error);
     if (!success)

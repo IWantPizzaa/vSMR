@@ -216,6 +216,7 @@ namespace
 		HashSceneValue(result, target.holdingPoint);
 		HashSceneValue(result, target.smartGround.collision);
 		HashSceneValue(result, target.smartGround.offTrack);
+		HashSceneValue(result, target.smartGround.stopOverrun);
 		HashSceneValue(result, target.smartGround.critical);
 		HashSceneValue(result, target.smartGround.conflictingCallsign);
 		HashSceneValue(result, target.smartGround.reason);

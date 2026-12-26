@@ -108,6 +108,7 @@ namespace VsmrScene
 
 	struct SmartGroundState
 	{
+		bool stopOverrun = false;
 		bool collision = false;
 		bool offTrack = false;
 		bool critical = false;

@@ -6,6 +6,18 @@ std::vector<std::string> RunSmartGroundOverlayTests()
     using namespace VsmrSmartGroundOverlay;
     std::vector<std::string> failures;
     const auto check = [&](bool condition, const char* message) { if (!condition) failures.emplace_back(message); };
+    RouteVisibility selection;
+    selection.Select("AFR123");
+    selection.hidden = true;
+    selection.Select("AFR123");
+    check(selection.hidden, "A refresh must not restore a dismissed route.");
+    selection.ClickAircraft("BAW456");
+    check(selection.hidden, "An unrelated hit must not restore a dismissed route.");
+    selection.ClickAircraft("AFR123");
+    check(!selection.hidden, "Explicitly selecting the same aircraft restores its route.");
+    selection.hidden = true;
+    selection.Select("BAW456");
+    check(!selection.hidden, "A new ASEL selection must have its own visible route.");
     HandleIdentity decoded;
     check(DecodeHandle(EncodeHandle({ "AFR123", "osm:2318941305", 0 }).c_str(), decoded),
         "Smart Ground main route handle must round-trip a real source node.");

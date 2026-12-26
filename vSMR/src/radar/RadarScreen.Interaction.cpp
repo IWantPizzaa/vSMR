@@ -424,6 +424,73 @@ namespace
 	}
 }
 
+bool CSMRRadar::SmartGroundOwnsPoint(int viewportId, POINT point)
+{
+	const auto area = SmartGroundViewAreas.find(viewportId);
+	if (area == SmartGroundViewAreas.end() || !area->second.PtInRect(point) ||
+		IsPointInRuntimeMenuOverlay(this, point)) return false;
+	const auto* inset = TopmostVisibleInsetFrameAtPoint(this, point);
+	if (inset != nullptr)
+	{
+		if (!inset->IsAvisoViewport() || inset->m_Id != viewportId || inset->m_AvisoTagHits.At(point)) return false;
+		for (const auto& target : inset->m_TargetPoints)
+			if (std::abs(target.second.x - point.x) <= 10 && std::abs(target.second.y - point.y) <= 10) return false;
+		return true;
+	}
+	if (viewportId != 0) return false;
+	for (const auto& tag : tagAreas) if (tag.second.PtInRect(point)) return false;
+	for (const auto& target : targetAreas) if (target.second.PtInRect(point)) return false;
+	return true;
+}
+
+void CSMRRadar::TrackStopClick(UINT message, POINT point, bool overMenu)
+{
+	// Observe a short right click without consuming the host's pan gesture.
+	// Coordinate conversion and route assignment run during the next paint.
+	auto& press = SmartGroundStopClick;
+	if (message == WM_RBUTTONDOWN) press = {};
+	if (press.released) return;
+	if (message != WM_RBUTTONDOWN && press.viewport < 0) return;
+	if (overMenu || SmartGroundSelection.hidden || SmartGroundSelection.callsign.empty() ||
+		SmartGroundDragging || !TagBeingDragged.empty()) { press = {}; return; }
+	if (message == WM_MOUSEMOVE || message == WM_RBUTTONUP) {
+		if (std::abs(press.start.x - point.x) > 3 || std::abs(press.start.y - point.y) > 3 ||
+			::GetTickCount64() - press.time > 800) { press = {}; return; }
+		if (message == WM_MOUSEMOVE) return;
+	}
+	const auto* inset = TopmostVisibleInsetFrameAtPoint(this, point);
+	const int viewport = inset ? inset->m_Id : 0;
+	if (!SmartGroundOwnsPoint(viewport, point)) { press = {}; return; }
+	if (message == WM_RBUTTONDOWN) {
+		// The route handle has its own SDK click callback.
+		const auto controls = SmartGroundControls.find(viewport);
+		if (controls != SmartGroundControls.end())
+			for (const auto& box : controls->second) if (box.PtInRect(point)) return;
+		press = {point, viewport, SmartGroundSelection.callsign, ::GetTickCount64(), false};
+	} else if (press.viewport == viewport && press.callsign == SmartGroundSelection.callsign) {
+		press.released = true;
+		const HWND host = AvisoRefreshHostWindow.load(std::memory_order_acquire);
+		if (host && ::IsWindow(host)) ::InvalidateRect(host, nullptr, FALSE);
+	} else press = {};
+}
+
+void CSMRRadar::HideSmartGroundRouteAt(POINT point)
+{
+	if (SmartGroundSelection.hidden || SmartGroundSelection.callsign.empty() ||
+		SmartGroundDragging) return;
+	const auto* inset = TopmostVisibleInsetFrameAtPoint(this, point);
+	const int viewport = inset ? inset->m_Id : 0;
+	if (!SmartGroundOwnsPoint(viewport, point)) return;
+	const auto controls = SmartGroundControls.find(viewport);
+	if (controls != SmartGroundControls.end())
+		for (const auto& control : controls->second) if (control.PtInRect(point)) return;
+	// This is called by the mouse hook. Leave EuroScope's selection and its
+	// double-click handling alone, and never invoke SDK functions from here.
+	SmartGroundSelection.hidden = true;
+	const HWND host = AvisoRefreshHostWindow.load(std::memory_order_acquire);
+	if (host && ::IsWindow(host)) ::InvalidateRect(host, nullptr, FALSE);
+}
+
 void CSMRRadar::OnButtonDownScreenObject(int ObjectType, const char * sObjectId, POINT Pt, RECT Area, int Button)
 {
 	if (!OwnsOverlayPointer(this, Pt))
@@ -1244,6 +1311,11 @@ void CSMRRadar::OnClickScreenObjectImpl(int ObjectType, const char * sObjectId, 
 	}
 	const bool hasObjectId = (sObjectId != nullptr && sObjectId[0] != '\0');
 	const char* objectId = hasObjectId ? sObjectId : "";
+	if (SmartGroundSelection.hidden && hasObjectId &&
+		(ObjectType == DRAWING_AC_SYMBOL || ObjectType == DRAWING_AC_SYMBOL_APPWINDOW1 ||
+		 ObjectType == DRAWING_AC_SYMBOL_APPWINDOW3 || ObjectType == DRAWING_TAG ||
+		 (ObjectType >= TAG_CITEM_NO && ObjectType <= TAG_CITEM_RELEASED)))
+		SmartGroundSelection.ClickAircraft(objectId);
 	auto isObjectId = [&](const char* expected) -> bool
 	{
 		return expected != nullptr && strcmp(objectId, expected) == 0;

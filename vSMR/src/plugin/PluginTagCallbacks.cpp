@@ -146,8 +146,15 @@ void CSMRPlugin::OnGetTagItem(
 		const std::string remarks = rawRemarks ? rawRemarks : "";
 		const char* rawCallsign = FlightPlan.GetCallsign();
 		const std::string callsign = rawCallsign ? rawCallsign : "";
-		const std::string holdingPoint = VsmrHoldingPoint::Resolve(
-			callsign, remarks);
+		std::string holdingPoint = VsmrHoldingPoint::Resolve(callsign, remarks);
+		if (holdingPoint.empty() && VsmrSmartGroundBridge::IsEnabled() && !callsign.empty())
+		{
+			const auto suggested = VsmrSmartGround::Service().DepartureHoldingPoint(
+				VsmrHoldingPoint::NormalizeCallsign(callsign), static_cast<double>(::GetTickCount64()) / 1000.0);
+			// Never expose an oversized graph identifier to EuroScope's 16-byte item.
+			if (suggested.size() <= VsmrHoldingPoint::MaximumValueLength)
+				holdingPoint = suggested;
+		}
 		// A single space keeps an empty EuroScope list item clickable without
 		// displaying the old "HP" placeholder.
 		strcpy_s(sItemString, 16, holdingPoint.empty() ? " " : holdingPoint.c_str());

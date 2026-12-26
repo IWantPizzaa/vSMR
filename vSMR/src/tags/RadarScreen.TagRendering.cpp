@@ -165,11 +165,12 @@ void CSMRRadar::RenderTags(Graphics& graphics, CDC& dc)
 		const auto smartGroundAlerts = VsmrSmartGround::ResolveTagAlerts(
 			{ sceneTarget.smartGround.collision, sceneTarget.smartGround.offTrack,
 				sceneTarget.smartGround.critical, sceneTarget.smartGround.conflictingCallsign,
-				sceneTarget.smartGround.reason }, inactiveAlerts, smartGroundEnabled);
+				sceneTarget.smartGround.reason, sceneTarget.smartGround.stopOverrun }, inactiveAlerts, smartGroundEnabled);
 		const std::string alertText = VsmrSmartGround::AppendTagAlertText(movementAlertText, smartGroundAlerts);
 		const bool offTrackVisible = smartGroundEnabled && sceneTarget.smartGround.offTrack &&
 			inactiveAlerts.count(VsmrSmartGround::OffTrackAlertSetting) == 0;
-        const bool onlyOffTrack = offTrackVisible && alertText == "OFF TRACK";
+		const char* deviationText = sceneTarget.smartGround.stopOverrun ? "STOP PASSED" : "OFF TRACK";
+		const bool onlyOffTrack = offTrackVisible && alertText == deviationText;
 		const bool warningBand = smartGroundAlerts.warning ||
 			(!movementAlertText.empty() && severity == CRimcas::RimcasAlertSeverity::WARNING);
 		VsmrTagRendering::TopBand alertBand;
@@ -230,7 +231,7 @@ void CSMRRadar::RenderTags(Graphics& graphics, CDC& dc)
 			{
 				// OFF TRACK is the final label. Leave any preceding RIMCAS or
 				// collision label with its existing behaviour and priority.
-				const int width = fonts.Measure("OFF TRACK").Width;
+				const int width = fonts.Measure(deviationText).Width;
 				hitArea.left = (std::max)(hitArea.left, hitArea.right - width);
 			}
 			AddScreenObject(hit.action, callsign.c_str(), hitArea, true, bottomLine.c_str());

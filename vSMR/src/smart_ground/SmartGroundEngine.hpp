@@ -28,6 +28,8 @@ struct Context
     Profile profile;
     bool coloredDualAxis = false;
     bool southwestDeicingOccupied = false;
+    std::string preferredHoldingPointId; // Soft preference, overridden by an explicit holdingPointId.
+    bool pushback = false;
 };
 struct Sample
 {
@@ -70,10 +72,13 @@ struct Snapshot
     std::string dataQuality;
     std::string routeMessage;
     std::string taxiwayRoute;
+    std::string progressiveStop;
+    bool stopOverrun = false;
     double reportAgeSeconds = 0.0;
     double uncertaintyMetres = 0.0;
     double distanceRemainingMetres = 0.0;
     std::vector<RoutePoint> remainingRoute;
+    std::string departureHoldingPoint;
 };
 struct RouteResult
 {
@@ -97,12 +102,16 @@ public:
     bool Observe(const Sample& sample);
     void Advance(double nowSeconds);
     Snapshot GetSnapshot(const std::string& callsign, double nowSeconds) const;
+    std::string DepartureHoldingPoint(const std::string& callsign, double nowSeconds) const;
     std::vector<Snapshot> GetSnapshots(double nowSeconds) const;
     bool EditRoute(const std::string& callsign, const std::string& anchorNodeId, const std::string& targetNodeId, std::string& error);
     bool PreviewEditRoute(const std::string& callsign, const std::string& anchorNodeId, const std::string& targetNodeId, Snapshot& preview, std::string& error) const;
     RoutePoint FindIntersection(double latitude, double longitude, double maximumDistanceMetres = 60.0) const;
     bool UndoRoute(const std::string& callsign, std::string& error);
     bool SetTaxiwayRoute(const std::string& callsign, const std::string& taxiways, std::string& error);
+    std::vector<RoutePoint> ProgressiveStops() const;
+    std::string NearestStop(double latitude, double longitude, double radiusMetres) const;
+    bool SetProgressiveStop(const std::string& callsign, const std::string& stop, std::string& error);
     bool ResetRoute(const std::string& callsign, std::string& error);
     void DisregardOffTrack(const std::string& callsign, bool permanent);
     std::string NearestIntersection(double latitude, double longitude, double maximumDistanceMetres = 60.0) const;

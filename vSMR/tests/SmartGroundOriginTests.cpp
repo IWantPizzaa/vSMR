@@ -26,6 +26,18 @@ std::vector<std::string> RunSmartGroundOriginTests(const std::filesystem::path& 
     const auto unchanged = engine.GetSnapshot(gate.callsign, 101);
     expect(std::abs(unchanged.distanceRemainingMetres - initial.distanceRemainingMetres) < .001 && unchanged.reportAgeSeconds == 1.0, "unchanged empty provider context retains inferred origin and report age");
 
+    Context preferred = context;
+    preferred.holdingPointId.clear(); preferred.preferredHoldingPointId = "T3";
+    gate.callsign = "AUTOMATICHP"; engine.SetContext(gate.callsign, preferred); engine.Observe(gate);
+    expect(engine.DepartureHoldingPoint(gate.callsign, 100) == "T3" && engine.GetSnapshot(gate.callsign, 100).departureHoldingPoint == "T3",
+        "the automatic HP and the route destination agree");
+    preferred.holdingPointId = "T4"; engine.SetContext(gate.callsign, preferred);
+    expect(engine.DepartureHoldingPoint(gate.callsign, 100) == "T4", "a manual HP overrides the profile preference");
+    preferred.holdingPointId.clear(); preferred.preferredHoldingPointId = "T1"; engine.SetContext(gate.callsign, preferred);
+    const auto fallback = engine.DepartureHoldingPoint(gate.callsign, 100);
+    expect(!fallback.empty() && fallback != "T1", "a PPR-only preference falls back to a legal access");
+    expect(engine.DepartureHoldingPoint(gate.callsign, 121).empty(), "an expired route cannot supply a tag HP");
+
     Context arrival = context; arrival.movement = "arrival"; arrival.runway = "09L"; arrival.holdingPointId.clear();
     gate.callsign = "OFFLINEARR"; engine.SetContext(gate.callsign, arrival); engine.Observe(gate);
     expect(!engine.GetSnapshot(gate.callsign, 100).routeAvailable, "arrival destination stand is never guessed from current position");
@@ -70,6 +82,62 @@ std::vector<std::string> RunSmartGroundOriginTests(const std::filesystem::path& 
         }
         const auto retained = engine.GetSnapshot(taxi.callsign, 209);
         expect(std::abs(retained.distanceRemainingMetres - route.distanceRemainingMetres) < .001, "cold route does not advance on render frames");
+    }
+    // Generate independent movements on graph arcs, without a replay or a live provider.
+    const auto pointOn = [&](const Edge& edge, double fraction) {
+        const auto a = data.nodes[edge.from].p, b = data.nodes[edge.to].p;
+        return Point{ a.x + fraction * (b.x - a.x), a.y + fraction * (b.y - a.y) };
+    };
+    const auto report = [&](const std::string& id, int seq, Point p, double knots, double heading) {
+        Sample s; s.callsign = id; s.sessionId = "tracking"; s.altitudeFeet = 350;
+        s.sequence = seq; s.receivedAt = 500 + seq * 5; s.headingTrueDegrees = heading; s.groundSpeedKnots = knots;
+        const auto geo = Geographic(p); s.latitude = geo.latitude; s.longitude = geo.longitude;
+        expect(engine.Observe(s), id + " accepts a fresh report");
+        return engine.GetSnapshot(id, s.receivedAt);
+    };
+    Context west = context; west.configuration = "west"; west.runway = "26R"; west.holdingPointId = "T9";
+    const auto& p2 = data.edges.at(data.edgeById.at("osm:179458121:11"));
+    engine.SetContext("PUSH", west);
+    for (int i = 0; i < 4; ++i) {
+        const auto reverse = report("PUSH", i, pointOn(p2, .2 + .12 * i), 4, 85);
+        expect(!reverse.routeAvailable && !reverse.offTrackAlert, "sub-12m reverse reports cannot assign a backwards route");
+    }
+    const auto stopped = report("PUSH", 4, pointOn(p2, .56), 0, 85);
+    expect(stopped.routeAvailable && !stopped.offTrackDeviation && stopped.remainingRoute.size() >= 2
+        && stopped.remainingRoute[1].nodeId == data.nodes[p2.from].id, "after a measured push the route faces forward at rest");
+
+    Context inbound = west; inbound.movement = "arrival"; inbound.runway = "26L"; inbound.profile = { "A388", 79.75, 72.73 };
+    const auto& r = data.edges.at(data.edgeById.at("osm:170606401:19"));
+    engine.SetContext("INBOUND", inbound);
+    report("INBOUND", 1, pointOn(r, .3), 12, 85);
+    expect(!report("INBOUND", 2, pointOn(r, .4), 12, 85).routeAvailable, "an arrival on R still requires an assigned stand");
+    for (const std::string id : { "L33", "L39" }) {
+        inbound.standId = id; engine.SetContext("INBOUND", inbound);
+        const auto taxiIn = engine.GetSnapshot("INBOUND", 510);
+        expect(taxiIn.routeAvailable && taxiIn.departureHoldingPoint.empty() && taxiIn.remainingRoute.size() >= 2
+            && taxiIn.remainingRoute.back().nodeId == data.nodes[data.locations.at("stand:" + id).node].id
+            && Distance(Project(taxiIn.remainingRoute.front().latitude, taxiIn.remainingRoute.front().longitude), pointOn(r, .4)) < .01,
+            "a late A388 stand assignment on R starts at the aircraft and terminates at " + id);
+    }
+
+    west.runway = "27L"; west.holdingPointId = "Q4";
+    const auto& q20 = data.edges.at(data.edgeById.at("osm:180353528:0"));
+    engine.SetContext("PARKED", west);
+    for (int i = 1; i <= 3; ++i) {
+        const auto parked = report("PARKED", i, pointOn(q20, .9), 0, 355);
+        expect(parked.routeAvailable && !parked.suspectedOffTrack && !parked.offTrackDeviation,
+            "a unique parking lead-in distinguishes adjacent Q20/Q21 endpoints without an off-track alert");
+    }
+
+    west.standId = "Q19";
+    const auto& q4 = data.edges.at(data.edgeById.at("osm:222948637:3"));
+    engine.SetContext("LINEUP", west);
+    const auto approach = report("LINEUP", 1, pointOn(q4, .6), 9, 335);
+    expect(approach.routeAvailable && approach.distanceRemainingMetres > 5, "the route includes the assigned Q4 hold");
+    for (int i = 2; i < 6; ++i) {
+        const auto lineUp = report("LINEUP", i, pointOn(q4, 1.5 - i), 10, 335);
+        expect(lineUp.distanceRemainingMetres < .01 && !lineUp.suspectedOffTrack && !lineUp.offTrackDeviation,
+            "crossing the assigned hold ends taxi monitoring even between reports");
     }
     return failures;
 }

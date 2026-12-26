@@ -670,7 +670,8 @@ bool CSMRRadar::HandleOverlayMouseMessage(HWND sourceWindow, POINT screenPoint, 
 		}
 	}
 
-	if (RuntimeMenuHitTargets.empty())
+	if (RuntimeMenuHitTargets.empty() && message != WM_LBUTTONDBLCLK &&
+		SmartGroundSelection.callsign.empty())
 		return false;
 	POINT point{};
 	const HWND foreground = ::GetForegroundWindow();
@@ -692,6 +693,9 @@ bool CSMRRadar::HandleOverlayMouseMessage(HWND sourceWindow, POINT screenPoint, 
 		(ActiveRuntimeMenuPopup != RuntimeMenuPopup::None &&
 			(RuntimeMenuPopupArea.PtInRect(point) != FALSE ||
 				RuntimeMenuSecondaryPopupArea.PtInRect(point) != FALSE));
+	if (message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ||
+		(message == WM_MOUSEMOVE && SmartGroundStopClick.viewport >= 0))
+		TrackStopClick(message, point, overMenu);
 	if (message == WM_LBUTTONDOWN || message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK ||
 		message == WM_RBUTTONDOWN || message == WM_RBUTTONUP || message == WM_RBUTTONDBLCLK)
 	{
@@ -715,6 +719,8 @@ bool CSMRRadar::HandleOverlayMouseMessage(HWND sourceWindow, POINT screenPoint, 
 	}
 	const bool isLeftDown = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
 	const bool isRightDown = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
+	if (message == WM_LBUTTONDBLCLK && !overMenu)
+		HideSmartGroundRouteAt(point);
 	if (message == WM_LBUTTONDBLCLK && overMenu)
 	{
 		// The first click already activated the menu control. Consume the

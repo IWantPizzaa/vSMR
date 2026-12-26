@@ -57,7 +57,7 @@ function setup(configuration: OperatingConfiguration) {
       const edge = graph.edges.get(id)!;
       assert.notEqual(edge.kind, 'runway', 'Runways cannot replace principal taxiways.');
       assert.deepEqual(new Set([edge.from, edge.to]), new Set([result.nodeIds[index], result.nodeIds[index + 1]]), 'Every step must follow the original edge endpoints.');
-      assert.ok(planner.allowArc(edge, result.nodeIds[index], result.nodeIds[index + 1], movement));
+      assert.ok(planner.allowArc(edge, result.nodeIds[index], result.nodeIds[index + 1], movement, DEFAULT_AIRCRAFT_PROFILE, to));
       length += edge.length;
     }
     assert.ok(Math.abs(length - result.distance) < .01, 'Distance must be the actual source-edge length.');

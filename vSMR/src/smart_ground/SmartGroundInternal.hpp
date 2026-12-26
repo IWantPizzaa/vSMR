@@ -22,7 +22,7 @@ inline RoutePoint Geographic(Point point) { RoutePoint p; p.latitude = 49.0097 +
 inline int ConfigurationMask(const std::string& s) { return s == "east" ? 1 : s == "west" ? 2 : 3; }
 inline int MovementMask(const std::string& s) { return s == "departure" ? 1 : s == "arrival" ? 2 : s == "transfer" ? 4 : 7; }
 struct Node { std::string id; Point p; double latitude = 0.0, longitude = 0.0; int parkingComponent = -1; std::vector<int> edges; };
-struct Edge { std::string id, name, sourceSegment; int from = -1, to = -1, kind = 0; double length = 0.0; std::uint64_t mainAxes = 0; std::uint32_t zones = 0; bool connector = false, apron = false, excluded = false; std::vector<int> rules; };
+struct Edge { std::string id, name, sourceSegment; int from = -1, to = -1, kind = 0; double length = 0.0; std::uint64_t mainAxes = 0; std::uint32_t zones = 0; bool connector = false, apron = false, excluded = false, t12Access = false; std::vector<int> rules; };
 std::string TaxiwayName(const Edge& edge);
 struct Condition
 {
@@ -45,7 +45,7 @@ struct Policy
     std::uint64_t preferred = 0, first = 0, last = 0;
     bool mainRequired = false, differentZones = false;
 };
-struct FlowContext { std::uint32_t originZones = 0, destinationZones = 0; std::vector<std::unordered_set<int>> stages; std::unordered_set<int> forbidden; std::uint64_t first = 0, last = 0; };
+struct FlowContext { std::uint32_t originZones = 0, destinationZones = 0; std::vector<std::unordered_set<int>> stages; std::unordered_set<int> forbidden; std::uint64_t first = 0, last = 0; bool t12Access = false; };
 struct FlowState
 {
     int stage = 0, mainPhase = 0; bool originExited = false, destinationEntered = false, lastMatches = false; std::uint64_t lastAxes = 0;
@@ -56,19 +56,25 @@ struct Path
     std::vector<int> nodes, edges; std::vector<double> cumulative; std::vector<int> waypoints;
     std::vector<bool> controllerSegments;
     std::vector<std::string> requestedTaxiways;
+    std::string progressiveStop;
     double distance = 0.0; bool controller = false; unsigned revision = 0;
     bool empty() const { return edges.empty(); }
 };
+inline std::string StopName(const std::string& id) { return id.substr(0, id.find('#')); }
 void MarkControllerSegments(Path& candidate, const Path& standard);
 struct Match { bool valid = false, ambiguous = false, opposite = false; int edge = -1, from = -1, to = -1, routeIndex = -1; double progress = 0.0, routeDistance = 0.0, distance = Infinity, score = Infinity, heading = 0.0; Point p; };
 struct PhysicalMotion { double start = 0.0, end = 0.0; Point p, velocity; double body = 0.0, padding = 0.0; };
 double SweptEnvelopeProximity(const Profile& first, const std::vector<PhysicalMotion>& a, const Profile& second, const std::vector<PhysicalMotion>& b, double marginMetres);
 struct Data
 {
+    struct Stop { int edge; double fraction; RoutePoint point; Point label; };
+    std::vector<Stop> stops;
+    void AddStop(const std::string& name, Point label, Point position, int node = -1);
     bool ready = false;
     std::vector<Node> nodes; std::vector<Edge> edges; std::vector<Rule> rules;
     std::unordered_map<std::string, int> nodeById, edgeById;
     std::unordered_map<std::string, Location> locations;
+    std::unordered_map<std::string, Profile> aircraftDimensions;
     std::unordered_map<int, std::vector<Turn>> turns;
     std::unordered_map<int, std::vector<Checkpoint>> checkpoints;
     std::vector<Access> accesses; std::vector<Policy> policies;
@@ -84,10 +90,10 @@ struct Data
     Profile EffectiveProfile(const Profile& profile) const;
     FlowContext Compile(const Context& context, const std::string& origin, const std::string& destination, int from, int to, bool controller) const;
     bool Step(const FlowContext& context, const FlowState& previous, int edge, FlowState& next, double& apron, int& reentries, int& axisChanges) const;
-    Path Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller = false, const Path* fixedPrefix = nullptr, const std::vector<int>& waypoints = {}, const std::vector<std::string>& taxiways = {}) const;
+    Path Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller = false, const Path* fixedPrefix = nullptr, const std::vector<int>& waypoints = {}, const std::vector<std::string>& taxiways = {}, int finalEdge = -1) const;
     bool Validate(const Path& path, const Context& context) const;
     void Rebuild(Path& path) const;
-    Match Associate(Point p, double heading, double speed, const Path& path, double previousDistance, double expectedAdvance, bool useContinuity) const;
+    Match Associate(Point p, double heading, double speed, const Path& path, double previousDistance, double expectedAdvance, bool useContinuity, bool afterPush = false) const;
     Match PointAt(const Path& path, double distance) const;
     double NextStop(const Path& path, const Context& context, double observedDistance) const;
     std::vector<int> NearbyEdges(Point point, double radius) const;
@@ -105,6 +111,10 @@ struct Track
     double evidenceStart = 0.0, lastEvidence = -Infinity; int deviationKind = 0;
     bool collision = false, critical = false; std::string collisionWith, collisionMessage;
     double routeRetryAfter = 0.0;
+    Point motionAnchor;
+    double motionAnchorAt = -Infinity;
+    bool pushing = false, taxiStarted = false, departureComplete = false;
+    bool approachedStop = false;
 };
 struct CollisionState
 {
@@ -121,6 +131,8 @@ struct Engine::Impl
     Snapshot SnapshotFor(const std::string& callsign, const Track& track, double now) const;
     void EvaluateCollisions(double now);
     bool CurrentPrefix(const Track& track, Path& prefix, std::string& error) const;
+    Path ControllerPath(const Track& track, const Path& prefix, const std::vector<int>& waypoints,
+        const std::string& stop, const std::vector<std::string>& names = {}) const;
     bool BuildRouteEdit(const Track& track, const std::string& anchorId, const std::string& targetId, Path& candidate, std::string& error) const;
     void ApplyRoute(Track& track, Path candidate, bool controller) const;
     void CommitRoute(Track& track, Path candidate, bool controller);

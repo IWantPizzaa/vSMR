@@ -504,6 +504,32 @@ namespace
 		Expect(VsmrHoldingPoint::Write(replaced, "") == "RMK OTHER", "holding point None removes the marker");
 	}
 
+	void TestHoldingPointPreferences(const std::filesystem::path& repositoryRoot)
+	{
+		rapidjson::Document airports;
+		airports.Parse(ReadTextFile(repositoryRoot / "vSMR/data/holding_points.json").c_str());
+		const bool valid = airports.IsObject() && airports.HasMember("LFPG") && airports["LFPG"].IsObject() &&
+			airports["LFPG"].HasMember("26R") && airports["LFPG"]["26R"].IsArray();
+		Expect(valid, "LFPG 26R manual holding points are available");
+		if (!valid) return;
+		VsmrHoldingPoint::RunwayCatalog runway;
+		for (const auto& point : airports["LFPG"]["26R"].GetArray())
+			if (point.IsString()) runway.points.emplace_back(point.GetString());
+		runway.ReadPreferences(airports["LFPG"], "26R");
+		Expect(runway.Preferred('M') == "T9" && runway.Preferred('L') == "T9" &&
+			runway.Preferred('H') == "T12" && runway.Preferred('J') == "T12",
+			"LFPG 26R preferences distinguish light/medium and heavy/super departures");
+		Expect(runway.Preferred('\0').empty(), "unknown wake categories retain normal route selection");
+		runway.ReadPreferences(airports["LFPG"], "08L");
+		Expect(runway.Preferred('M').empty(), "preferences do not leak across runways");
+		rapidjson::Document custom;
+		custom.Parse(R"({"smart_ground_preferences":{"26R":{"m":" t11 ","H":"UNKNOWN","J":4,"X":"T9"}}})");
+		runway.ReadPreferences(custom, "26R");
+		Expect(runway.Preferred('M') == "T11" && runway.Preferred('H').empty() &&
+			runway.Preferred('J').empty() && runway.Preferred('X').empty(),
+			"custom preferences only accept a supported wake and an available manual point");
+	}
+
 	void TestReleasedRemarks()
 	{
 		Expect(VsmrReleased::IsReleaseTime("0000") && VsmrReleased::IsReleaseTime("2359") &&
@@ -2302,6 +2328,7 @@ int wmain(int argc, wchar_t** argv)
 	TestRapidJsonUtilities();
 	TestJsonInputLimitBoundaries();
 	TestHoldingPointRemarks();
+	TestHoldingPointPreferences(repositoryRoot);
 	TestReleasedRemarks();
 	TestTagTokens();
 	TestVsidBridgeData();

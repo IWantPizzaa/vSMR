@@ -10,6 +10,25 @@ inline constexpr int RoutePointObjectType = 8896;
 inline constexpr int OffTrackAlertObjectType = 8897;
 inline constexpr int OffTrackAlertPopupFunction = 8898;
 
+struct RouteVisibility
+{
+    std::string callsign;
+    bool hidden = false;
+
+    void Select(const std::string& selected)
+    {
+        if (callsign != selected) {
+            callsign = selected;
+            hidden = false;
+        }
+    }
+
+    void ClickAircraft(const std::string& selected)
+    {
+        if (callsign == selected) hidden = false;
+    }
+};
+
 struct HandleIdentity
 {
     std::string callsign;
