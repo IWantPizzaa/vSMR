@@ -30,5 +30,5 @@ vSMR/data/Tools/RDF-vSMR-ground-view.patch -text whitespace=cr-at-eol,-space-bef
 
 # Preserve pinned Smart Ground evidence and dataset hashes across checkouts.
 smart-ground/data-sources/** -text
-smart-ground/public/data/** -text
-vSMR/data/SmartGround/** -text
+smart-ground/public/data/** -text whitespace=cr-at-eol
+vSMR/data/SmartGround/** -text whitespace=cr-at-eol

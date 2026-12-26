@@ -3,7 +3,7 @@
   "airport": "LFPG",
   "effectiveDate": "2026-10-29",
   "reviewDate": "2026-11-12",
-  "dataSha256": "4597cfcb70d555ca801427a378d7f8fca297e55677d3062faed0c1718ed5b9c5",
+  "dataSha256": "8d41d0a4983b58813800bb47ed5c945d6b9e0b80b81a2b23857c7489307895b7",
   "sources": [
     {
       "id": "sia-lfpg-ad2-20261029",
@@ -42512,6 +42512,80 @@
       "priorityTaxiways": [
         "T6"
       ]
+    }
+  ],
+  "standBindings": [
+    {
+      "label": "R05",
+      "nodeId": "osm:2727319240",
+      "spur": "R5",
+      "junction": true
+    },
+    {
+      "label": "R06",
+      "nodeId": "osm:2727319235",
+      "spur": "R6",
+      "junction": true
+    },
+    {
+      "label": "R07",
+      "nodeId": "osm:1279879979",
+      "spur": "R7",
+      "junction": true
+    },
+    {
+      "label": "R08",
+      "nodeId": "osm:2727319228",
+      "spur": "R8",
+      "junction": true
+    },
+    {
+      "label": "R09",
+      "nodeId": "osm:2727319223",
+      "spur": "R9",
+      "junction": true
+    },
+    {
+      "label": "R11",
+      "nodeId": "osm:2727319215",
+      "spur": "R 11",
+      "junction": true
+    },
+    {
+      "label": "I35",
+      "nodeId": "osm:1908210107",
+      "spur": "I30",
+      "junction": false
+    },
+    {
+      "label": "I36",
+      "nodeId": "osm:1908210088",
+      "spur": "I31",
+      "junction": false
+    },
+    {
+      "label": "I37",
+      "nodeId": "osm:1908210105",
+      "spur": "I32",
+      "junction": false
+    },
+    {
+      "label": "I38",
+      "nodeId": "osm:1908210086",
+      "spur": "I33",
+      "junction": false
+    },
+    {
+      "label": "I39",
+      "nodeId": "osm:1908210098",
+      "spur": "I34",
+      "junction": false
+    },
+    {
+      "label": "I50",
+      "nodeId": "osm:1908210095",
+      "spur": "Stand lead-in",
+      "junction": false
     }
   ],
   "operationalLocations": [
