@@ -38,27 +38,17 @@ std::vector<std::string> RunSmartGroundOverlayTests()
     const auto stop = EncodeHandle({ "AFR123", "TU1#2", 8890 });
     check(DecodeHandle(stop.c_str(), decoded) && decoded.nodeId == "TU1#2" && decoded.viewportId == 8890,
         "Stop hits must preserve the exact marker even when its visible name is shared.");
-    check(StopLabel("AFR123", "TU1#2", 2, true) == "STOP 2 TU1" &&
-        StopLabel("AFR123", "MIDDLE 2", 1, false) == "AFR123 MIDDLE 2",
-        "Selected stops must be numbered, and background stops must identify the owning aircraft.");
-    Gesture drag{ StopObjectType, stop, "BAW456", 123 };
-    check(drag.Matches(StopObjectType, stop.c_str(), "BAW456", 123),
-        "The clicked stop's aircraft may be different from ASEL.");
-    check(!drag.Matches(RoutePointObjectType, stop.c_str(), "BAW456", 123) &&
-        !drag.Matches(StopObjectType, stop.c_str(), "AFR123", 123) &&
-        !drag.Matches(StopObjectType, stop.c_str(), "BAW456", 124) &&
-        !drag.Matches(StopObjectType, EncodeHandle({ "AFR123", "TU1", 8890 }).c_str(), "BAW456", 123) &&
-        !drag.Matches(StopObjectType, nullptr, "BAW456", 123),
+    check(!IsControl(8899), "Retired stop badges have no click target.");
+    Gesture drag{ RoutePointObjectType, stop, "BAW456", 123 };
+    check(drag.Matches(RoutePointObjectType, stop.c_str(), "BAW456", 123),
+        "The gesture remains valid for the original selection.");
+    check(!drag.Matches(OffTrackAlertObjectType, stop.c_str(), "BAW456", 123) &&
+        !drag.Matches(RoutePointObjectType, stop.c_str(), "AFR123", 123) &&
+        !drag.Matches(RoutePointObjectType, stop.c_str(), "BAW456", 124) &&
+        !drag.Matches(RoutePointObjectType, EncodeHandle({ "AFR123", "TU1", 8890 }).c_str(), "BAW456", 123) &&
+        !drag.Matches(RoutePointObjectType, nullptr, "BAW456", 123),
         "A changed selection, revision, marker or object type must invalidate the original drag.");
     drag.cancelled = true;
-    check(!drag.Matches(StopObjectType, stop.c_str(), "BAW456", 123), "A release after Escape must never rearm a drag.");
-    StopMenu menu;
-    check(menu.Open("AFR123", "TU1#2", "", 4), "A stop must offer actions even without an ASEL aircraft.");
-    const int oldAction = menu.Id(StopAction::Remove);
-    check(StopMenu::Owns(oldAction) && menu.Contains(oldAction) && !StopMenu::Owns(OffTrackAlertPopupFunction),
-        "Stop actions must be distinct from the off-track popup.");
-    check(menu.Open("BAW456", "TA1", "BAW456", 5) && !menu.Contains(oldAction) &&
-        menu.Contains(menu.Id(StopAction::Close)) && menu.Id(StopAction::Undo) != menu.Id(StopAction::Redo),
-        "Stale popup clicks must not change another aircraft's active stop.");
+    check(!drag.Matches(RoutePointObjectType, stop.c_str(), "BAW456", 123), "A release after Escape must never rearm a drag.");
     return failures;
 }

@@ -20,14 +20,6 @@ const int TAG_FUNC_LANGUAGE_EDIT = 556;
 const int TAG_FUNC_LANGUAGE_SELECT = 557;
 const int TAG_ITEM_ROUTE = 448;
 const int TAG_ITEM_RELEASED = 449;
-const int TAG_ITEM_SG_ROUTE = 450;
-const int TAG_ITEM_SG_NEXT = 451;
-const int TAG_ITEM_SG_STOP = 452;
-const int TAG_ITEM_SG_HP = 453;
-const int TAG_ITEM_SG_DISTANCE = 454;
-const int TAG_ITEM_SG_ETA = 455;
-const int TAG_ITEM_SG_STATUS = 456;
-const int TAG_ITEM_SG_CONFLICT = 457;
 const int TAG_FUNC_RELEASED_TOGGLE = 559;
 const int TAG_FUNC_DATALINK_MENU = 544;
 
@@ -42,7 +34,6 @@ const int TAG_FUNC_HOLDING_POINT_SELECT = 552;
 const int TAG_FUNC_HOLDING_POINT_COMMIT = 553;
 const int TAG_FUNC_HOLDING_POINT_CLEAR = 554;
 const int TAG_FUNC_RDF_RESET = 555;
-const int TAG_FUNC_ROUTE_MENU = 558;
 
 namespace VsmrRadarUiSupport
 {

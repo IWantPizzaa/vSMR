@@ -78,8 +78,11 @@ void CSMRPlugin::OnFunctionCall(
 	if (HandleReleasedFunctionCall(FunctionId, Pt, Area)) return;
 	if (HandleHoldingPointFunctionCall(FunctionId, sItemString, Area))
 		return;
-	if (HandleSmartGroundRouteFunctionCall(FunctionId, sItemString, Area))
+	if (VsmrSmartGroundList::Actions::Owns(FunctionId)) {
+		for (auto* radar : RadarScreensOpened)
+			if (radar && !radar->IsShutdownRequested() && radar->HandleSmartGroundFunction(FunctionId, sItemString, Pt, Area)) break;
 		return;
+	}
 	HandleDatalinkFunctionCall(FunctionId, sItemString, Area);
 }
 
@@ -107,7 +110,8 @@ void CSMRPlugin::OnFlightPlanDisconnect(CFlightPlan FlightPlan)
 	VsmrReleased::ForgetPending(normalizedCallsign);
 	VsmrPluginBridge::ForgetAircraft(normalizedCallsign);
 	VsmrSmartGroundBridge::Forget(normalizedCallsign);
-	ForgetSmartGroundRouteMenus(normalizedCallsign);
+	for (auto* radar : RadarScreensOpened)
+		if (radar && !radar->IsShutdownRequested()) radar->ForgetSmartGroundMenu(normalizedCallsign);
 
 	ForgetDatalinkFlightPlan(normalizedCallsign);
 }

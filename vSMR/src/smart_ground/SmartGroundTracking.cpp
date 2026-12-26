@@ -718,23 +718,6 @@ Snapshot Engine::GetListSnapshot(const std::string& callsign, double now) const
     return found == impl_->tracks.end() ? Snapshot() : impl_->SnapshotFor(callsign, found->second, now, false);
 }
 
-std::vector<std::pair<std::string, RoutePoint>> Engine::ActiveStops(double now) const
-{
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    std::vector<std::pair<std::string, RoutePoint>> result;
-    for (const auto& entry : impl_->tracks) {
-        const auto& track = entry.second;
-        if (!track.hasSample || track.path.progressiveStop.empty() || track.instructionsNeedReview ||
-            (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds > 20.0) continue;
-        if (const auto* marker = impl_->data.FindStop(track.path.progressiveStop)) {
-            auto point = marker->point;
-            point.stopId = point.nodeId;
-            result.emplace_back(entry.first, std::move(point));
-        }
-    }
-    return result;
-}
-
 bool Engine::CompatibleHoldingPoints(const std::string& callsign, const std::string& runway,
     std::vector<std::string>& out, std::vector<std::string>* ppr) const
 {

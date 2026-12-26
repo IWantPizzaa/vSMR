@@ -42,14 +42,11 @@ bool VsmrPluginCommandHandler::Handle(
 		if (enabled != wasEnabled) VsmrSmartGroundBridge::SetEnabled(enabled);
 		if (enabled != wasEnabled || VsmrSmartGroundBridge::SetConditions(conditionCommand))
 		{
-			{
-				std::lock_guard<std::mutex> guard(plugin.SmartGroundRouteActionsMutex);
-				plugin.SmartGroundRouteActions.Clear();
-			}
 			FlightDataRefreshPending.store(true, std::memory_order_release);
 			for (CSMRRadar* radar : radarScreens)
 				if (radar != nullptr && !radar->IsShutdownRequested())
 				{
+					radar->ClearSmartGroundMenu();
 					radar->ResetSmartGroundInteraction();
 					radar->RequestRefresh();
 				}

@@ -31,24 +31,22 @@ PDC **NEXT FREQ** is selected from connected positions at the flight plan's depa
 
 ## Smart Ground at LFPG
 
-Enable Smart Ground for the current EuroScope session with `.smr sg on` and select an aircraft on the AVISO. The solid line ends at the next STOP. The grey dashed line shows the planned continuation. Smart Ground limits its route prediction to the next STOP until you release it.
+Enable Smart Ground for the current EuroScope session with `.smr sg on`. Right-click a correlated callsign at LFPG to open the aircraft menu. **Assume / Handoff...** opens EuroScope's native menu. When Smart Ground is off or no aircraft action is available, right-click opens the native menu directly.
 
-| Action | On the AVISO |
+| Action | Aircraft menu |
 | --- | --- |
-| Set or replace the next stop | Right-click near a holding point or its label |
-| Append a later stop | Shift + right-click another point |
-| Release the first stop or remove a later one | Right-click its red marker or label |
-| Move a stop | Drag its marker onto another holding point. Escape cancels the drag |
-| Open stop controls | Left-click the marker |
-| Undo or redo a route edit | Use the Route menu, or right-click a route handle for undo and Shift + right-click for redo |
+| Choose a departure holding point | **Holding point...** |
+| Set or replace the aircraft's single stop | **Set stop...** or **Change stop...**, then enter a name such as `MIDDLE 2` |
+| Continue beyond the stop | **Release MIDDLE 2** for this example |
+| Change the remaining taxiways | **Edit route...** accepts one optional `STOP` followed by a point name |
+| Correct a change | **Undo**, **Redo** or **Reset route** when available |
+| Check an unavailable route | **Why no route?** displays the reason when known |
 
-In EuroScope lists, assign the vSMR **Route** function to a cell to open the full route and edit it. Use `STOP` before each stop name, including spaced names such as `STOP MIDDLE 1`. Removing a STOP from the full route releases that instruction. The engine rejects stops that are behind the aircraft or out of sequence. A new edit clears redo history.
+On the AVISO, select an aircraft and right-click near a holding point to set or replace its stop. The solid line ends at the stop and the dashed line shows the planned continuation. Prediction ends at the stop until release. Drag a route handle to another intersection to change the path. Press Escape to cancel the drag.
 
-**Route** and **SG Route** share the compact format. For example, `N !MID2+>T9` shows MIDDLE 2 as the next stop, at least one later stop and T9 as the departure holding point. The SDK limits each cell to 15 characters. Open **Route** to see all taxiways and stops.
+The read-only **Route** list item fits 15 characters. `!MID2` indicates MIDDLE 2 and `>T9` indicates the departure holding point. A second STOP in a manual edit is rejected without changing the route. Removing STOP from the sequence releases the instruction.
 
-The list fields **SG Next Taxiway**, **SG Next Stop**, **SG Holding Point**, **SG Distance**, **SG ETA**, **SG Status** and **SG Conflict** are also available individually. The corresponding tag tokens are `sg_route`, `sg_next`, `sg_stop`, `sg_hp`, `sg_distance`, `sg_eta`, `sg_status` and `sg_conflict`. Distance and estimated time refer to the first stop or, with no stop, the route destination. ETA uses the current speed and disappears when the estimate is unreliable.
-
-**REVIEW** means a changed context prevents Smart Ground from confirming the existing instructions. Open the Route menu to review the saved sequence or reset the route. **STOP PASSED** has its own alert setting. Disregarding **OFF TRACK** leaves stop monitoring active.
+**REVIEW** means the existing instructions need checking after a context change. Use **Review route...** or **Reset route**. Disregarding **OFF TRACK** leaves **STOP PASSED** monitoring active.
 
 ### Operating conditions and route availability
 
@@ -61,7 +59,7 @@ Use `.smr sg status` to check the session settings and any load error. Set condi
 
 Changes revalidate active routes. Disabling Smart Ground resets both settings. A holding point marked **PPR** requires explicit selection. **Manual only** means the tag can show the point but Smart Ground has no compatible runway access for it.
 
-The LFPG dataset maps 442 of 492 distinct stand labels. An arrival requires an assigned stand. A departure can start from an unambiguous stand or a confirmed taxi direction. During pushback the engine waits for a reliable forward direction before rebuilding the route from the aircraft's position. Check **Route** if the position is ambiguous, a restriction blocks the path or an instruction needs review.
+The LFPG dataset maps 442 of 492 distinct stand labels. An arrival requires an assigned stand. A departure can start from an unambiguous stand or a confirmed taxi direction. During pushback the engine waits for a reliable forward direction before rebuilding the route from the aircraft's position. Check the aircraft menu if the position is ambiguous, a restriction blocks the path or an instruction needs review.
 
 ### Testing LFPG changes
 

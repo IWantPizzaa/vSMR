@@ -80,7 +80,7 @@ double Data::StopFraction(const Stop& stop, int index, int from) const
 
 namespace
 {
-constexpr std::size_t MaximumStops = 16;
+constexpr std::size_t MaximumStops = 1;
 
 bool ResolveStops(const Data& data, const std::vector<std::string>& ids, std::vector<const Data::Stop*>& markers)
 {
@@ -93,8 +93,7 @@ bool ResolveStops(const Data& data, const std::vector<std::string>& ids, std::ve
     return true;
 }
 
-// Place cuts on the directed polyline, including multiple stops on a single
-// edge. Never manufacture a detour to revisit an already passed point.
+// Place the stop on the directed path without revisiting a passed point.
 bool PlaceStops(const Data& data, Path& path, const std::vector<const Data::Stop*>& markers, double progress)
 {
     path.stops.clear();
@@ -215,7 +214,7 @@ bool Engine::Impl::ChangeStops(Track& track, const std::vector<std::string>& ids
         error = "A current active route is required"; return false;
     }
     std::vector<const Data::Stop*> markers;
-    if (!ResolveStops(data, ids, markers)) { error = "Unknown or duplicate stop, or more than 16 stops"; return false; }
+    if (!ResolveStops(data, ids, markers)) { error = "Expected one known stop"; return false; }
     if (track.instructionsNeedReview) { error = "Review or reset the route before changing stops"; return false; }
     const auto& existing = track.Assigned();
     if (ids == StopIds(existing)) {
@@ -244,7 +243,7 @@ bool Engine::Impl::ChangeStops(Track& track, const std::vector<std::string>& ids
         if (!CurrentPrefix(track, prefix, error)) return false;
         candidate = ControllerPath(track, prefix, FutureWaypoints(existing, track.progress), ids,
             FutureTaxiways(data, existing, track.progress));
-        if (candidate.empty()) { error = "No legal forward route through these stops to the destination"; return false; }
+        if (candidate.empty()) { error = "No legal forward route through this stop to the destination"; return false; }
     }
     if (!CheckStopOrder(data, candidate, track.progress, names, after, error)) return false;
     const bool controller = candidate.controller;
@@ -257,35 +256,9 @@ bool Engine::SetProgressiveStop(const std::string& callsign, const std::string& 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     const auto found = impl_->tracks.find(callsign);
     if (found == impl_->tracks.end()) { error = "No route for this aircraft"; return false; }
-    auto ids = StopIds(found->second.Assigned());
-    if (stop.empty()) {
-        if (ids.empty()) { error = "No active stop"; return false; }
-        ids.erase(ids.begin());
-    } else if (ids.empty()) ids.push_back(stop);
-    else ids.front() = stop;
-    return impl_->ChangeStops(found->second, ids, error);
-}
-
-bool Engine::AppendStop(const std::string& callsign, const std::string& id, std::string& error)
-{
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    const auto found = impl_->tracks.find(callsign);
-    if (found == impl_->tracks.end()) { error = "No route for this aircraft"; return false; }
-    auto ids = StopIds(found->second.Assigned());
-    ids.push_back(id);
-    return impl_->ChangeStops(found->second, ids, error);
-}
-
-bool Engine::ReplaceStop(const std::string& callsign, const std::string& oldId, const std::string& newId, std::string& error)
-{
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    const auto found = impl_->tracks.find(callsign);
-    if (found == impl_->tracks.end()) { error = "No route for this aircraft"; return false; }
-    auto ids = StopIds(found->second.Assigned());
-    const auto at = std::find(ids.begin(), ids.end(), oldId);
-    if (at == ids.end()) { error = "That stop is no longer assigned"; return false; }
-    if (newId.empty()) ids.erase(at);
-    else *at = newId;
+    std::vector<std::string> ids;
+    if (!stop.empty()) ids.push_back(stop);
+    else if (StopIds(found->second.Assigned()).empty()) { error = "No active stop"; return false; }
     return impl_->ChangeStops(found->second, ids, error);
 }
 
@@ -510,6 +483,7 @@ bool Engine::SetTaxiwayRoute(const std::string& callsign, const std::string& tex
             if (names.size() > 64) { error = "Too many taxiways"; return false; }
             continue;
         }
+        if (!ids.empty()) { error = "Only one STOP per aircraft"; return false; }
         // Match a complete label, including spaced labels like MIDDLE 1
         // and disambiguators like TU1#2. Never guess a duplicate marker.
         std::string label, id;

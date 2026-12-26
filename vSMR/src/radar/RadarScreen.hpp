@@ -18,6 +18,7 @@
 #include "radar/RadarScreenTypes.hpp"
 #include "radar/RadarUiSupport.hpp"
 #include "radar/RadarHoverPointer.hpp"
+#include "plugin/SmartGroundListLogic.hpp"
 #include "radar/SmartGroundOverlayLogic.hpp"
 #include "aircraft/CallsignLookup.hpp"
 #include "config/RuntimeConfig.hpp"
@@ -93,6 +94,9 @@ public:
 		std::uint32_t windowSeconds = 60,
 		std::size_t maximumSeriesPoints = 240);
 	void ResetPerformanceDiagnostics();
+	bool HandleSmartGroundFunction(int functionId, const char* text, POINT point, RECT area);
+	void ClearSmartGroundMenu() { SmartGroundRouteActions.Clear(); }
+	void ForgetSmartGroundMenu(const std::string& callsign) { SmartGroundRouteActions.Forget(callsign); }
 	void ResetSmartGroundInteraction();
 	bool CancelSmartGroundGesture(HWND foreground);
 	void ResetZoomDiagnostics() noexcept { ZoomTimings.Reset(); }
@@ -247,7 +251,7 @@ private:
 	std::string SmartGroundDragCallsign;
 	VsmrSmartGroundOverlay::RouteVisibility SmartGroundSelection;
 	VsmrSmartGroundOverlay::Gesture SmartGroundGesture;
-	VsmrSmartGroundOverlay::StopMenu PendingSmartGroundStop;
+	VsmrSmartGroundList::Actions SmartGroundRouteActions;
 	POINT SmartGroundGestureStart{};
 	std::uint64_t SmartGroundSelectionRevision = 0;
 	std::map<int, std::vector<CRect>> SmartGroundControls;
@@ -258,16 +262,13 @@ private:
 		std::string callsign;
 		ULONGLONG time = 0;
 		bool released = false;
-		bool append = false;
 		std::uint64_t revision = 0;
 	};
 	StopClick SmartGroundStopClick;
 	StopClick SmartGroundStopFailure;
 	std::string SmartGroundStopMessage;
 	std::string SmartGroundDragAnchor;
-	std::string PendingSmartGroundAlertCallsign;
 	CPosition SmartGroundDragPosition;
-	CPosition SmartGroundDragSnap;
 	POINT SmartGroundDragMousePoint{};
 	std::string SmartGroundDragTarget;
 	VsmrSmartGround::Snapshot SmartGroundDragPreview;
@@ -434,7 +435,7 @@ private:
 		const std::function<POINT(const CPosition&)>& project, const std::function<CPosition(POINT)>& unproject);
 	bool HandleSmartGroundMove(int objectType, const char* objectId, POINT point, RECT area, bool released);
 	bool HandleSmartGroundClick(int objectType, const char* objectId, POINT point, RECT area, int button);
-	bool HandleSmartGroundFunction(int functionId, const char* itemString);
+	bool OpenSmartGroundAircraftMenu(const std::string& callsign, POINT point, RECT area);
 	void BeginSmartGroundGesture(int objectType, const char* objectId, POINT point, int button);
 	void ClearSmartGroundDrag();
 	bool SmartGroundOwnsPoint(int viewportId, POINT point);

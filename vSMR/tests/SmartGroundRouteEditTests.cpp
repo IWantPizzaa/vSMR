@@ -59,7 +59,7 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
         };
         report(1, 0, 0, 270);
         expect(push.SetTaxiwayRoute("PUSH", "N X Y Z D C", error) &&
-            push.AppendStop("PUSH", "TA2", error), "assign a detour and stop before pushback");
+            push.SetProgressiveStop("PUSH", "TA2", error), "assign a detour and stop before pushback");
         report(2, 6, 4, 270);
         const auto reversing = report(3, 20, 4, -1);
         expect(!reversing.routeAvailable && reversing.dataQuality == "PUSHBACK",
@@ -103,12 +103,12 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     engine.DisregardOffTrack("FOLLOW", true);
     expect(!engine.GetSnapshot("FOLLOW", 120).offTrackAlert, "stop overrun is separate from route deviation");
     expect(engine.GetSnapshot("FOLLOW", 120).stopOverrun, "overrun has its own warning");
-    expect(engine.AppendStop("FOLLOW", "TA2", error) && engine.GetSnapshot("FOLLOW", 120).stopOverrun,
-        "an edit beyond an active stop cannot acknowledge an overrun");
+    expect(!engine.SetTaxiwayRoute("FOLLOW", "STOP MIDDLE 1 STOP TA2", error) && engine.GetSnapshot("FOLLOW", 120).stopOverrun,
+        "a rejected second stop cannot acknowledge an overrun");
     for (const std::string id : {"FAST", "RETREAT"}) {
         auto initial = gate; initial.callsign = id;
         engine.SetContext(id, context); engine.Observe(initial);
-        expect(engine.AppendStop(id, "MIDDLE 1", error), "assign stop for crossing test");
+        expect(engine.SetProgressiveStop(id, "MIDDLE 1", error), "assign stop for crossing test");
     }
     engine.Observe(sample("FAST", {30,0}, 105, 2));
     engine.Observe(sample("FAST", {95,0}, 110, 3));
@@ -218,7 +218,7 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     deviate("AMBIG", 250);
     expect(engine.GetSnapshot("AMBIG", 260).recoveryProposed, "a deviating target can have a legal recovery");
     expect(!engine.GetSnapshot("AMBIG", 271).recoveryProposed, "never propose a recovery from a stale position");
-    expect(engine.AppendStop("AMBIG", "TA2", error) && engine.GetSnapshot("AMBIG", 260).offTrackAlert,
+    expect(engine.SetProgressiveStop("AMBIG", "TA2", error) && engine.GetSnapshot("AMBIG", 260).offTrackAlert,
         "changing an unrelated stop cannot silently clear an observed deviation");
     auto atJunction = sample("AMBIG", {100,100}, 265, 4);
     atJunction.groundSpeedKnots = 0;
@@ -263,37 +263,27 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     expect(!midReset.controllerRoute && !midReset.remainingRoute.empty() && Distance(Project(midReset.remainingRoute.front().latitude, midReset.remainingRoute.front().longitude), {100,48}) < .001, "mid-route reset preserves physical position instead of historical gate progress");
 
     Engine progressive;
-    expect(progressive.Load(dir.u8string(), error), "load multi-stop fixture");
+    expect(progressive.Load(dir.u8string(), error), "load single-stop fixture");
     auto multi = gate; multi.callsign = "MULTI";
     progressive.SetContext("MULTI", context); progressive.Observe(multi);
     const auto list = [&] { return progressive.GetListSnapshot("MULTI", 100); };
-    const std::string ordered = "N STOP MIDDLE 1 STOP TA1 B3 STOP TA3 D STOP TA2 C";
-    expect(progressive.SetTaxiwayRoute("MULTI", ordered, error), "parse stops in the middle of a sequence");
-    const auto full = progressive.GetSnapshot("MULTI", 100);
-    expect(list().taxiwayRoute == ordered && list().nextTaxiway == "B3" && list().remainingRoute.empty() &&
-        list().stopIds.size() == 4 && full.remainingRoute.size() == 9, "multiple cuts on one edge and one list assignment");
-    const auto markers = progressive.ActiveStops(100);
-    expect(markers.size() == 1 && markers.front().first == "MULTI" && markers.front().second.stopId == "MIDDLE 1",
-        "only first stop is active for a non-selected target");
-    expect(!progressive.AppendStop("MULTI", "TA1", error) &&
-        !progressive.SetTaxiwayRoute("MULTI", "STOP TA2 STOP TA3", error) &&
+    expect(progressive.SetTaxiwayRoute("MULTI", "N STOP MIDDLE 1 B3 D C", error), "parse one embedded stop");
+    const auto before = list();
+    expect(before.stopIds.size() == 1 && before.nextTaxiway == "B3" && before.remainingRoute.empty(),
+        "list snapshot contains the stop without route geometry");
+    expect(!progressive.SetTaxiwayRoute("MULTI", "N STOP MIDDLE 1 B3 D STOP TA2 C", error) &&
+        !progressive.SetTaxiwayRoute("MULTI", "STOP MIDDLE 1 STOP TA1", error) &&
         !progressive.SetTaxiwayRoute("MULTI", "N STOP UNKNOWN", error) &&
         !progressive.SetTaxiwayRoute("MULTI", "N B3 STOP MIDDLE 1 D C", error) &&
-        list().routeRevision == full.routeRevision, "reject reversed and duplicate stops without mutating state");
-    expect(progressive.ReplaceStop("MULTI", "TA1", "", error) && list().stopIds.size() == 3 &&
-        progressive.ReplaceStop("MULTI", "TA3", "TA1", error) &&
-        list().taxiwayRoute == "N STOP MIDDLE 1 STOP TA1 B3 D STOP TA2 C", "remove and move by exact ID");
-    expect(progressive.SetProgressiveStop("MULTI", "", error) && list().progressiveStop == "TA1" &&
-        list().stopIds.size() == 2, "resume advances by just one stop");
-    expect(progressive.UndoRoute("MULTI", error) && list().canRedo && list().progressiveStop == "MIDDLE 1" &&
-        progressive.RedoRoute("MULTI", error) && !list().canRedo && list().progressiveStop == "TA1",
-        "undo and redo restore the full queue");
-    expect(progressive.UndoRoute("MULTI", error) && progressive.SetTaxiwayRoute("MULTI", "N B3 D C", error) &&
-        list().stopIds.empty() && !list().canRedo, "omitting stops in a new edit clears them and forks history");
+        list().routeRevision == before.routeRevision, "reject a second or invalid stop without mutating state");
+    expect(progressive.SetProgressiveStop("MULTI", "TA2", error) && list().stopIds.size() == 1 &&
+        list().progressiveStop == "TA2", "another assignment replaces the stop");
+    expect(progressive.UndoRoute("MULTI", error) && list().progressiveStop == "MIDDLE 1" &&
+        progressive.RedoRoute("MULTI", error) && list().progressiveStop == "TA2", "undo and redo replace the limit");
+    expect(progressive.SetProgressiveStop("MULTI", "", error) && list().stopIds.empty(), "release clears the only stop");
     expect(progressive.SetTaxiwayRoute("MULTI", "N X Y Z D C", error) &&
-        progressive.AppendStop("MULTI", "MIDDLE 1", error) && progressive.AppendStop("MULTI", "TA2", error) &&
-        progressive.SetProgressiveStop("MULTI", "", error) && list().taxiwayRoute == "N X Y Z D STOP TA2 C",
-        "releasing a stop preserves the manual detour and the next limit");
+        progressive.SetProgressiveStop("MULTI", "MIDDLE 1", error) && progressive.SetProgressiveStop("MULTI", "TA2", error) &&
+        list().taxiwayRoute == "N X Y Z D STOP TA2 C", "replacement preserves manual detours");
     auto otherHP = context; otherHP.holdingPointId = "T4";
     progressive.SetContext("MULTI", otherHP);
     expect(list().instructionsNeedReview && !list().routeAvailable && list().stopIds.size() == 1 &&
@@ -301,20 +291,20 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     progressive.SetContext("MULTI", context);
     expect(!list().instructionsNeedReview && list().taxiwayRoute == "N X Y Z D STOP TA2 C",
         "restoring compatible destination recovers pending instructions");
-    expect(progressive.ResetRoute("MULTI", error) && progressive.AppendStop("MULTI", "TA2", error), "set compatible limit");
+    expect(progressive.ResetRoute("MULTI", error) && progressive.SetProgressiveStop("MULTI", "TA2", error), "set compatible limit");
     progressive.SetContext("MULTI", otherHP);
     expect(list().routeAvailable && list().departureHoldingPoint == "T4" &&
         list().taxiwayRoute == "N B3 D STOP TA2", "retain a compatible stop across HP recalculation");
     progressive.Observe(sample("MULTI", {70,0}, 105, 2));
-    expect(!progressive.ReplaceStop("MULTI", "TA2", "MIDDLE 1", error), "never route back to a passed stop");
+    expect(!progressive.SetProgressiveStop("MULTI", "MIDDLE 1", error), "never route back to a passed stop");
     progressive.Advance(126);
-    expect(progressive.ActiveStops(126).empty() && !progressive.AppendStop("MULTI", "TA1", error) &&
+    expect(!progressive.SetProgressiveStop("MULTI", "TA1", error) &&
         !progressive.UndoRoute("MULTI", error), "lost tracks are not editable");
 
     Engine waitingAtStop;
     expect(waitingAtStop.Load(dir.u8string(), error), "load mid-hold fixture");
     waitingAtStop.SetContext("EDIT", context); waitingAtStop.Observe(gate);
-    expect(waitingAtStop.AppendStop("EDIT", "MIDDLE 1", error), "assign before HP change");
+    expect(waitingAtStop.SetProgressiveStop("EDIT", "MIDDLE 1", error), "assign before HP change");
     waitingAtStop.Observe(sample("EDIT", {35,0}, 105, 2));
     auto parkedAtStop = sample("EDIT", {62,0}, 110, 3);
     parkedAtStop.groundSpeedKnots = 0;
@@ -324,8 +314,8 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     expect(stillWaiting.routeAvailable && stillWaiting.holdingAtStop &&
         stillWaiting.progressiveStop == "MIDDLE 1" && stillWaiting.departureHoldingPoint == "T4",
         "changing HP while waiting inside the stop margin preserves the active hold");
-    expect(waitingAtStop.AppendStop("EDIT", "TA2", error) &&
-        waitingAtStop.GetSnapshot("EDIT", 110).holdingAtStop, "append while holding preserves the waiting indication");
+    expect(!waitingAtStop.SetTaxiwayRoute("EDIT", "STOP MIDDLE 1 STOP TA2", error) &&
+        waitingAtStop.GetSnapshot("EDIT", 110).holdingAtStop, "rejecting multiple stops preserves the hold");
 
     // The part shown in dashes is not a forecast of authorized motion.
     Engine prediction;
@@ -336,7 +326,7 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     moving.headingTrueDegrees = 90;
     prediction.SetContext("MOVING", context);
     prediction.Observe(moving); prediction.Observe(stationary);
-    expect(prediction.AppendStop("MOVING", "MIDDLE 1", error), "limit prediction to stop");
+    expect(prediction.SetProgressiveStop("MOVING", "MIDDLE 1", error), "limit prediction to stop");
     prediction.Advance(100);
     const auto report = [&](double x, double time, int sequence) {
         moving.longitude = Geographic({x,0}).longitude;
@@ -348,7 +338,7 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     report(60, 110, 3);
     expect(!prediction.GetSnapshot("MOVING", 110).collisionAlert,
         "displaying the onward route cannot predict movement past the stop");
-    expect(prediction.ReplaceStop("MOVING", "MIDDLE 1", "", error), "resume from stop for prediction");
+    expect(prediction.SetProgressiveStop("MOVING", "", error), "resume from stop for prediction");
     report(85, 115, 4);
     report(108, 120, 5);
     expect(prediction.GetSnapshot("MOVING", 120).collisionAlert,

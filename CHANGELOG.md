@@ -3,8 +3,8 @@
 ## [2.1.0] - Unreleased
 
 - Integrate Smart Ground for LFPG, including progressive taxi stops, holding points and route monitoring.
-- Queue, move and release individual stops from the AVISO. Show the planned continuation as a dashed line and limit route prediction to the first stop.
-- Include stops and the departure holding point in route lists. Add eight Smart Ground list items and matching tag tokens.
+- Group aircraft actions with Assume / Handoff on callsign right-click. Show only the actions available for that aircraft.
+- Allow one stop per aircraft. Keep the dashed continuation and the compact Route list item without extra map labels or Smart Ground tag fields.
 - Preserve compatible manual instructions during route recalculation, flag incompatible changes for review and support undo and redo per aircraft.
 - Separate STOP PASSED from OFF TRACK alerts and account for short stops, position jitter and crossings between reports.
 - Match LFPG runway and holding point identifiers across providers, mark PPR and manual choices, and connect 18 more stand labels to the taxi network.

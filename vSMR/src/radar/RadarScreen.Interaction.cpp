@@ -462,12 +462,12 @@ void CSMRRadar::TrackStopClick(UINT message, POINT point, bool overMenu)
 	const int viewport = inset ? inset->m_Id : 0;
 	if (!SmartGroundOwnsPoint(viewport, point)) { press = {}; return; }
 	if (message == WM_RBUTTONDOWN) {
-		// Route handles and stop markers have their own SDK click callbacks.
+		// Route handles have their own SDK click callbacks.
 		const auto controls = SmartGroundControls.find(viewport);
 		if (controls != SmartGroundControls.end())
 			for (const auto& box : controls->second) if (box.PtInRect(point)) return;
 		press = {point, viewport, SmartGroundSelection.callsign, ::GetTickCount64(), false,
-			(::GetKeyState(VK_SHIFT) & 0x8000) != 0, SmartGroundSelectionRevision};
+			SmartGroundSelectionRevision};
 	} else if (press.viewport == viewport && press.callsign == SmartGroundSelection.callsign) {
 		press.released = true;
 		const HWND host = AvisoRefreshHostWindow.load(std::memory_order_acquire);
@@ -1347,13 +1347,15 @@ void CSMRRadar::OnClickScreenObjectImpl(int ObjectType, const char * sObjectId, 
 	{
 		CRadarTarget rt = selectAseAndGetTarget();
 		const char* rtCallsign = rt.IsValid() ? rt.GetCallsign() : nullptr;
-		const bool hasCallsign = (rtCallsign != nullptr && rtCallsign[0] != '\0');
-		if (!hasCallsign)
+		const std::string callsign = rtCallsign ? rtCallsign : "";
+		if (callsign.empty())
 			return false;
 		if (requireCorrelatedFlightPlan && !rt.GetCorrelatedFlightPlan().IsValid())
 			return false;
 
-		StartTagFunction(rtCallsign, NULL, tagItemType, rtCallsign, menuContext, tagMenu, Pt, Area);
+		if (Button == BUTTON_RIGHT && tagMenu == TAG_ITEM_FUNCTION_HANDOFF_POPUP_MENU &&
+			rt.GetCorrelatedFlightPlan().IsValid() && OpenSmartGroundAircraftMenu(callsign, Pt, Area)) return true;
+		StartTagFunction(callsign.c_str(), NULL, tagItemType, callsign.c_str(), menuContext, tagMenu, Pt, Area);
 		return true;
 	};
 	// A stationary target without a correlated flight plan can have the Departure

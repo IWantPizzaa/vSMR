@@ -51,11 +51,6 @@ namespace
         return result;
     }
 
-    bool HasStop(const VsmrSmartGround::Snapshot& snapshot, const std::string& id)
-    {
-        return std::find(snapshot.stopIds.begin(), snapshot.stopIds.end(), id) != snapshot.stopIds.end();
-    }
-
     void DrawRemainingRoute(Gdiplus::Graphics& graphics, const VsmrSmartGround::Snapshot& snapshot,
         const std::function<POINT(const CPosition&)>& project, bool preview)
     {
@@ -94,8 +89,6 @@ namespace
 void CSMRRadar::ResetSmartGroundInteraction()
 {
     ClearSmartGroundDrag();
-    PendingSmartGroundAlertCallsign.clear();
-    PendingSmartGroundStop = {};
     SmartGroundGesture = {};
     SmartGroundSelectionRevision = 0;
     SmartGroundSelection = {};
@@ -124,7 +117,6 @@ void CSMRRadar::BeginSmartGroundGesture(int objectType, const char* objectId, PO
     ClearSmartGroundDrag();
     SmartGroundGesture = {};
     SmartGroundStopClick = {};
-    PendingSmartGroundStop = {};
     VsmrSmartGroundOverlay::HandleIdentity handle;
     if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" ||
         (button != BUTTON_LEFT && button != BUTTON_RIGHT) ||
@@ -133,15 +125,10 @@ void CSMRRadar::BeginSmartGroundGesture(int objectType, const char* objectId, PO
     if (selected != SmartGroundSelection.callsign) return;
     const auto snapshot = VsmrSmartGround::Service().GetListSnapshot(handle.callsign, SmartGroundNow());
     if (!snapshot.routeAvailable) return;
-    if (objectType == VsmrSmartGroundOverlay::StopObjectType)
-    {
-        if (!HasStop(snapshot, handle.nodeId)) return;
-    }
-    else if (SmartGroundSelection.hidden || handle.callsign != selected ||
+    if (SmartGroundSelection.hidden || handle.callsign != selected ||
         snapshot.routeRevision != SmartGroundSelectionRevision) return;
     SmartGroundGesture = { objectType, objectId, selected, snapshot.routeRevision };
     SmartGroundGesture.right = button == BUTTON_RIGHT;
-    SmartGroundGesture.shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
     SmartGroundGestureStart = point;
 }
 
@@ -165,18 +152,6 @@ void CSMRRadar::UpdateSmartGroundDragPreview(const VsmrSmartGround::Snapshot& sn
         ClearSmartGroundDrag(); return;
     }
     SmartGroundDragPosition = inverse->second(SmartGroundDragMousePoint);
-    if (SmartGroundGesture.type == VsmrSmartGroundOverlay::StopObjectType)
-    {
-        if (!HasStop(snapshot, SmartGroundDragAnchor)) { ClearSmartGroundDrag(); return; }
-        const auto target = area->second.PtInRect(SmartGroundDragMousePoint)
-            ? StopNear(SmartGroundDragViewport, SmartGroundDragMousePoint) : std::string{};
-        if (target != SmartGroundDragTarget && !target.empty())
-            for (const auto& stop : VsmrSmartGround::Service().ProgressiveStops())
-                if (stop.nodeId == target) { SmartGroundDragSnap = RoutePosition(stop); break; }
-        SmartGroundDragTarget = target;
-        if (!target.empty()) SmartGroundDragPosition = SmartGroundDragSnap;
-        return;
-    }
     const auto anchor = std::find_if(snapshot.remainingRoute.begin(), snapshot.remainingRoute.end(),
         [this](const auto& value) { return value.editable && value.nodeId == SmartGroundDragAnchor; });
     if (anchor == snapshot.remainingRoute.end()) { ClearSmartGroundDrag(); return; }
@@ -214,8 +189,7 @@ bool CSMRRadar::AssignStopNear(const StopClick& click)
     auto& engine = VsmrSmartGround::Service();
     SmartGroundStopFailure = {};
     SmartGroundStopMessage.clear();
-    if (click.append ? engine.AppendStop(click.callsign, stop, SmartGroundStopMessage)
-        : engine.SetProgressiveStop(click.callsign, stop, SmartGroundStopMessage)) return true;
+    if (engine.SetProgressiveStop(click.callsign, stop, SmartGroundStopMessage)) return true;
     SmartGroundStopFailure = click;
     if (SmartGroundStopMessage.empty()) SmartGroundStopMessage = "No route to this stop";
     return false;
@@ -276,8 +250,7 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
         else
             UpdateSmartGroundDragPreview(engine.GetListSnapshot(SmartGroundDragCallsign, now));
     }
-    auto activeStops = engine.ActiveStops(now);
-    if (snapshot.remainingRoute.empty() && activeStops.empty() && !SmartGroundDragging &&
+    if (snapshot.remainingRoute.empty() && !SmartGroundDragging &&
         SmartGroundStopFailure.viewport != viewportId) return;
     const SavedSmartGroundGraphics saved(graphics);
     graphics.SetClip(Gdiplus::Rect(clip.left, clip.top, clip.Width(), clip.Height()), Gdiplus::CombineModeIntersect);
@@ -288,75 +261,6 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
     if (SmartGroundDragging && SmartGroundDragViewport == viewportId && SmartGroundDragPreview.routeAvailable)
         DrawRemainingRoute(graphics, SmartGroundDragPreview, project, true);
     const Gdiplus::Color standardColor(225, 196, 238, 123), assignedColor(225, 118, 200, 255);
-    const auto overlapsStops = [&](const CRect& box, std::size_t count) {
-        CRect overlap;
-        for (std::size_t i = 0; i < count; ++i) if (overlap.IntersectRect(box, controls[i])) return true;
-        return false;
-    };
-    if (!snapshot.stopIds.empty() || !activeStops.empty())
-    {
-        Gdiplus::Font font(L"Segoe UI", 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
-        const auto drawStop = [&](const std::string& aircraft, const VsmrSmartGround::RoutePoint& stop,
-                                  std::size_t ordinal, bool selected) {
-            const auto pixel = project(RoutePosition(stop));
-            if (!clip.PtInRect(pixel)) return;
-            const auto id = VsmrSmartGroundOverlay::EncodeHandle({ aircraft, stop.stopId, viewportId });
-            if (id.empty()) return;
-            const std::string title = VsmrSmartGroundOverlay::StopLabel(aircraft, stop.stopId, ordinal, selected);
-            const std::string tip = (selected ? aircraft + " " : "") + title +
-                " - Click for actions, right-click to remove, drag to move";
-            const auto registerStop = [&](const CRect& box) {
-                controls.push_back(box);
-                AddScreenObject(VsmrSmartGroundOverlay::StopObjectType, id.c_str(), box, true, tip.c_str());
-            };
-            const int x = pixel.x, y = pixel.y;
-            const int radius = selected ? 7 : 5;
-            Gdiplus::SolidBrush marker(selected && ordinal == 1 ? Gdiplus::Color(255, 205, 24, 44)
-                : Gdiplus::Color(225, 147, 37, 49));
-            CRect dot;
-            dot.IntersectRect(CRect(x - radius, y - radius, x + radius + 1, y + radius + 1), clip);
-            if (!overlapsStops(dot, controls.size()))
-            {
-                graphics.FillEllipse(&white, x - radius, y - radius, radius * 2, radius * 2);
-                graphics.FillEllipse(&marker, x - radius + 1, y - radius + 1, radius * 2 - 2, radius * 2 - 2);
-                registerStop(dot);
-            }
-            const std::wstring label(title.begin(), title.end());
-            Gdiplus::RectF bounds;
-            graphics.MeasureString(label.c_str(), -1, &font, Gdiplus::PointF(), &bounds);
-            const int width = static_cast<int>(std::ceil(bounds.Width)) + 6;
-            // Coincident holds are common. Only the first dot owns the hit,
-            // with a separate non-overlapping label for each other aircraft.
-            const POINT candidates[] = {{x + 10, y - 10}, {x - width - 10, y - 10},
-                {x - width / 2, y - 31}, {x - width / 2, y + 11}};
-            for (const auto& pos : candidates)
-            {
-                const CRect box(pos.x, pos.y, pos.x + width, pos.y + 20);
-                if (box.left < clip.left || box.top < clip.top || box.right > clip.right ||
-                    box.bottom > clip.bottom || overlapsStops(box, controls.size())) continue;
-                graphics.FillRectangle(&marker, static_cast<int>(pos.x), static_cast<int>(pos.y), width, 20);
-                graphics.DrawString(label.c_str(), -1, &font,
-                    Gdiplus::PointF(static_cast<float>(pos.x + 3), static_cast<float>(pos.y + 1)), &white);
-                registerStop(box);
-                break;
-            }
-        };
-        for (const auto& point : snapshot.remainingRoute)
-        {
-            if (point.stopId.empty()) continue;
-            const auto it = std::find(snapshot.stopIds.begin(), snapshot.stopIds.end(), point.stopId);
-            if (it != snapshot.stopIds.end()) drawStop(callsign, point, (it - snapshot.stopIds.begin()) + 1, true);
-        }
-        // Keep shared stop label placement stable when other tracks appear.
-        std::sort(activeStops.begin(), activeStops.end(),
-            [](const auto& a, const auto& b) { return a.first < b.first; });
-        for (const auto& stop : activeStops)
-            if (stop.first != callsign || !HasStop(snapshot, stop.second.stopId))
-                drawStop(stop.first, stop.second, 1, false);
-    }
-
-    const auto stopControlCount = controls.size();
     Gdiplus::Pen handlePen(standardColor, 1.3f);
     Gdiplus::SolidBrush handleFill(Gdiplus::Color(235, 20, 35, 44));
     POINT previousHandle{}; bool hasPreviousHandle = false;
@@ -372,21 +276,19 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
         if (objectId.empty()) continue;
         CRect hit(pixel.x - 5, pixel.y - 5, pixel.x + 6, pixel.y + 6), clipped;
         clipped.IntersectRect(hit, clip);
-        if (overlapsStops(clipped, stopControlCount)) continue;
         handlePen.SetColor(point.beyondStop ? Gdiplus::Color(215, 169, 178, 186)
             : point.controllerSegment ? assignedColor : standardColor);
         graphics.FillEllipse(&handleFill, static_cast<Gdiplus::REAL>(pixel.x - 3), static_cast<Gdiplus::REAL>(pixel.y - 3), 6.0f, 6.0f);
         graphics.DrawEllipse(&handlePen, static_cast<Gdiplus::REAL>(pixel.x - 3), static_cast<Gdiplus::REAL>(pixel.y - 3), 6.0f, 6.0f);
         controls.push_back(clipped);
         AddScreenObject(VsmrSmartGroundOverlay::RoutePointObjectType, objectId.c_str(), clipped, true,
-            "Drag to another intersection, right-click to undo, Shift + right-click to redo");
+            "Drag to another intersection or right-click for aircraft actions");
         previousHandle = pixel; hasPreviousHandle = true;
     }
     if (SmartGroundDragging && SmartGroundDragViewport == viewportId)
     {
         const auto ghost = project(SmartGroundDragPosition);
         const auto marker = SmartGroundDragTarget.empty() ? Gdiplus::Color(170, 160, 160, 160)
-            : SmartGroundGesture.type == VsmrSmartGroundOverlay::StopObjectType ? Gdiplus::Color(255, 255, 90, 90)
             : SmartGroundDragPreviewError.empty() ? assignedColor : Gdiplus::Color(220, 240, 120, 100);
         Gdiplus::Pen snapPen(marker, 1.7f);
         Gdiplus::SolidBrush snapFill(Gdiplus::Color(40, marker.GetR(), marker.GetG(), marker.GetB()));
@@ -420,16 +322,14 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
     if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return true; }
     VsmrSmartGroundOverlay::HandleIdentity handle;
     if (!VsmrSmartGroundOverlay::DecodeHandle(objectId, handle)) { ClearSmartGroundDrag(); return true; }
-    const bool stop = objectType == VsmrSmartGroundOverlay::StopObjectType;
     const auto selected = SelectedSmartGroundCallsign(*this, GetCurrentRadarScene());
     auto& engine = VsmrSmartGround::Service();
-    const auto snapshot = stop ? engine.GetListSnapshot(handle.callsign, SmartGroundNow())
-        : engine.GetSnapshot(handle.callsign, SmartGroundNow());
+    const auto snapshot = engine.GetSnapshot(handle.callsign, SmartGroundNow());
     const auto inverse = SmartGroundUnproject.find(handle.viewportId);
     const auto viewArea = SmartGroundViewAreas.find(handle.viewportId);
     if (inverse == SmartGroundUnproject.end() || viewArea == SmartGroundViewAreas.end() ||
         !snapshot.routeAvailable || !SmartGroundGesture.Matches(objectType, objectId, selected, snapshot.routeRevision) ||
-        (!stop && (SmartGroundSelection.hidden || selected != handle.callsign)))
+        SmartGroundSelection.hidden || selected != handle.callsign)
     {
         SmartGroundGesture.cancelled = true;
         ClearSmartGroundDrag(); return true;
@@ -459,13 +359,11 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
         // must never become an assignment by copying its cached geometry.
         const std::string target = SmartGroundDragTarget;
         std::string error;
-        if (target.empty()) error = stop ? "Drop the stop near a holding point."
-            : "Drop the route point near an existing taxiway intersection.";
+        if (target.empty()) error = "Drop the route point near an existing taxiway intersection.";
         else if (target != handle.nodeId)
         {
-            const bool ok = stop ? engine.ReplaceStop(handle.callsign, handle.nodeId, target, error)
-                : engine.EditRoute(handle.callsign, handle.nodeId, target, error);
-            if (!ok && error.empty()) error = stop ? "Cannot move this stop." : "No authorized route through that intersection.";
+            if (!engine.EditRoute(handle.callsign, handle.nodeId, target, error) && error.empty())
+                error = "No authorized route through that intersection.";
         }
         if (!error.empty()) GetPlugIn()->DisplayUserMessage("vSMR", "Smart Ground", error.c_str(), true, true, false, false, false);
     }
@@ -481,12 +379,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
         if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" || objectId == nullptr || *objectId == '\0') return true;
         const auto snapshot = VsmrSmartGround::Service().GetSnapshot(objectId, SmartGroundNow());
         if (!snapshot.offTrackAlert || snapshot.stopOverrun) return true;
-        PendingSmartGroundAlertCallsign = objectId;
-        const std::string title = "OFF TRACK - " + PendingSmartGroundAlertCallsign;
-        GetPlugIn()->OpenPopupList(area, title.c_str(), 1);
-        GetPlugIn()->AddPopupListElement("Disregard", "", VsmrSmartGroundOverlay::OffTrackAlertPopupFunction);
-        GetPlugIn()->AddPopupListElement("Disregard permanently", "", VsmrSmartGroundOverlay::OffTrackAlertPopupFunction);
-        GetPlugIn()->AddPopupListElement("Close", "", VsmrSmartGroundOverlay::OffTrackAlertPopupFunction, false, 2, false, true);
+        OpenSmartGroundAircraftMenu(objectId, point, area);
         return true;
     }
     using namespace VsmrSmartGroundOverlay;
@@ -501,66 +394,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
     const auto snapshot = engine.GetListSnapshot(handle.callsign, SmartGroundNow());
     if (!snapshot.routeAvailable || !SmartGroundGesture.Matches(objectType, objectId, selected, snapshot.routeRevision)) return true;
     SmartGroundGesture.cancelled = true;
-    std::string error;
-    if (objectType == RoutePointObjectType)
-    {
-        if (button != BUTTON_RIGHT || SmartGroundSelection.hidden || selected != handle.callsign) return true;
-        if (SmartGroundGesture.shift) engine.RedoRoute(handle.callsign, error);
-        else engine.UndoRoute(handle.callsign, error);
-    }
-    else if (!HasStop(snapshot, handle.nodeId)) return true;
-    else if (button == BUTTON_RIGHT) engine.ReplaceStop(handle.callsign, handle.nodeId, "", error);
-    else
-    {
-        auto& menu = PendingSmartGroundStop;
-        if (!menu.Open(handle.callsign, handle.nodeId, selected, snapshot.routeRevision)) return true;
-        const std::string title = StopLabel(handle.callsign, handle.nodeId, 1, false);
-        GetPlugIn()->OpenPopupList(area, title.c_str(), 1);
-        GetPlugIn()->AddPopupListElement(snapshot.stopIds.front() == handle.nodeId ? "Release stop" : "Remove stop",
-            "", menu.Id(StopAction::Remove));
-        GetPlugIn()->AddPopupListElement("Undo", "", menu.Id(StopAction::Undo), false, POPUP_ELEMENT_NO_CHECKBOX, !snapshot.canUndo);
-        GetPlugIn()->AddPopupListElement("Redo", "", menu.Id(StopAction::Redo), false, POPUP_ELEMENT_NO_CHECKBOX, !snapshot.canRedo);
-        GetPlugIn()->AddPopupListElement("Close", "", menu.Id(StopAction::Close), false, POPUP_ELEMENT_NO_CHECKBOX, false, true);
-        return true;
-    }
-    if (!error.empty()) GetPlugIn()->DisplayUserMessage("vSMR", "Smart Ground", error.c_str(), true, true, false, false, false);
-    RequestRefresh();
-    return true;
-}
-
-bool CSMRRadar::HandleSmartGroundFunction(int functionId, const char* itemString)
-{
-    using namespace VsmrSmartGroundOverlay;
-    if (StopMenu::Owns(functionId))
-    {
-        if (!PendingSmartGroundStop.Contains(functionId)) return true;
-        const auto menu = std::exchange(PendingSmartGroundStop, StopMenu{});
-        if (functionId == menu.Id(StopAction::Close) || !VsmrSmartGroundBridge::IsEnabled() ||
-            getActiveAirport() != "LFPG" || menu.selection != SelectedSmartGroundCallsign(*this, GetCurrentRadarScene()))
-            return true;
-        auto& engine = VsmrSmartGround::Service();
-        const auto snapshot = engine.GetListSnapshot(menu.callsign, SmartGroundNow());
-        if (!snapshot.routeAvailable || menu.revision != snapshot.routeRevision || !HasStop(snapshot, menu.stopId)) return true;
-        std::string error;
-        if (functionId == menu.Id(StopAction::Remove)) engine.ReplaceStop(menu.callsign, menu.stopId, "", error);
-        else if (functionId == menu.Id(StopAction::Undo)) engine.UndoRoute(menu.callsign, error);
-        else if (functionId == menu.Id(StopAction::Redo)) engine.RedoRoute(menu.callsign, error);
-        if (!error.empty()) GetPlugIn()->DisplayUserMessage("vSMR", "Smart Ground", error.c_str(), true, true, false, false, false);
-        RequestRefresh();
-        return true;
-    }
-    if (functionId != VsmrSmartGroundOverlay::OffTrackAlertPopupFunction) return false;
-    // Bind to the clicked aircraft, not whichever target is ASEL when the
-    // controller finally chooses an item. Close consumes the same context.
-    const std::string callsign = std::move(PendingSmartGroundAlertCallsign);
-    PendingSmartGroundAlertCallsign.clear();
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" || callsign.empty() || itemString == nullptr) return true;
-    const auto live = VsmrSmartGround::Service().GetListSnapshot(callsign, SmartGroundNow());
-    if (!live.offTrackAlert || live.stopOverrun) return true;
-    if (strcmp(itemString, "Disregard") == 0)
-        VsmrSmartGround::Service().DisregardOffTrack(callsign, false);
-    else if (strcmp(itemString, "Disregard permanently") == 0)
-        VsmrSmartGround::Service().DisregardOffTrack(callsign, true);
-    RequestRefresh();
+    if (button == BUTTON_RIGHT && !SmartGroundSelection.hidden && selected == handle.callsign)
+        OpenSmartGroundAircraftMenu(handle.callsign, point, area);
     return true;
 }

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "smart_ground/SmartGroundEngine.hpp"
-#include <cmath>
+#include <atomic>
+#include <mutex>
+#include <vector>
 #include <map>
 #include <string>
 #include <string_view>
@@ -9,7 +11,6 @@
 namespace VsmrSmartGroundList
 {
     using VsmrSmartGround::Snapshot;
-    enum class Field { Route, Next, Stop, HP, Distance, Eta, Status, Conflict };
 
     inline std::string_view NextStop(const Snapshot& snapshot)
     {
@@ -21,17 +22,6 @@ namespace VsmrSmartGroundList
         return !hp.empty() && route.size() >= hp.size() &&
             (route.size() == hp.size() || route[route.size() - hp.size() - 1] == ' ') &&
             route.substr(route.size() - hp.size()) == hp;
-    }
-
-    inline std::string FullRoute(const Snapshot& snapshot)
-    {
-        const auto& hp = snapshot.departureHoldingPoint;
-        std::string result = snapshot.taxiwayRoute;
-        if (!hp.empty() && !EndsAtHP(result, hp)) {
-            if (!result.empty()) result += ' ';
-            result += "HP " + hp;
-        }
-        return result;
     }
 
     inline std::string Clip(std::string_view text, std::size_t limit = 15)
@@ -49,12 +39,11 @@ namespace VsmrSmartGroundList
         const auto& hp = snapshot.departureHoldingPoint;
         std::string_view route = snapshot.taxiwayRoute;
         const auto stop = NextStop(snapshot);
-        const bool multiple = snapshot.stopIds.size() > 1;
         bool stopIsHP = false;
         if (EndsAtHP(route, hp)) {
             const auto begin = route.size() - hp.size();
             if (begin >= 5 && route.substr(begin - 5, 5) == "STOP ") {
-                stopIsHP = !multiple && stop == hp;
+                stopIsHP = stop == hp;
                 if (!stopIsHP) route = route.substr(0, begin - 5);
             } else route.remove_suffix(hp.size() + (begin == 0 ? 0 : 1));
         }
@@ -64,7 +53,7 @@ namespace VsmrSmartGroundList
             return Clip(route, available) + hpSuffix;
         const auto pos = route.find("STOP ");
         std::string label = stop.substr(0, 7) == "MIDDLE " ? "MID" + std::string(stop.substr(7)) : std::string(stop);
-        const auto marker = "!" + Clip(label, available - 1 - multiple) + (multiple ? "+" : "");
+        const auto marker = "!" + Clip(label, available - 1);
         if (pos != std::string_view::npos && route.size() <= available + 5 + stop.size()) {
             std::string compact(route);
             compact.replace(pos, 5 + stop.size(), marker);
@@ -90,71 +79,35 @@ namespace VsmrSmartGroundList
         return snapshot.controllerRoute ? "ASSIGNED" : "AUTO";
     }
 
-    inline std::string Progress(const Snapshot& snapshot, bool eta)
-    {
-        if (!snapshot.routeAvailable || snapshot.dataQuality != "TRACKED" || snapshot.instructionsNeedReview ||
-            snapshot.stopOverrun || snapshot.recoveryProposed || snapshot.offTrackDeviation ||
-            snapshot.offTrackAlert || snapshot.suspectedOffTrack) return {};
-        const auto metres = NextStop(snapshot).empty() ? snapshot.distanceRemainingMetres : snapshot.distanceToStopMetres;
-        if (!std::isfinite(metres) || metres < 0 || metres > 100000) return {};
-        if (!eta) return std::to_string(std::lround(metres)) + "m";
-        const auto speed = snapshot.speedMetresPerSecond;
-        if (!std::isfinite(speed) || speed < 1 || speed > 30 || snapshot.holdingAtStop || metres < 1) return {};
-        const auto seconds = std::lround(metres / speed);
-        if (seconds < 1 || seconds >= 3600) return {};
-        return "~" + std::to_string(seconds / 60) + (seconds % 60 < 10 ? ":0" : ":") + std::to_string(seconds % 60);
-    }
+    enum class Action { Handoff, HoldingPoint, Edit, Commit, Reset, Stop, StopCommit, Release, Undo, Redo, Details, Ignore, IgnoreAlways };
+    struct MenuItem { Action action; std::string label; };
 
-    inline std::string Cell(const Snapshot& snapshot, Field field, bool enabled = true)
+    inline std::vector<MenuItem> AircraftMenu(const Snapshot& snapshot, bool departure)
     {
-        if (!enabled) return "No Data";
-        std::string result;
-        switch (field) {
-        case Field::Route: result = CompactRoute(snapshot); break;
-        case Field::Next: result = snapshot.nextTaxiway; break;
-        case Field::Stop: result = NextStop(snapshot); break;
-        case Field::HP: result = snapshot.departureHoldingPoint; break;
-        case Field::Distance: result = Progress(snapshot, false); break;
-        case Field::Eta: result = Progress(snapshot, true); break;
-        case Field::Status: result = RouteStatus(snapshot); break;
-        case Field::Conflict: if (snapshot.collisionAlert) result = snapshot.collisionWith; break;
+        std::vector<MenuItem> items{ { Action::Handoff, "Assume / Handoff..." } };
+        if (departure) items.push_back({ Action::HoldingPoint, "Holding point..." });
+        const std::string stop(NextStop(snapshot));
+        if (!snapshot.routeAvailable && !snapshot.routeMessage.empty())
+            items.push_back({ Action::Details, "Why no route?" });
+        if (snapshot.routeAvailable && !stop.empty()) items.push_back({ Action::Release, "Release " + stop });
+        if (snapshot.routeAvailable)
+            items.push_back({ Action::Stop, stop.empty() ? "Set stop..." : "Change stop..." });
+        if (snapshot.routeAvailable || snapshot.instructionsNeedReview)
+            items.push_back({ Action::Edit, snapshot.instructionsNeedReview ? "Review route..." : "Edit route..." });
+        if (snapshot.canUndo) items.push_back({ Action::Undo, "Undo" });
+        if (snapshot.canRedo) items.push_back({ Action::Redo, "Redo" });
+        if (snapshot.controllerRoute || snapshot.instructionsNeedReview || !stop.empty())
+            items.push_back({ Action::Reset, "Reset route" });
+        if (snapshot.offTrackAlert && !snapshot.stopOverrun) {
+            items.push_back({ Action::Ignore, "Disregard off track" });
+            items.push_back({ Action::IgnoreAlways, "Disregard permanently" });
         }
-        return result.empty() ? " " : Clip(result); // Empty EuroScope cells remain clickable.
+        return items;
     }
 
-    template<class Tokens>
-    inline void AddTokens(Tokens& tokens, const Snapshot& snapshot)
-    {
-        tokens["sg_route"] = FullRoute(snapshot);
-        tokens["sg_next"] = snapshot.nextTaxiway;
-        tokens["sg_stop"] = NextStop(snapshot);
-        tokens["sg_hp"] = snapshot.departureHoldingPoint;
-        tokens["sg_distance"] = Progress(snapshot, false);
-        tokens["sg_eta"] = Progress(snapshot, true);
-        tokens["sg_status"] = RouteStatus(snapshot);
-        tokens["sg_conflict"] = snapshot.collisionAlert ? snapshot.collisionWith : "";
-    }
-
-    template<class Tokens>
-    inline void AddSampleTokens(Tokens& tokens)
-    {
-        Snapshot sample;
-        sample.routeAvailable = sample.collisionAlert = true;
-        sample.taxiwayRoute = "N STOP MIDDLE 2 F";
-        sample.nextTaxiway = "F";
-        sample.progressiveStop = "MIDDLE 2";
-        sample.departureHoldingPoint = "T9";
-        sample.dataQuality = "TRACKED";
-        sample.speedMetresPerSecond = 5;
-        sample.distanceToStopMetres = 450;
-        sample.collisionWith = "BAW123";
-        AddTokens(tokens, sample);
-    }
-
-    enum class Action { Edit, Commit, Reset, Stop, Remove, Append, AppendCommit, Undo, Redo, Close };
     struct PendingAction {
         std::string callsign;
-        Action action = Action::Close;
+        Action action = Action::Handoff;
         std::string value;
         std::uint64_t revision = 0;
         bool IsCurrent(const Snapshot& snapshot) const
@@ -168,8 +121,10 @@ namespace VsmrSmartGroundList
     class Actions
     {
     public:
+        static bool Owns(int id) { return id >= 700000 && id < next_.load(); }
         int Add(const std::string& callsign, Action action, const std::string& value = {}, std::uint64_t revision = 0)
         {
+            std::lock_guard<std::mutex> guard(mutex_);
             if (callsign.empty() || next_ >= 700000000) return 0;
             const int id = next_++;
             pending_.emplace(id, PendingAction{ callsign, action, value, revision });
@@ -178,19 +133,22 @@ namespace VsmrSmartGroundList
         }
         bool Take(int id, PendingAction& result)
         {
+            std::lock_guard<std::mutex> guard(mutex_);
             const auto found = pending_.find(id);
             if (found == pending_.end()) return false;
-            result = found->second; pending_.erase(found); return true;
+            result = found->second; pending_.clear(); return true;
         }
         void Forget(const std::string& callsign)
         {
+            std::lock_guard<std::mutex> guard(mutex_);
             for (auto item = pending_.begin(); item != pending_.end();)
                 if (item->second.callsign == callsign) item = pending_.erase(item);
                 else ++item;
         }
-        void Clear() { pending_.clear(); }
+        void Clear() { std::lock_guard<std::mutex> guard(mutex_); pending_.clear(); }
     private:
-        int next_ = 700000;
+        inline static std::atomic<int> next_{700000};
+        std::mutex mutex_;
         std::map<int, PendingAction> pending_;
     };
 }

@@ -111,7 +111,6 @@ public:
     void Advance(double nowSeconds);
     Snapshot GetSnapshot(const std::string& callsign, double nowSeconds) const;
     Snapshot GetListSnapshot(const std::string& callsign, double nowSeconds) const;
-    std::vector<std::pair<std::string, RoutePoint>> ActiveStops(double nowSeconds) const;
     bool CompatibleHoldingPoints(const std::string& callsign, const std::string& runway, std::vector<std::string>& out, std::vector<std::string>* ppr = nullptr) const;
     std::string DepartureHoldingPoint(const std::string& callsign, double nowSeconds) const;
     std::vector<Snapshot> GetSnapshots(double nowSeconds) const;
@@ -120,8 +119,6 @@ public:
     RoutePoint FindIntersection(double latitude, double longitude, double maximumDistanceMetres = 60.0) const;
     bool UndoRoute(const std::string& callsign, std::string& error);
     bool RedoRoute(const std::string& callsign, std::string& error);
-    bool AppendStop(const std::string& callsign, const std::string& id, std::string& error);
-    bool ReplaceStop(const std::string& callsign, const std::string& oldId, const std::string& newId, std::string& error);
     bool SetTaxiwayRoute(const std::string& callsign, const std::string& taxiways, std::string& error);
     std::vector<RoutePoint> ProgressiveStops() const;
     std::string NearestStop(double latitude, double longitude, double radiusMetres) const;
