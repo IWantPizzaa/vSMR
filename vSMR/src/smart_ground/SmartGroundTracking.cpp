@@ -114,6 +114,14 @@ bool CrossedDepartureHold(const Data& data, const Track& track, double dt)
 
 void Engine::Impl::EnsureRoute(Track& track, double now)
 {
+    BuildStandardRoute(track, now);
+    if (track.path.empty()) return;
+    if (!track.pendingPlan.empty()) RestoreInstructions(track);
+    track.routeRevision = track.previewRevision = nextPreviewRevision++;
+}
+
+void Engine::Impl::BuildStandardRoute(Track& track, double now)
+{
     if (!data.ready || !track.hasContext || track.context.airport != "LFPG" || !track.hasSample || now < track.routeRetryAfter) return;
     track.routeRetryAfter = now + 10.0;
     const Context& context = track.context; const bool arrival = context.movement == "arrival";
@@ -251,11 +259,19 @@ void Engine::SetContext(const std::string& callsign, const Context& context)
         const bool stillParked = !track.taxiStarted && track.speed < .5 && origin != impl_->data.locations.end()
             && origin->second.kind == 1 && Distance(track.raw, impl_->data.nodes[origin->second.node].p) < 45.0;
         track.reanchorRoute = !changedMovement && !stillParked && track.hasSample && (!track.path.empty() || track.taxiStarted);
-        track.departureComplete = false; track.approachedStop = false;
-        track.path = Path(); track.standard = Path(); track.editHistory.clear();
+        if (changedMovement || track.context.airport != context.airport || track.departureComplete) {
+            track.pendingPlan = {};
+        } else if (track.pendingPlan.empty() && track.path.controller) {
+            track.pendingPlan = track.Assigned();
+            track.pendingProgress = track.progress;
+        }
+        track.instructionsNeedReview = !track.pendingPlan.empty();
+        track.departureComplete = track.approachedStop = track.holdingAtStop = false;
+        track.path = {}; track.plan = {}; track.standard = {};
+        track.editHistory.clear(); track.redoHistory.clear();
         ClearDeviation(track);
     }
-    track.context = context; track.hasContext = true; track.previewRevision = impl_->nextPreviewRevision++;
+    track.context = context; track.hasContext = true; track.routeRevision = track.previewRevision = impl_->nextPreviewRevision++;
     track.routeRetryAfter = 0.0;
     if (track.path.empty()) impl_->EnsureRoute(track, track.hasSample ? track.sample.receivedAt : 0.0);
 }
@@ -321,6 +337,17 @@ bool Engine::Observe(const Sample& sample)
     if (forward) track.taxiStarted = true;
     if (track.path.empty()) impl_->EnsureRoute(track, sample.receivedAt);
     if (track.path.empty()) return true;
+    if (track.instructionsNeedReview) {
+        // Keep the revalidation origin current without treating the fallback
+        // route as a clearance or consuming the pending instructions.
+        if (track.match.valid && !track.match.ambiguous && track.match.routeIndex >= 0)
+            track.progress = (std::max)(track.progress, track.match.routeDistance);
+        else if (track.taxiStarted) {
+            track.path = {}; track.standard = {};
+            track.reanchorRoute = true;
+        }
+        return true;
+    }
     if (track.departureComplete || CrossedDepartureHold(data, track, dt)) {
         track.departureComplete = true; track.progress = track.path.distance;
         ClearDeviation(track);
@@ -334,22 +361,39 @@ bool Engine::Observe(const Sample& sample)
     }
     const Match& match = track.match;
     int kind = 0;
+    bool crossedAtSpeed = false;
+    track.holdingAtStop = false;
     if (!track.path.progressiveStop.empty()) {
         // A report just beyond a junction can already be matched to the
-        // next taxiway. Measure against the physical stop, not its edge ID.
+        // next taxiway. Project onto the approach so retreating from the
+        // mark is never mistaken for passing it.
         constexpr double tolerance = 15.0;
         const auto end = data.PointAt(track.path, track.path.distance);
+        const double ux = std::cos(end.heading), uy = std::sin(end.heading);
+        const auto along = [&](Point p) { return (p.x - end.p.x) * ux + (p.y - end.p.y) * uy; };
+        const double ahead = along(raw), previous = along(track.previousRaw);
+        const double lateral = std::abs((raw.x - end.p.x) * uy - (raw.y - end.p.y) * ux);
         const double distance = Distance(raw, end.p);
         const bool onFinal = match.valid && match.routeIndex == static_cast<int>(track.path.edges.size()) - 1;
         const bool closeAlongRoute = track.path.distance - track.progress <= 100.0 + displacement || onFinal;
-        if (!track.approachedStop && closeAlongRoute) {
+        const bool recent = dt > 0.0 && dt <= 15.0 && sample.reportedAgeSeconds <= 10.0;
+        if (closeAlongRoute && !track.approachedStop) {
             const double dx = raw.x - track.previousRaw.x, dy = raw.y - track.previousRaw.y;
-            const double fraction = displacement > .01 && dt > 0 && dt <= 15
+            const double fraction = displacement > .01 && recent && ahead > previous
                 ? Clamp(((end.p.x - track.previousRaw.x) * dx + (end.p.y - track.previousRaw.y) * dy) /
                     (displacement * displacement), 0.0, 1.0) : 1.0;
             const Point closest{track.previousRaw.x + fraction * dx, track.previousRaw.y + fraction * dy};
             track.approachedStop = Distance(closest, end.p) <= tolerance ||
-                (onFinal && match.routeDistance > track.path.distance + tolerance);
+                (onFinal && lateral <= tolerance && match.routeDistance > track.path.distance + tolerance);
+        }
+        // The reported aircraft centre can be well short of a hold when
+        // its nose is at the line. This affects the holding indication only.
+        if (closeAlongRoute && rawSpeed <= 1.0 && sample.reportedAgeSeconds <= 10.0) {
+            track.holdingAtStop = distance <= tolerance;
+            if (!track.holdingAtStop && ahead < 0 && lateral <= tolerance && match.routeIndex >= 0) {
+                const double nose = (std::min)(40.0, data.EffectiveProfile(track.context.profile).lengthMetres * .5);
+                track.holdingAtStop = ahead >= -nose - 5.0;
+            }
         }
         if (track.approachedStop) {
             if (distance <= tolerance) {
@@ -357,9 +401,22 @@ bool Engine::Observe(const Sample& sample)
                 ClearDeviation(track);
                 return true;
             }
-            kind = 4;
-            track.progress = track.path.distance;
-            track.recovery = {};
+            const bool confirmed = track.deviationKind == 4 && track.offTrack;
+            // A turn after the mark may leave the approach almost at right
+            // angles. Require additional clearance in that case.
+            if (confirmed || ahead > tolerance || (ahead >= -3.0 && distance > tolerance + 5.0)) {
+                kind = 4;
+                track.holdingAtStop = false;
+                track.progress = track.path.distance;
+                track.recovery = {};
+                // Sparse reports can straddle the entire waiting zone.
+                // Reserve immediate warnings for a clear forward crossing.
+                // Braking, jitter and departures from rest need confirmation.
+                crossedAtSpeed = recent && dt <= 10.0 && previous < -tolerance && ahead > 2.0 * tolerance &&
+                    forward && rawSpeed >= 3.0 && rawSpeed >= speed * .7;
+            } else if (ahead < -tolerance) {
+                track.approachedStop = false;
+            }
         }
     }
     if (!kind && !match.valid) kind = 3;
@@ -367,21 +424,27 @@ bool Engine::Observe(const Sample& sample)
         if (!match.opposite || (speed >= 1.5 && measuredDirection)) kind = match.opposite ? 2 : 1;
     }
     if (kind) {
+        if (kind == 4 && track.deviationKind != 4) track.offTrack = false;
         if (track.deviationKind != kind || dt > 15.0) { track.evidence = 1; track.evidenceStart = sample.receivedAt; track.lastEvidence = sample.receivedAt; }
         else if (sample.receivedAt - track.lastEvidence >= 3.0) { track.evidence++; track.lastEvidence = sample.receivedAt; }
         track.normalEvidence = 0; track.deviationKind = kind; track.suspect = true;
-        if (track.evidence >= 2 && sample.receivedAt - track.evidenceStart >= 5.0) track.offTrack = true;
+        if (crossedAtSpeed || (track.evidence >= 2 && sample.receivedAt - track.evidenceStart >= (kind == 4 ? 3.0 : 5.0))) track.offTrack = true;
     } else if (match.valid && !match.ambiguous && match.routeIndex >= 0) {
         track.normalEvidence++; track.suspect = false; track.evidence = 0; track.deviationKind = 0;
         // Jitter cannot restore already travelled standard geometry.
-        track.progress = (std::max)(track.progress, match.routeDistance);
+        track.progress = (std::min)(track.path.distance, (std::max)(track.progress, match.routeDistance));
         if (track.normalEvidence >= 2) { track.offTrack = false; track.disregardEpisode = false; track.recovery = Path(); }
     } else { track.evidence = 0; track.suspect = false; track.deviationKind = 0; }
     if (track.offTrack && (!match.valid || !track.recovery.empty() && (track.recovery.edges.front() != match.edge || track.recovery.nodes.front() != match.from))) track.recovery = Path();
     if (track.offTrack && kind != 4 && match.valid && track.recovery.empty() && impl_->data.AllowArc(match.edge, match.from, track.context)) {
         Path prefix; prefix.nodes = { match.from, match.to }; prefix.edges = { match.edge }; impl_->data.Rebuild(prefix);
         std::vector<int> remaining;
-        for (int waypoint : track.path.waypoints) { auto found = std::find(track.path.nodes.begin(), track.path.nodes.end(), waypoint); if (found != track.path.nodes.end() && track.path.cumulative[static_cast<std::size_t>(found - track.path.nodes.begin())] > track.progress + 1.0) remaining.push_back(waypoint); }
+        const auto& assigned = track.Assigned();
+        for (int waypoint : assigned.waypoints) {
+            auto found = std::find(assigned.nodes.begin(), assigned.nodes.end(), waypoint);
+            if (found != assigned.nodes.end() && assigned.cumulative[static_cast<std::size_t>(found - assigned.nodes.begin())] > track.progress + 1.0)
+                remaining.push_back(waypoint);
+        }
         // Actual current directed edge anchors the proposal; no reversal,
         // shortcut or route acceptance is inferred from this advisory.
         std::vector<std::string> remainingTaxiways;
@@ -394,15 +457,17 @@ bool Engine::Observe(const Sample& sample)
         }
         // Never silently discard remaining explicitly entered taxiway names.
         // If those instructions cannot be safely recovered, require a new edit.
-        track.recovery = impl_->ControllerPath(track, prefix, remaining, track.path.progressiveStop, remainingTaxiways);
+        track.recovery = impl_->ControllerPath(track, prefix, remaining, StopIds(assigned), remainingTaxiways);
     }
     return true;
 }
 
-Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& track, double now) const
+Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& track, double now, bool geometry) const
 {
     // Keep tag reads independent of route clipping and recovery proposals.
     Snapshot result; result.callsign = callsign; result.previewRevision = track.previewRevision;
+    result.routeRevision = track.routeRevision;
+    result.instructionsNeedReview = track.instructionsNeedReview;
     result.departureHoldingPoint = AssignedHoldingPoint(track, now);
     if (!track.hasSample) { result.dataQuality = "NO DATA"; result.routeMessage = track.routeError; return result; }
     const double age = (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds;
@@ -412,50 +477,114 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
     const auto pair = pairs.find(pairKey);
     result.collisionAlert = age <= 20.0 && track.collision && pair != pairs.end() && pair->second.active; result.collisionCritical = result.collisionAlert && track.critical;
     result.collisionWith = track.collisionWith; result.collisionMessage = track.collisionMessage;
-    result.offTrackDeviation = age <= 20.0 && track.offTrack; result.offTrackAlert = result.offTrackDeviation && !track.disregardEpisode && !track.disregardPermanent; result.suspectedOffTrack = !result.offTrackDeviation && track.suspect;
-    result.stopOverrun = result.offTrackAlert && track.deviationKind == 4;
-    if (result.offTrackAlert) result.offTrackMessage = track.deviationKind == 4 ? "Passed STOP " + StopName(track.path.progressiveStop)
+    result.offTrackDeviation = age <= 20.0 && track.offTrack;
+    result.offTrackAlert = result.offTrackDeviation && track.deviationKind != 4 && !track.disregardEpisode && !track.disregardPermanent;
+    result.suspectedOffTrack = !result.offTrackDeviation && track.suspect && track.deviationKind != 4;
+    result.stopOverrun = result.offTrackDeviation && track.deviationKind == 4;
+    if (result.offTrackAlert || result.stopOverrun) result.offTrackMessage = track.deviationKind == 4 ? "Passed STOP " + StopName(track.path.progressiveStop)
         : track.deviationKind == 2 ? "Opposite movement to assigned route" : track.deviationKind == 3 ? "Position outside matched taxiway network" : "Observed taxiway differs from assigned route";
-    result.controllerRoute = track.path.controller; result.provisionalRoute = !track.path.controller; result.routeMessage = track.routeError;
-    if (track.path.empty() || age > 20.0) return result;
-    const bool recovery = track.offTrack && !track.recovery.empty(); const Path& display = recovery ? track.recovery : track.path;
-    double progress = track.progress;
-    if (recovery) progress = track.match.progress * data.edges[display.edges.front()].length;
-    // Only measured progress removes a displayed section. The base vSMR symbol
-    // uses the SDK report, so prediction coasting must not create a line gap.
-    progress = Clamp(progress, 0.0, display.distance);
-    const Match current = data.PointAt(display, progress); if (!current.valid) return result;
-    result.routeAvailable = true; result.recoveryProposed = recovery; result.distanceRemainingMetres = (std::max)(0.0, display.distance - progress);
-    RoutePoint first = Geographic(current.p); result.remainingRoute.push_back(first);
-    // The list describes the remaining assignment, rather than replacing it
-    // with an unaccepted recovery proposal when the aircraft is off track.
-    const auto assignedAt = data.PointAt(track.path, track.progress);
-    std::string lastTaxiway;
-    if (assignedAt.valid) for (std::size_t edge = static_cast<std::size_t>(assignedAt.routeIndex); edge < track.path.edges.size(); ++edge) {
-        const auto name = TaxiwayName(data.edges[track.path.edges[edge]]);
-        if (name.empty() || name == lastTaxiway) continue;
-        if (!result.taxiwayRoute.empty()) result.taxiwayRoute += " ";
-        result.taxiwayRoute += name; lastTaxiway = name;
+    result.controllerRoute = track.path.controller || track.instructionsNeedReview;
+    result.provisionalRoute = !result.controllerRoute;
+    result.routeMessage = track.routeError;
+    if (age > 20.0) return result;
+    result.speedMetresPerSecond = track.speed;
+    result.holdingAtStop = track.holdingAtStop && age <= 10.0;
+    result.canUndo = !track.editHistory.empty() && !track.offTrack && !track.departureComplete;
+    result.canRedo = !track.redoHistory.empty() && !track.offTrack && !track.departureComplete;
+    // Lists always show the assignment. A recovery is a proposal until
+    // expressly accepted and is drawn only on the map.
+    const auto& assigned = track.instructionsNeedReview ? track.pendingPlan : track.Assigned();
+    if (assigned.empty()) return result;
+    const double measured = track.instructionsNeedReview ? track.pendingProgress : track.progress;
+    result.stopIds = StopIds(assigned);
+    if (!result.stopIds.empty()) {
+        result.progressiveStop = StopName(result.stopIds.front());
+        if (!track.instructionsNeedReview)
+            result.distanceToStopMetres = (std::max)(0.0, assigned.stops.front().distance - measured);
     }
-    result.progressiveStop = StopName(track.path.progressiveStop);
-    if (!result.progressiveStop.empty()) result.taxiwayRoute += " STOP " + result.progressiveStop;
-    for (std::size_t i = 0; i < display.nodes.size(); ++i) {
-        if (i + 1 == display.nodes.size() && !display.progressiveStop.empty()) {
-            if (display.distance > progress + .1) {
-                auto point = Geographic(data.PointAt(display, display.distance).p);
-                point.nodeId = display.progressiveStop;
-                point.controllerSegment = true;
-                result.remainingRoute.push_back(std::move(point));
+    const auto append = [&](const std::string& value) {
+        if (!result.taxiwayRoute.empty()) result.taxiwayRoute += ' ';
+        result.taxiwayRoute += value;
+    };
+    std::string lastTaxiway;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < assigned.edges.size(); ++i) {
+        if (assigned.cumulative[i+1] > measured || i + 1 == assigned.edges.size()) {
+            const auto name = TaxiwayName(data.edges[assigned.edges[i]]);
+            if (!name.empty() && name != lastTaxiway) {
+                if (!lastTaxiway.empty() && result.nextTaxiway.empty()) result.nextTaxiway = name;
+                append(name);
+                lastTaxiway = name;
             }
-            break;
         }
-        if (display.cumulative[i] <= progress + .1) continue;
-        const auto& node = data.nodes[display.nodes[i]]; RoutePoint point; point.latitude = node.latitude; point.longitude = node.longitude; point.nodeId = node.id;
-        point.editable = i + 1 < display.nodes.size() && data.IsJunction(display.nodes[i]);
-        point.controllerSegment = !recovery && i > 0 && i - 1 < display.controllerSegments.size() && display.controllerSegments[i - 1]; result.remainingRoute.push_back(std::move(point));
+        while (next < assigned.stops.size() && assigned.stops[next].edgeIndex == i)
+            append("STOP " + assigned.stops[next++].id);
+    }
+    if (track.instructionsNeedReview || track.path.empty()) return result;
+    result.routeAvailable = true;
+    result.distanceRemainingMetres = (std::max)(0.0, assigned.distance - measured);
+    result.recoveryProposed = track.offTrack && !track.recovery.empty();
+    if (!geometry) return result;
+
+    const auto& display = result.recoveryProposed ? track.recovery : assigned;
+    const double progress = result.recoveryProposed ? track.match.progress * data.edges[display.edges.front()].length : measured;
+    const auto current = data.PointAt(display, progress);
+    if (!current.valid) return result;
+    result.remainingRoute.reserve(display.nodes.size() + display.stops.size());
+    result.remainingRoute.push_back(Geographic(current.p));
+    next = 0;
+    for (std::size_t i = 0; i < display.edges.size(); ++i) {
+        const bool changed = !result.recoveryProposed && i < display.controllerSegments.size() && display.controllerSegments[i];
+        double drawn = progress;
+        while (next < display.stops.size() && display.stops[next].edgeIndex == i) {
+            const auto& stop = display.stops[next];
+            if (stop.distance > drawn + .00001) {
+                auto p = Geographic(data.PointAt(display, stop.distance).p);
+                p.controllerSegment = changed;
+                p.beyondStop = next > 0;
+                result.remainingRoute.push_back(std::move(p));
+            }
+            auto& marker = result.remainingRoute.back();
+            marker.nodeId = marker.stopId = stop.id;
+            drawn = stop.distance;
+            ++next;
+        }
+        if (display.cumulative[i+1] <= drawn + .01) continue;
+        const auto& node = data.nodes[display.nodes[i+1]];
+        RoutePoint point;
+        point.latitude = node.latitude; point.longitude = node.longitude; point.nodeId = node.id;
+        point.editable = i + 1 < display.edges.size() && data.IsJunction(display.nodes[i+1]);
+        point.controllerSegment = changed;
+        point.beyondStop = next > 0;
+        result.remainingRoute.push_back(std::move(point));
     }
     return result;
 }
+
+Snapshot Engine::GetListSnapshot(const std::string& callsign, double now) const
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto found = impl_->tracks.find(callsign);
+    return found == impl_->tracks.end() ? Snapshot() : impl_->SnapshotFor(callsign, found->second, now, false);
+}
+
+std::vector<std::pair<std::string, RoutePoint>> Engine::ActiveStops(double now) const
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<std::pair<std::string, RoutePoint>> result;
+    for (const auto& entry : impl_->tracks) {
+        const auto& track = entry.second;
+        if (!track.hasSample || track.path.progressiveStop.empty() || track.instructionsNeedReview ||
+            (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds > 20.0) continue;
+        if (const auto* marker = impl_->data.FindStop(track.path.progressiveStop)) {
+            auto point = marker->point;
+            point.stopId = point.nodeId;
+            result.emplace_back(entry.first, std::move(point));
+        }
+    }
+    return result;
+}
+
 std::string Engine::DepartureHoldingPoint(const std::string& callsign, double now) const
 {
     std::lock_guard<std::mutex> lock(impl_->mutex);

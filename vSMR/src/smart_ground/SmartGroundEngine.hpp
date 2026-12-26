@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <utility>
 
 // SDK-independent owned values. Time is monotonic seconds, distances metres,
 // speed knots at the ingestion boundary, heading true clockwise from north.
@@ -52,6 +53,8 @@ struct RoutePoint
     std::string nodeId;
     bool editable = false;
     bool controllerSegment = false; // Segment arriving at this point.
+    std::string stopId;
+    bool beyondStop = false;
 };
 struct Snapshot
 {
@@ -79,6 +82,11 @@ struct Snapshot
     double distanceRemainingMetres = 0.0;
     std::vector<RoutePoint> remainingRoute;
     std::string departureHoldingPoint;
+    std::uint64_t routeRevision = 0;
+    std::vector<std::string> stopIds;
+    std::string nextTaxiway;
+    double distanceToStopMetres = -1.0, speedMetresPerSecond = 0.0;
+    bool holdingAtStop = false, canUndo = false, canRedo = false, instructionsNeedReview = false;
 };
 struct RouteResult
 {
@@ -102,12 +110,17 @@ public:
     bool Observe(const Sample& sample);
     void Advance(double nowSeconds);
     Snapshot GetSnapshot(const std::string& callsign, double nowSeconds) const;
+    Snapshot GetListSnapshot(const std::string& callsign, double nowSeconds) const;
+    std::vector<std::pair<std::string, RoutePoint>> ActiveStops(double nowSeconds) const;
     std::string DepartureHoldingPoint(const std::string& callsign, double nowSeconds) const;
     std::vector<Snapshot> GetSnapshots(double nowSeconds) const;
     bool EditRoute(const std::string& callsign, const std::string& anchorNodeId, const std::string& targetNodeId, std::string& error);
     bool PreviewEditRoute(const std::string& callsign, const std::string& anchorNodeId, const std::string& targetNodeId, Snapshot& preview, std::string& error) const;
     RoutePoint FindIntersection(double latitude, double longitude, double maximumDistanceMetres = 60.0) const;
     bool UndoRoute(const std::string& callsign, std::string& error);
+    bool RedoRoute(const std::string& callsign, std::string& error);
+    bool AppendStop(const std::string& callsign, const std::string& id, std::string& error);
+    bool ReplaceStop(const std::string& callsign, const std::string& oldId, const std::string& newId, std::string& error);
     bool SetTaxiwayRoute(const std::string& callsign, const std::string& taxiways, std::string& error);
     std::vector<RoutePoint> ProgressiveStops() const;
     std::string NearestStop(double latitude, double longitude, double radiusMetres) const;

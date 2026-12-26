@@ -193,6 +193,35 @@ void Data::Load(const std::string& directory)
     const auto xy = [](const Json& value) {
         return Point{ Number(value, "x", Infinity), Number(value, "y", Infinity) };
     };
+    std::unordered_map<std::string, std::vector<Point>> connectorLabels;
+    for (const auto& label : Array(graph, "labels").GetArray()) {
+        const auto name = Text(label, "name");
+        if (Text(label, "kind") == "taxiway" && !name.empty())
+            connectorLabels[name].push_back(xy(label));
+    }
+    // CAT I and CAT III can share a connector name. Give the painted
+    // connector to the operational node, retaining each actual hold as
+    // a separate physical target. AVISO labels can be offset by almost 90 m.
+    std::unordered_set<int> operationalHolds;
+    for (const auto& location : Array(operations, "operationalLocations").GetArray()) {
+        if (Text(location, "kind") != "holding_point") continue;
+        const auto found = nodeById.find(Text(location, "nodeId"));
+        const auto name = Text(location, "connector");
+        if (found == nodeById.end() || name.empty() || operationalHolds.count(found->second)) continue;
+        const Point hold = nodes[found->second].p;
+        Point label = hold;
+        double nearest = 100.0;
+        const auto labels = connectorLabels.find(name);
+        if (labels != connectorLabels.end()) {
+            for (auto point : labels->second) {
+                const double distance = Distance(hold, point);
+                if (distance < nearest) { label = point; nearest = distance; }
+            }
+        }
+        const auto before = stops.size();
+        AddStop(name, label, hold, found->second);
+        if (stops.size() != before) operationalHolds.insert(found->second);
+    }
     std::unordered_set<std::string> usedHolds;
     for (const auto& label : Array(graph, "labels").GetArray()) {
         const auto name = Text(label, "name");
@@ -212,7 +241,10 @@ void Data::Load(const std::string& directory)
             const auto key = Text(hold, "name");
             if (key != name && key.rfind("HP ", 0) != 0) continue;
             const double distance = Distance(point, xy(hold));
-            if (distance < nearest) { nearest = distance; match = &hold; }
+            if (distance >= nearest) continue;
+            const auto node = nodeById.find(Text(hold, "nodeId"));
+            if (node != nodeById.end() && operationalHolds.count(node->second)) continue;
+            nearest = distance; match = &hold;
         }
         if (match) usedHolds.insert(Text(*match, "id"));
         const auto found = match ? nodeById.find(Text(*match, "nodeId")) : nodeById.end();
@@ -221,7 +253,7 @@ void Data::Load(const std::string& directory)
     for (const auto& hold : Array(graph, "locations").GetArray()) {
         if (Text(hold, "kind") != "holding_point" || usedHolds.count(Text(hold, "id"))) continue;
         const auto found = nodeById.find(Text(hold, "nodeId"));
-        if (found == nodeById.end()) continue;
+        if (found == nodeById.end() || operationalHolds.count(found->second)) continue;
         const auto& node = nodes[found->second];
         std::string name = Text(hold, "name");
         if (name.rfind("HP ", 0) == 0 || name.rfind("CAT ", 0) == 0) {

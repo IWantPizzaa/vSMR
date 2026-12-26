@@ -51,8 +51,15 @@ struct FlowState
     int stage = 0, mainPhase = 0; bool originExited = false, destinationEntered = false, lastMatches = false; std::uint64_t lastAxes = 0;
     bool operator==(const FlowState& s) const { return stage == s.stage && mainPhase == s.mainPhase && originExited == s.originExited && destinationEntered == s.destinationEntered && lastMatches == s.lastMatches && lastAxes == s.lastAxes; }
 };
+struct RouteStop
+{
+    std::string id;
+    std::size_t edgeIndex;
+    double distance;
+};
 struct Path
 {
+    std::vector<RouteStop> stops;
     std::vector<int> nodes, edges; std::vector<double> cumulative; std::vector<int> waypoints;
     std::vector<bool> controllerSegments;
     std::vector<std::string> requestedTaxiways;
@@ -60,6 +67,12 @@ struct Path
     double distance = 0.0; bool controller = false; unsigned revision = 0;
     bool empty() const { return edges.empty(); }
 };
+inline std::vector<std::string> StopIds(const Path& plan)
+{
+    std::vector<std::string> result;
+    for (const auto& stop : plan.stops) result.push_back(stop.id);
+    return result;
+}
 inline std::string StopName(const std::string& id) { return id.substr(0, id.find('#')); }
 void MarkControllerSegments(Path& candidate, const Path& standard);
 struct Match { bool valid = false, ambiguous = false, opposite = false; int edge = -1, from = -1, to = -1, routeIndex = -1; double progress = 0.0, routeDistance = 0.0, distance = Infinity, score = Infinity, heading = 0.0; Point p; };
@@ -69,6 +82,8 @@ struct Data
 {
     struct Stop { int edge; double fraction; RoutePoint point; Point label; };
     std::vector<Stop> stops;
+    const Stop* FindStop(const std::string& id) const;
+    double StopFraction(const Stop& stop, int edge, int from) const;
     void AddStop(const std::string& name, Point label, Point position, int node = -1);
     bool ready = false;
     std::vector<Node> nodes; std::vector<Edge> edges; std::vector<Rule> rules;
@@ -90,7 +105,7 @@ struct Data
     Profile EffectiveProfile(const Profile& profile) const;
     FlowContext Compile(const Context& context, const std::string& origin, const std::string& destination, int from, int to, bool controller) const;
     bool Step(const FlowContext& context, const FlowState& previous, int edge, FlowState& next, double& apron, int& reentries, int& axisChanges) const;
-    Path Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller = false, const Path* fixedPrefix = nullptr, const std::vector<int>& waypoints = {}, const std::vector<std::string>& taxiways = {}, int finalEdge = -1) const;
+    Path Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller = false, const Path* fixedPrefix = nullptr, const std::vector<int>& waypoints = {}, const std::vector<std::string>& taxiways = {}, const std::vector<const Stop*>& requiredStops = {}) const;
     bool Validate(const Path& path, const Context& context) const;
     void Rebuild(Path& path) const;
     Match Associate(Point p, double heading, double speed, const Path& path, double previousDistance, double expectedAdvance, bool useContinuity, bool afterPush = false) const;
@@ -104,7 +119,16 @@ struct Track
     Context context; Sample sample; bool hasSample = false, hasContext = false;
     Point raw, previousRaw; double speed = 0.0, movementHeading = 0.0, bodyHeading = 0.0, progress = 0.0;
     bool movementHeadingMeasured = false;
-    Match match; Path path, standard, recovery; std::vector<Path> editHistory;
+    // Tracking and collision prediction see only the authorized leg. The
+    // uncut plan is retained for editing, display, history and release.
+    Match match;
+    Path path, standard, recovery, plan;
+    const Path& Assigned() const { return plan.empty() ? path : plan; }
+    std::vector<Path> editHistory, redoHistory;
+    std::uint64_t routeRevision = 0;
+    bool holdingAtStop = false, instructionsNeedReview = false;
+    Path pendingPlan;
+    double pendingProgress = 0.0;
     std::string originId, destinationId, routeError;
     bool offTrack = false, suspect = false; int evidence = 0, normalEvidence = 0;
     bool disregardEpisode = false, disregardPermanent = false, reanchorRoute = false;
@@ -128,11 +152,16 @@ struct Engine::Impl
     double lastAdvance = -Infinity;
     std::uint64_t nextPreviewRevision = 1;
     void EnsureRoute(Track& track, double now);
-    Snapshot SnapshotFor(const std::string& callsign, const Track& track, double now) const;
+    void BuildStandardRoute(Track& track, double now);
+    Snapshot SnapshotFor(const std::string& callsign, const Track& track, double now, bool geometry = true) const;
+    void RestoreInstructions(Track& track);
+    bool ChangeStops(Track& track, const std::vector<std::string>& ids, std::string& error,
+        const std::vector<std::string>& names = {}, const std::vector<std::size_t>& after = {});
+    bool StepHistory(const std::string& callsign, bool redo, std::string& error);
     void EvaluateCollisions(double now);
     bool CurrentPrefix(const Track& track, Path& prefix, std::string& error) const;
     Path ControllerPath(const Track& track, const Path& prefix, const std::vector<int>& waypoints,
-        const std::string& stop, const std::vector<std::string>& names = {}) const;
+        const std::vector<std::string>& stops, const std::vector<std::string>& names = {}) const;
     bool BuildRouteEdit(const Track& track, const std::string& anchorId, const std::string& targetId, Path& candidate, std::string& error) const;
     void ApplyRoute(Track& track, Path candidate, bool controller) const;
     void CommitRoute(Track& track, Path candidate, bool controller);

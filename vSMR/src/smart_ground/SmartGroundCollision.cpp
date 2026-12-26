@@ -30,11 +30,13 @@ Forecast Predict(const Data& data, const std::string& callsign, const Track& tra
     } else f.boxes = { { 0.0, l / 2.0, w / 2.0 } };
     for (const auto& box : f.boxes) f.radius = (std::max)(f.radius, std::hypot(std::abs(box.offset) + box.halfLength, box.halfWidth));
     f.reliable = f.age <= 7.0 && track.match.valid && !track.match.ambiguous && !track.suspect;
-    f.horizon = f.age > 10.0 ? 5.0 : track.offTrack || track.path.empty() || !f.reliable ? 10.0 : 120.0;
+    f.horizon = f.age > 10.0 ? 5.0 : track.offTrack || track.instructionsNeedReview || track.path.empty() || !f.reliable ? 10.0 : 120.0;
     // A report at a holding point does not grant the following nominal route.
     // Measured motion may still be projected on its currently observed arc.
-    const bool onPath = !track.path.empty() && track.match.routeIndex >= 0 && !track.offTrack && !track.suspect && !track.match.ambiguous && data.NextStop(track.path, track.context, track.progress) > track.progress + 1e-8;
-    if (track.speed < .5 || !track.match.valid || track.match.ambiguous || track.suspect) {
+    const bool atLimit = !track.path.progressiveStop.empty() && !track.offTrack &&
+        (track.holdingAtStop || track.progress >= track.path.distance - .1);
+    const bool onPath = !track.instructionsNeedReview && !track.path.empty() && track.match.routeIndex >= 0 && !track.offTrack && !track.suspect && !track.match.ambiguous && data.NextStop(track.path, track.context, track.progress) > track.progress + 1e-8;
+    if (atLimit || track.speed < .5 || !track.match.valid || track.match.ambiguous || track.suspect) {
         AddMotion(f, { 0.0, f.horizon, track.match.valid && !track.match.ambiguous ? track.match.p : track.raw, {}, track.bodyHeading, 0.0 }); return f;
     }
     Path path;

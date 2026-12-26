@@ -87,9 +87,9 @@ bool Data::Step(const FlowContext& context, const FlowState& previous, int index
 
 namespace
 {
-struct State { int node = -1, incoming = -1, parking = 0, waypoint = 0, taxiway = 0; FlowState flow;
-    bool operator==(const State& s) const { return node == s.node && incoming == s.incoming && parking == s.parking && waypoint == s.waypoint && taxiway == s.taxiway && flow == s.flow; } };
-struct StateHash { std::size_t operator()(const State& s) const { std::size_t h = static_cast<std::size_t>(s.node + 1); const auto add = [&](std::size_t x) { h ^= x + 0x9e3779b9U + (h << 6) + (h >> 2); }; add(static_cast<std::size_t>(s.incoming + 1)); add(static_cast<std::size_t>(s.parking)); add(static_cast<std::size_t>(s.waypoint)); add(static_cast<std::size_t>(s.taxiway)); add(static_cast<std::size_t>(s.flow.stage)); add(static_cast<std::size_t>(s.flow.mainPhase)); add(s.flow.originExited); add(s.flow.destinationEntered); add(s.flow.lastMatches); add(static_cast<std::size_t>(s.flow.lastAxes)); return h; } };
+struct State { int node = -1, incoming = -1, parking = 0, waypoint = 0, taxiway = 0; std::size_t stop = 0; FlowState flow;
+    bool operator==(const State& s) const { return node == s.node && incoming == s.incoming && parking == s.parking && waypoint == s.waypoint && taxiway == s.taxiway && stop == s.stop && flow == s.flow; } };
+struct StateHash { std::size_t operator()(const State& s) const { std::size_t h = static_cast<std::size_t>(s.node + 1); const auto add = [&](std::size_t x) { h ^= x + 0x9e3779b9U + (h << 6) + (h >> 2); }; add(static_cast<std::size_t>(s.incoming + 1)); add(static_cast<std::size_t>(s.parking)); add(static_cast<std::size_t>(s.waypoint)); add(static_cast<std::size_t>(s.taxiway)); add(s.stop); add(static_cast<std::size_t>(s.flow.stage)); add(static_cast<std::size_t>(s.flow.mainPhase)); add(s.flow.originExited); add(s.flow.destinationEntered); add(s.flow.lastMatches); add(static_cast<std::size_t>(s.flow.lastAxes)); return h; } };
 using Cost = std::array<double, 4>;
 int Compare(const Cost& a, const Cost& b) { for (std::size_t i = 0; i < a.size(); ++i) if (std::abs(a[i] - b[i]) > 1e-7) return a[i] < b[i] ? -1 : 1; return 0; }
 struct Record { State state; Cost cost{}; int parent = -1, edge = -1; };
@@ -97,7 +97,7 @@ struct QueueItem { Cost score{}; int index = -1; Cost cost{}; };
 struct Order { bool operator()(const QueueItem& a, const QueueItem& b) const { return Compare(a.score, b.score) > 0; } };
 }
 
-Path Data::Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller, const Path* prefix, const std::vector<int>& waypoints, const std::vector<std::string>& taxiways, int finalEdge) const
+Path Data::Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller, const Path* prefix, const std::vector<int>& waypoints, const std::vector<std::string>& taxiways, const std::vector<const Stop*>& requiredStops) const
 {
     Path failure;
     if (!ready || from < 0 || to < 0 || from >= static_cast<int>(nodes.size()) || to >= static_cast<int>(nodes.size())) return failure;
@@ -129,7 +129,7 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
     std::size_t expanded = 0;
     while (!queue.empty() && expanded++ < 800000) {
         const QueueItem item = queue.top(); queue.pop(); const Record current = records[item.index]; if (Compare(current.cost, item.cost) != 0) continue;
-        if (current.state.node == to && (finalEdge < 0 || current.state.incoming == finalEdge) &&
+        if (current.state.node == to && current.state.stop == requiredStops.size() &&
             current.state.waypoint == static_cast<int>(waypoints.size()) && current.state.taxiway == static_cast<int>(taxiways.size()) && current.state.flow.stage == static_cast<int>(compiled.stages.size()) && (!compiled.last || current.state.flow.lastMatches)) {
             std::vector<int> routeNodes{ to }, routeEdges; int index = item.index;
             while (records[index].parent >= 0) { routeEdges.push_back(records[index].edge); index = records[index].parent; routeNodes.push_back(records[index].state.node); }
@@ -140,11 +140,20 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
         }
         for (int edgeIndex : nodes[current.state.node].edges) {
             const auto& edge = edges[edgeIndex]; const int nextNode = edge.from == current.state.node ? edge.to : edge.from;
-            if (finalEdge >= 0 && nextNode == to && edgeIndex != finalEdge) continue;
+            if (current.state.node == to && current.state.stop < requiredStops.size()) continue;
             if (fixedNodes.count(nextNode) || !AllowArc(edgeIndex, current.state.node, context) || !AllowTurn(current.state.incoming, current.state.node, edgeIndex, context)) continue;
             State next = current.state; next.node = nextNode; next.incoming = edgeIndex; next.parking = ParkingPhase(edgeIndex, current.state.parking, origin, to); if (next.parking < 0) continue;
             double apron = 0.0; int reentries = 0, changes = 0; if (!Step(compiled, current.state.flow, edgeIndex, next.flow, apron, reentries, changes)) continue;
             if (next.waypoint < static_cast<int>(waypoints.size()) && waypoints[next.waypoint] == nextNode) next.waypoint++;
+            // Stops may lie inside an edge. A node-only waypoint would allow
+            // bypassing the actual line by approaching from the wrong turn.
+            double previousFraction = -1.0;
+            while (next.stop < requiredStops.size()) {
+                const double fraction = StopFraction(*requiredStops[next.stop], edgeIndex, current.state.node);
+                if (fraction <= previousFraction) break;
+                previousFraction = fraction;
+                ++next.stop;
+            }
             if (!taxiways.empty()) {
                 const auto taxiway = TaxiwayName(edge);
                 // Between requested names, only continue the current taxiway,
