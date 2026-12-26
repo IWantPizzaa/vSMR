@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aircraft/HoldingPointIdentifiers.hpp"
 #include "rapidjson/document.h"
 
 #include <algorithm>
@@ -87,16 +88,7 @@ namespace VsmrHoldingPoint
 
 	inline std::string NormalizeCallsign(const std::string& callsign)
 	{
-		std::string normalized = Trim(callsign);
-		normalized.erase(
-			std::remove_if(
-				normalized.begin(), normalized.end(),
-				[](unsigned char character) { return std::isspace(character) != 0; }),
-			normalized.end());
-		std::transform(
-			normalized.begin(), normalized.end(), normalized.begin(),
-			[](unsigned char character) { return static_cast<char>(std::toupper(character)); });
-		return normalized;
+		return CompactIdentifier(callsign);
 	}
 
 	inline bool Normalize(const std::string& input, std::string& normalized, std::string* error = nullptr)
@@ -131,6 +123,25 @@ namespace VsmrHoldingPoint
 		return true;
 	}
 
+	// Match a known value exactly first. Only use aliases if the catalog
+	// identifies a single point (two differently padded names can coexist).
+	inline std::string MatchPoint(const std::vector<std::string>& points, const std::string& value)
+	{
+		const auto key = NormalizeRoutingPoint(value);
+		if (key.empty()) return {};
+		const auto literal = CompactIdentifier(value);
+		std::string match;
+		bool ambiguous = false;
+		for (const auto& point : points)
+		{
+			if (point == literal) return point;
+			if (NormalizeRoutingPoint(point) != key) continue;
+			if (!match.empty() && match != point) ambiguous = true;
+			match = point;
+		}
+		return ambiguous ? std::string{} : match;
+	}
+
 	struct RunwayCatalog
 	{
 		std::vector<std::string> points;
@@ -144,7 +155,13 @@ namespace VsmrHoldingPoint
 			const auto rules = airport.FindMember("smart_ground_preferences");
 			if (rules == airport.MemberEnd() || !rules->value.IsObject())
 				return;
-			const auto entry = rules->value.FindMember(runway.c_str());
+			const auto key = NormalizeRunway(runway);
+			if (key.empty()) return;
+			auto entry = rules->value.FindMember(key.c_str());
+			if (entry == rules->value.MemberEnd())
+				entry = std::find_if(rules->value.MemberBegin(), rules->value.MemberEnd(), [&](const auto& rule) {
+					return NormalizeRunway(rule.name.GetString()) == key;
+				});
 			if (entry == rules->value.MemberEnd() || !entry->value.IsObject())
 				return;
 			for (auto it = entry->value.MemberBegin(); it != entry->value.MemberEnd(); ++it)
@@ -154,9 +171,8 @@ namespace VsmrHoldingPoint
 				const char wake = static_cast<char>(std::toupper(static_cast<unsigned char>(it->name.GetString()[0])));
 				if (wake != 'L' && wake != 'M' && wake != 'H' && wake != 'J')
 					continue;
-				std::string point;
-				if (Normalize(std::string(it->value.GetString(), it->value.GetStringLength()), point) &&
-					std::find(points.begin(), points.end(), point) != points.end())
+				auto point = MatchPoint(points, std::string(it->value.GetString(), it->value.GetStringLength()));
+				if (!point.empty())
 					preferences[wake] = std::move(point);
 			}
 		}
@@ -167,6 +183,41 @@ namespace VsmrHoldingPoint
 			return found != preferences.end() ? found->second : std::string();
 		}
 	};
+
+	struct MenuOption
+	{
+		std::string point;
+		bool manualOnly = false;
+		bool ppr = false;
+		bool selected = false;
+	};
+
+	// Operational access is determined by the live engine. Catalog entries
+	// without a graph route are still valid explicit EuroScope assignments.
+	inline std::vector<MenuOption> MenuOptions(const std::vector<std::string>& catalog,
+		const std::vector<std::string>& compatible, const std::vector<std::string>& ppr,
+		bool hasContext, const std::string& explicitPoint)
+	{
+		std::vector<MenuOption> options;
+		if (!hasContext)
+		{
+			for (const auto& point : catalog)
+				options.push_back({point, false, false, point == explicitPoint});
+			return options;
+		}
+		std::vector<std::string> manual;
+		for (const auto& point : catalog)
+			if (MatchPoint(compatible, point).empty()) manual.push_back(point);
+		const auto assigned = MatchPoint(compatible, explicitPoint);
+		for (const auto& point : compatible)
+			options.push_back({point, false, !MatchPoint(ppr, point).empty(), point == assigned});
+		const auto selectedManual = assigned.empty() ? MatchPoint(manual, explicitPoint) : std::string{};
+		if (selectedManual.empty() && assigned.empty() && !explicitPoint.empty())
+			manual.push_back(explicitPoint);
+		for (const auto& point : manual)
+			options.push_back({point, true, false, point == selectedManual || point == explicitPoint});
+		return options;
+	}
 
 	inline std::vector<std::string> SplitRemarks(const std::string& remarks)
 	{

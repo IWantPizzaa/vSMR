@@ -530,6 +530,37 @@ namespace
 		Expect(runway.Preferred('M') == "T11" && runway.Preferred('H').empty() &&
 			runway.Preferred('J').empty() && runway.Preferred('X').empty(),
 			"custom preferences only accept a supported wake and an available manual point");
+
+		using namespace VsmrHoldingPoint;
+		Expect(NormalizeRunway(" rwy 8 l ") == "08L" && NormalizeRunway("RWY09R") == "09R" &&
+			NormalizeRunway("6") == "06" && NormalizeRunway("36C") == "36C",
+			"runway aliases use the same zero-padded key for menus and operational accesses");
+		Expect(NormalizeRunway("00").empty() && NormalizeRunway("37").empty() &&
+			NormalizeRunway("08X").empty() && NormalizeRunway("L").empty() && NormalizeRunway("RWY").empty(),
+			"invalid runway aliases do not displace the flight plan runway");
+		Expect(NormalizeRoutingPoint(" hp t 09 ") == "T9" && NormalizeRoutingPoint("HP:T09") == "T9" &&
+			NormalizeRoutingPoint("hp/T09") == "T9" && NormalizeRoutingPoint("S0") == "S0" &&
+			NormalizeRoutingPoint("T09/T10") == "T09/T10", "simple HP aliases do not rewrite composite IDs");
+		Expect(NormalizeRoutingPoint("operation:departure:26R:T12") == "operation:departure:26R:T12" &&
+			NormalizeRoutingPoint("hold:1234") == "hold:1234", "graph IDs are case-sensitive and stay intact");
+		Expect(MatchPoint({"T9", "T09"}, "T009").empty() && MatchPoint({"T9", "T09"}, "T09") == "T09",
+			"ambiguous aliases cannot override a literal holding point");
+		custom.Parse(R"({"smart_ground_preferences":{"RWY 26r":{"M":"HP T09","J":"T012"}}})");
+		runway.ReadPreferences(custom, "26R");
+		Expect(runway.Preferred('m') == "T9" && runway.Preferred('J') == "T12",
+			"standard preferences resolve runway and HP aliases against the configured catalog");
+
+		const auto options = MenuOptions({"D1", "D3", "D6"}, {"D1", "D3"}, {"D1"}, true, "D03");
+		Expect(options.size() == 3 && options[0].ppr && !options[0].selected && options[1].selected &&
+			options[2].manualOnly && options[2].point == "D6",
+			"HP menu retains PPR and manual-only markers and selects the explicit alias");
+		const auto manual = MenuOptions({"T9"}, {"T9"}, {}, true, "CUSTOM");
+		Expect(manual.size() == 2 && manual.back().selected && manual.back().manualOnly &&
+			manual.back().point == "CUSTOM", "a manually assigned HP stays visible even when the graph omits it");
+		const auto fallback = MenuOptions({"Q2", "Q3"}, {}, {}, false, "");
+		Expect(fallback.size() == 2 && !fallback[0].manualOnly && !fallback[1].manualOnly &&
+			!fallback[0].selected && !fallback[1].selected, "ordinary HP catalogs stay usable without Smart Ground");
+		Expect(Read("VSMRHP/T09") == "T09", "alias matching does not change synchronized controller remarks");
 	}
 
 	void TestReleasedRemarks()
