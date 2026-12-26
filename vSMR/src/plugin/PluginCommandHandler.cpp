@@ -26,7 +26,9 @@ bool VsmrPluginCommandHandler::Handle(
 	};
 
 	const auto smartGroundCommand = VsmrSmartGround::ParseActivationCommand(commandLower);
-	if (smartGroundCommand != VsmrSmartGround::ActivationCommand::Unrecognized)
+	const auto conditionCommand = VsmrSmartGround::ParseConditionCommand(commandLower);
+	if (smartGroundCommand != VsmrSmartGround::ActivationCommand::Unrecognized ||
+		conditionCommand != VsmrSmartGround::ConditionCommand::None)
 	{
 		const bool wasEnabled = VsmrSmartGroundBridge::IsEnabled();
 		bool enabled = wasEnabled;
@@ -37,9 +39,9 @@ bool VsmrPluginCommandHandler::Handle(
 		case VsmrSmartGround::ActivationCommand::Disable: enabled = false; break;
 		default: break;
 		}
-		if (enabled != wasEnabled)
+		if (enabled != wasEnabled) VsmrSmartGroundBridge::SetEnabled(enabled);
+		if (enabled != wasEnabled || VsmrSmartGroundBridge::SetConditions(conditionCommand))
 		{
-			VsmrSmartGroundBridge::SetEnabled(enabled);
 			{
 				std::lock_guard<std::mutex> guard(plugin.SmartGroundRouteActionsMutex);
 				plugin.SmartGroundRouteActions.Clear();
@@ -52,8 +54,10 @@ bool VsmrPluginCommandHandler::Handle(
 					radar->RequestRefresh();
 				}
 		}
-		plugin.DisplayUserMessage("vSMR", "Smart Ground",
-			enabled ? "Smart Ground enabled for this session." : "Smart Ground disabled. Route items show No Data.",
+		const auto message = conditionCommand == VsmrSmartGround::ConditionCommand::Usage
+			? "Use .smr sg axes single|dual or .smr sg sw free|occupied"
+			: VsmrSmartGroundBridge::Status();
+		plugin.DisplayUserMessage("vSMR", "Smart Ground", message.c_str(),
 			true, true, false, true, false);
 		return true;
 	}

@@ -2,6 +2,7 @@
 #include <EuroScopePlugIn.h>
 #include <string>
 
+namespace VsmrSmartGround { enum class ConditionCommand; }
 namespace VsmrScene { struct RadarScene; }
 
 // A scene may seed a pre-existing SDK report once. Further observations come
@@ -13,6 +14,8 @@ namespace VsmrSmartGroundBridge
     void Initialize();
     void Observe(EuroScopePlugIn::CRadarTarget target, bool onlyIfMissing = false);
     void Forget(const std::string& callsign);
+    bool SetConditions(VsmrSmartGround::ConditionCommand command);
+    std::string Status();
     void UpdateHoldingPoint(const std::string& callsign, const std::string& holdingPoint);
     bool Advance();
     void UpdateScene(VsmrScene::RadarScene& scene);

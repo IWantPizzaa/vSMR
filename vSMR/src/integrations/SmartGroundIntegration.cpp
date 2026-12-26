@@ -1,5 +1,6 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "integrations/SmartGroundIntegration.hpp"
+#include "aircraft/HoldingPointIdentifiers.hpp"
 #include "aircraft/HoldingPoint.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
 #include "plugin/SmartGroundListLogic.hpp"
@@ -31,12 +32,9 @@ namespace
     bool Attempted = false;
     bool Ready = false;
     double Now() { return static_cast<double>(::GetTickCount64()) / 1000.0; }
-    std::string NormalizeRunway(const std::string& value)
-    {
-        const auto result = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(value));
-        return result.size() >= 2 && result.size() <= 3 && result[0] >= '0' && result[0] <= '3' && result[1] >= '0' && result[1] <= '9'
-            && (result.size() == 2 || result[2] == 'L' || result[2] == 'R' || result[2] == 'C') ? result : std::string();
-    }
+    using VsmrHoldingPoint::NormalizeRunway;
+    VsmrSmartGround::OperatingConditions Conditions;
+    std::string LoadError;
     std::string Configuration(const VsmrScene::RadarScene& scene)
     {
         bool east = false, west = false;
@@ -76,7 +74,35 @@ void VsmrSmartGroundBridge::Initialize()
         : std::filesystem::u8path(Logger::DLL_PATH) / "vSMR_Data";
     std::string error;
     Ready = VsmrSmartGround::Service().Load((root / "SmartGround").u8string(), error);
+    LoadError = error;
     if (!Ready) Logger::info("Smart Ground unavailable: " + error);
+}
+
+std::string VsmrSmartGroundBridge::Status()
+{
+    std::lock_guard<std::mutex> lock(StateMutex);
+    if (!IsEnabled()) return "Smart Ground disabled. Use .smr sg on.";
+    if (!Ready) return "Smart Ground unavailable: " + LoadError;
+    return "Smart Ground enabled. " + Conditions.Summary();
+}
+
+bool VsmrSmartGroundBridge::SetConditions(VsmrSmartGround::ConditionCommand command)
+{
+    std::vector<std::pair<std::string, VsmrSmartGround::Context>> updates;
+    {
+        std::lock_guard<std::mutex> lock(StateMutex);
+        if (!IsEnabled() || !Ready || !Conditions.Apply(command)) return false;
+        for (auto& item : Sources) {
+            if (!item.second.hasContext) continue;
+            auto& context = item.second.context;
+            context.coloredDualAxis = Conditions.dual;
+            context.southwestDeicingOccupied = Conditions.occupied;
+            updates.emplace_back(item.first, context);
+        }
+    }
+    // A change of operating conditions is not a new radar report.
+    for (const auto& update : updates) VsmrSmartGround::Service().SetContext(update.first, update.second);
+    return true;
 }
 
 void VsmrSmartGroundBridge::Observe(EuroScopePlugIn::CRadarTarget target, bool onlyIfMissing)
@@ -168,6 +194,15 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
     if (!IsEnabled() || scene.airport.icao != "LFPG") return;
     Initialize(); if (!Ready) return;
     const std::string configuration = Configuration(scene);
+    std::vector<std::string> arrivals, departures;
+    for (const auto& runway : scene.airport.runwayStatuses) {
+        const auto id = NormalizeRunway(runway.first);
+        if (id.empty()) continue;
+        if (runway.second == CRimcas::DEP || runway.second == CRimcas::BOTH) departures.push_back(id);
+        if (runway.second == CRimcas::ARR || runway.second == CRimcas::BOTH) arrivals.push_back(id);
+    }
+    std::sort(arrivals.begin(), arrivals.end());
+    std::sort(departures.begin(), departures.end());
     std::unordered_set<std::string> observed;
     { std::lock_guard<std::mutex> lock(StateMutex); for (const auto& item : Sources) observed.insert(item.first); }
     for (const auto& target : scene.targets) {
@@ -190,14 +225,16 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
             context.preferredHoldingPointId = VsmrHoldingPoint::SmartGroundPreference(context.airport, context.runway, target.wakeCategory);
             context.pushback = target.groundState == GroundStateCategory::Push;
         }
-        for (const auto& runway : scene.airport.runwayStatuses) {
-            if (runway.second == CRimcas::DEP || runway.second == CRimcas::BOTH) context.activeDepartureRunways.push_back(runway.first);
-            if (runway.second == CRimcas::ARR || runway.second == CRimcas::BOTH) context.activeArrivalRunways.push_back(runway.first);
-        }
+        context.activeDepartureRunways = departures;
+        context.activeArrivalRunways = arrivals;
         {
             std::lock_guard<std::mutex> lock(StateMutex);
             const auto source = Sources.find(target.normalizedCallsign);
-            if (source != Sources.end()) { source->second.context = context; source->second.hasContext = true; }
+            if (source == Sources.end()) continue;
+            context.coloredDualAxis = Conditions.dual;
+            context.southwestDeicingOccupied = Conditions.occupied;
+            source->second.context = context;
+            source->second.hasContext = true;
         }
         VsmrSmartGround::Service().SetContext(target.normalizedCallsign, context);
     }
@@ -224,6 +261,6 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
 void VsmrSmartGroundBridge::Shutdown()
 {
     Activation.SetEnabled(false);
-    { std::lock_guard<std::mutex> lock(StateMutex); Sources.clear(); Ready = false; Attempted = false; }
+    { std::lock_guard<std::mutex> lock(StateMutex); Sources.clear(); Ready = false; Attempted = false; Conditions = {}; LoadError.clear(); }
     VsmrSmartGround::Service().Clear();
 }

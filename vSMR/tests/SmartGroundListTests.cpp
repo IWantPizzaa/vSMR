@@ -28,6 +28,15 @@ std::vector<std::string> RunSmartGroundListTests()
         ParseActivationCommand(".smr sg on extra") == ActivationCommand::Unrecognized &&
         ParseActivationCommand(".smr reload") == ActivationCommand::Unrecognized,
         "Only exact Smart Ground commands can change activation.");
+    OperatingConditions conditions;
+    check(!conditions.dual && !conditions.occupied &&
+        conditions.Apply(ParseConditionCommand(".smr sg axes dual")) &&
+        conditions.Apply(ParseConditionCommand(".smr smart ground sw occupied")) &&
+        conditions.dual && conditions.occupied, "Session conditions can be independently activated");
+    check(!conditions.Apply(ParseConditionCommand(".smr sg sw invalid")) && conditions.occupied &&
+        !conditions.Apply(ParseConditionCommand(".smr sg axes dual")), "Malformed or duplicate commands do not recalculate");
+    check(conditions.Apply(ParseConditionCommand(".smr sg axes single")) && !conditions.dual && conditions.occupied &&
+        conditions.Apply(ParseConditionCommand(".smr sg sw free")) && !conditions.occupied, "Restore single axes and free SW bays");
     Snapshot route;
     route.taxiwayRoute = "N B3 D C";
     check(Cell({}, Field::Route, false) == "No Data" && Cell(route, Field::Route, false) == "No Data",
