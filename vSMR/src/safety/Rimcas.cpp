@@ -39,7 +39,6 @@ void CRimcas::Reset() {
 	Logger::info(std::string(__FUNCSIG__));
 	RunwayAreas.clear();
 	RunwayStatuses.clear();
-	InvalidateRunwayAreaScreenCache();
 	AcColor.clear();
 	AcOnRunway.Clear();
 	AircraftOnRunway.clear();
@@ -55,7 +54,6 @@ void CRimcas::Reset() {
 void CRimcas::OnRefreshBegin(bool isLVP, int transitionAltitude) {
 	if (Logger::is_verbose_mode())
 		Logger::info(std::string(__FUNCSIG__));
-	InvalidateRunwayAreaScreenCache();
 	AcColor.clear();
 	AcOnRunway.Clear();
 	AircraftOnRunway.clear();
@@ -96,43 +94,6 @@ void CRimcas::AddRunwayArea(CRadarScreen* instance, std::string runway_name1, st
 	Runway.Definition = std::move(Definition);
 
 	RunwayAreas[Name] = std::move(Runway);
-	InvalidateRunwayAreaScreenCache();
-}
-
-void CRimcas::InvalidateRunwayAreaScreenCache()
-{
-	RunwayAreasScreenCache.clear();
-	RunwayAreasScreenCacheValid = false;
-	RunwayAreasScreenCacheInstance = nullptr;
-}
-
-const std::vector<POINT>* CRimcas::GetRunwayAreaScreenPoints(const std::string& runway, CRadarScreen* instance)
-{
-	if (instance == nullptr)
-		return nullptr;
-
-	if (!RunwayAreasScreenCacheValid || RunwayAreasScreenCacheInstance != instance)
-	{
-		RunwayAreasScreenCache.clear();
-		for (const auto& runwayArea : RunwayAreas)
-		{
-			std::vector<POINT> runwayOnScreen;
-			runwayOnScreen.reserve(runwayArea.second.Definition.size());
-			for (const auto& point : runwayArea.second.Definition)
-				runwayOnScreen.push_back(instance->ConvertCoordFromPositionToPixel(point));
-
-			if (runwayOnScreen.size() >= 3)
-				RunwayAreasScreenCache[runwayArea.first] = std::move(runwayOnScreen);
-		}
-
-		RunwayAreasScreenCacheInstance = instance;
-		RunwayAreasScreenCacheValid = true;
-	}
-
-	const auto cacheIt = RunwayAreasScreenCache.find(runway);
-	if (cacheIt == RunwayAreasScreenCache.end())
-		return nullptr;
-	return &cacheIt->second;
 }
 
 std::string CRimcas::GetAcInRunwayArea(const VsmrScene::Target& Ac, CRadarScreen* instance) {
@@ -148,7 +109,6 @@ std::string CRimcas::GetAcInRunwayArea(const VsmrScene::Target& Ac, CRadarScreen
 	if (Ac.groundSpeed > 160 || AltitudeDif > 200)
 		return string_false;
 
-	POINT AcPosPix = instance->ConvertCoordFromPositionToPixel(ToEuroScopePosition(Ac.position));
 
 	for (std::map<std::string, RunwayAreaType>::iterator it = RunwayAreas.begin(); it != RunwayAreas.end(); ++it)
 	{
@@ -161,11 +121,7 @@ std::string CRimcas::GetAcInRunwayArea(const VsmrScene::Target& Ac, CRadarScreen
 		if (!IsRunwayOccupancyMonitored(monitoredArr, monitoredDep))
 			continue;
 
-		const std::vector<POINT>* RunwayOnScreen = GetRunwayAreaScreenPoints(it->first, instance);
-		if (RunwayOnScreen == nullptr)
-			continue;
-
-		if (Is_Inside(AcPosPix, *RunwayOnScreen)) {
+		if (VsmrRimcasLogic::ContainsRunwayPoint(it->second.Definition, Ac.position.latitude, Ac.position.longitude)) {
 			AcOnRunway.Add(it->first, Ac.callsign);
 			AircraftOnRunway.insert(Ac.callsign);
 			return std::string(it->first);
@@ -204,10 +160,6 @@ std::string CRimcas::GetAcInRunwayAreaSoon(const VsmrScene::Target& Ac, CRadarSc
 
 		// We need to know whether the AC will enter the runway within 5 minutes, in 5-second steps
 
-		const std::vector<POINT>* RunwayOnScreen = GetRunwayAreaScreenPoints(it->first, instance);
-		if (RunwayOnScreen == nullptr)
-			continue;
-
 		for (int t = 5; t <= 300; t += 5)
 		{
 			double distance = Ac.reportedGroundSpeed * 0.514444 * t;
@@ -226,9 +178,9 @@ std::string CRimcas::GetAcInRunwayAreaSoon(const VsmrScene::Target& Ac, CRadarSc
 
 			for (int a = AngleMin; a <= AngleMax; a++)
 			{
-				POINT PredictedPosition = instance->ConvertCoordFromPositionToPixel(
-					VsmrRadarUiSupport::BetterHarversine(ToEuroScopePosition(Ac.position), fmod(Ac.trackHeadingDegrees + a, 360), distance));
-				isGoingToLand = Is_Inside(PredictedPosition, *RunwayOnScreen);
+				const auto PredictedPosition =
+					VsmrRadarUiSupport::BetterHarversine(ToEuroScopePosition(Ac.position), fmod(Ac.trackHeadingDegrees + a, 360), distance);
+				isGoingToLand = VsmrRimcasLogic::ContainsRunwayPoint(it->second.Definition, PredictedPosition.m_Latitude, PredictedPosition.m_Longitude);
 
 				if (isGoingToLand)
 					break;
@@ -422,10 +374,8 @@ std::string CRimcas::AcOnRunwayFunc(const VsmrScene::Target& Rt, CRadarScreen* i
 		Logger::info(std::string(__FUNCSIG__));
 	if (instance == nullptr || !Rt.position.valid)
 		return std::string();
-	POINT acPosPix = instance->ConvertCoordFromPositionToPixel(ToEuroScopePosition(Rt.position));
 	for (const auto& rwy : RunwayAreas) {
-		const std::vector<POINT>* runwayOnScreen = GetRunwayAreaScreenPoints(rwy.first, instance);
-		if (runwayOnScreen != nullptr && Is_Inside(acPosPix, *runwayOnScreen)) {
+		if (VsmrRimcasLogic::ContainsRunwayPoint(rwy.second.Definition, Rt.position.latitude, Rt.position.longitude)) {
 			return rwy.first;
 		}
 	}

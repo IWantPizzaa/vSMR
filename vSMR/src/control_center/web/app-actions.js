@@ -272,7 +272,8 @@
     renderAllProfileSections();
     renderSettings();
     renderRuntimeMenu();
-    markDirty(`${source || "Profiles"} loaded`, ["profiles", "metadata", "profileExtras", "settings"]);
+    resetEditorHistory();
+    markDirty(`${source || "Profiles"} loaded`);
   }
 
 
@@ -284,7 +285,8 @@
     if (source) setResourceSource("aviso", source);
     renderAviso();
     renderRuntimeMenu();
-    markDirty(`${source || "AVISO GeoJSON"} loaded`, ["aviso"]);
+    resetEditorHistory();
+    markDirty(`${source || "AVISO GeoJSON"} loaded`);
   }
 
   function openResourceGithubDialog(type) {

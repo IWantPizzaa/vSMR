@@ -113,6 +113,7 @@ private:
 	CSMRRadar* Owner = nullptr;
 	Page CurrentPage = Page::Display;
 	bool Closing = false;
+	bool CloseAcknowledged = false;
 	bool WindowPlacementDirty = false;
 	std::atomic<bool> WebViewReady{ false };
 

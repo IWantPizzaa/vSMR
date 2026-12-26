@@ -44,6 +44,7 @@
 </section>
 <section aria-label="vSMR" class="control-window hidden" id="controlWindow">
 <header class="titlebar" id="dragHandle">
+<span class="save-status" id="saveStatus" role="status" aria-live="polite"></span>
 <span>vSMR</span>
 <button class="ui-button ui-button--compact ui-button--icon title-close" id="closeButton" title="Close" type="button">X</button>
 </header>
@@ -67,6 +68,25 @@
 <svg aria-hidden="true" class="settings-sliders-icon" viewBox="0 0 24 24"><path d="M4 6h3M11 6h9M4 12h10M18 12h2M4 18h5M13 18h7"></path><circle cx="9" cy="6" r="2"></circle><circle cx="16" cy="12" r="2"></circle><circle cx="11" cy="18" r="2"></circle></svg>
 </button>
 <div aria-hidden="true" class="rail-separator"></div>
+<button class="ui-button ui-button--icon rail-button" id="findSetting" aria-label="Find a setting" aria-keyshortcuts="Control+F" aria-haspopup="dialog" title="Find a setting (Ctrl+F)" type="button">
+<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"></circle><path d="m15 15 6 6"></path></svg>
+</button>
+<button class="ui-button ui-button--icon rail-button" id="undoEdit" aria-label="Undo" aria-keyshortcuts="Control+Z" title="Undo (Ctrl+Z)" type="button" disabled>
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4 3 10l6 6M4 10h10a6 6 0 0 1 6 6v3"></path></svg>
+</button>
+<button class="ui-button ui-button--icon rail-button" id="redoEdit" aria-label="Redo" aria-keyshortcuts="Control+Y Control+Shift+Z" title="Redo (Ctrl+Y)" type="button" disabled>
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 4 6 6-6 6M20 10H10a6 6 0 0 0-6 6v3"></path></svg>
+</button>
+<dialog id="settingSearchDialog" class="compact-dialog" aria-labelledby="settingSearchTitle">
+<div class="panel">
+<div class="panel-title"><span id="settingSearchTitle">Find a setting</span><button aria-label="Close search" id="closeSettingSearch" type="button" class="ui-button ui-button--compact ui-button--icon dialog-close">×</button></div>
+<div class="compact-dialog-body">
+<input id="settingSearch" type="search" role="combobox" aria-label="Search settings" aria-autocomplete="list" aria-expanded="true" aria-controls="settingMatches" autocomplete="off" placeholder="Search settings and sections" autofocus/>
+<div role="listbox" aria-label="Settings" id="settingMatches"></div>
+<div id="settingSearchHint" role="status"></div>
+</div>
+</div>
+</dialog>
 <button aria-label="Revert to saved configuration" class="ui-button ui-button--icon rail-button rail-action-button" id="reloadButton" title="Revert to saved configuration" type="button">
 <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M19 7v5h-5M5 17v-5h5M7.1 8.1A7 7 0 0 1 18.5 10M16.9 15.9A7 7 0 0 1 5.5 14"></path></svg>
 </button>
@@ -165,6 +185,10 @@
 <select aria-label="Tag token" id="tagTokenSelect"></select>
 <button class="ui-button" data-action="insert-tag-token" type="button">Insert token</button>
 </div>
+<section class="tag-live-preview" aria-label="Sample flight">
+<div class="preview-caption"><strong>Preview</strong><span id="tagPreviewStatus" role="status"></span></div>
+<div class="tag-preview-pair"><div class="preview-stage" id="tagPreviewNormal" aria-label="Normal tag"></div><div class="preview-stage" id="tagPreviewDetailed" aria-label="Detailed tag"></div></div>
+</section>
 </div>
 </div>
 </section>
@@ -208,6 +232,21 @@
 <section class="panel detail-panel">
 <div class="panel-title"><span id="ruleFormCaption">Rule</span><span class="mini-tools editor-copy-tools"><button class="ui-button ui-button--compact ui-button--wide" data-action="copy-rule" type="button">Copy</button><button class="ui-button ui-button--compact ui-button--wide" data-action="paste-rule" type="button">Paste</button></span></div>
 <div class="detail-scroll rule-detail-scroll">
+<details id="ruleSimulator">
+<summary>Test rules</summary>
+<div class="simulation-body">
+<div class="simulation-grid">
+<label class="field"><span>Sample tag</span><select id="simulationTag"></select></label>
+<label class="field"><span>Detail</span><select id="simulationDetail"><option value="normal">Normal</option><option value="detailed">Detailed</option></select></label>
+<button class="ui-button" id="simulationReset" type="button">Reset sample</button>
+</div>
+<div class="simulation-grid" id="simulationFields"></div>
+<details><summary>More flight data</summary><div class="simulation-grid" id="simulationExtra"></div></details>
+<div class="preview-caption"><strong>Simulation</strong><span id="simulationStatus" role="status"></span></div>
+<div class="preview-stage" id="simulationPreview"></div>
+<ol id="simulationTrace" aria-label="Rule evaluation order"></ol>
+</div>
+</details>
 <div class="rule-editor-empty" id="ruleEditorEmpty">
 <div class="rule-editor-empty-content">
 <strong>No rule selected</strong>
@@ -481,19 +520,24 @@
 <fieldset class="compact-group settings-group display-group">
 <legend>Display</legend>
 <div class="field settings-theme-field"><span>UI theme</span><div aria-label="UI theme" class="ui-toggle-group settings-theme-control" role="group"><button class="ui-button ui-button--toggle" data-action="set-ui-theme" data-ui-color-theme="night" type="button">Night</button><button class="ui-button ui-button--toggle" data-action="set-ui-theme" data-ui-color-theme="day" type="button">Day</button></div></div>
-<label class="field"><span>Resolution</span><select id="settingsResolutionPreset"><option>1080p</option><option>2k</option><option>4k</option></select></label>
+<label class="field"><span>Resolution (all profiles)</span><select id="settingsResolutionPreset"><option>1080p</option><option>2k</option><option>4k</option></select></label>
 <label class="field" title="Uses the airports of all open AVISO views, including CoFrance insets. Arrows in the METAR title switch airport or page. Detail adapts to available space."><span>METAR airports</span><select id="settingsWeatherAirports"><option value="all">All open airports</option><option value="single">One airport at a time</option></select></label>
 <label class="check-field" title="Show the compass when AVISO is rotated. Drag it to reposition it; the main compass stays below insets."><input id="settingsShowNorthIndicator" type="checkbox"/><span>North indicator (rotated AVISO)</span></label>
 <label class="check-field" title="Keep the AVISO window at the same screen position and size when changing or opening an airport. The map recenters on the new airport."><input id="settingsKeepAvisoWindowPlacement" type="checkbox"/><span>Keep AVISO window placement</span></label>
 <label class="check-field" title="Native vSMR RDF overlay driven by TrackAudio"><input id="settingsRdfEnabled" type="checkbox"/><span>Native RDF</span></label>
 <label class="check-field" title="Color the RampAgent stand label on AVISO for the selected arriving aircraft."><input id="settingsHighlightArrivalStand" type="checkbox"/><span>Highlight selected arrival stand</span></label>
 <label class="check-field" title="Set No Status after an arrival has stopped in its stand zone for at least 10 seconds, confirmed by three position reports."><input id="settingsResetStatusAtStand" type="checkbox"/><span>Reset arrival status at stand</span></label>
+<div class="settings-file-actions sound-actions">
+<button class="ui-button" type="button" data-action="test-timer-audio" title="Play the timer alarm">Test timer sound</button>
+<button class="ui-button" type="button" data-action="test-pdc-audio" title="Play the PDC notification">Test PDC sound</button>
+</div>
+<span class="connection-status" id="connectionStatus" hidden></span>
 </fieldset>
 <fieldset class="compact-group settings-group files-group">
 <legend>Data files</legend>
 <div class="settings-file-list">
 <section class="settings-file-row">
-<div class="settings-file-heading"><strong>Profiles</strong></div>
+<div class="settings-file-heading"><strong>Profiles</strong><small id="profileSourceType"></small></div>
 <input aria-label="Profiles source" id="settingsProfileFile" type="text"/>
 <div class="settings-file-actions">
 <button class="ui-button" data-action="load-profiles-computer" type="button">Computer…</button>
@@ -506,15 +550,22 @@
 <div class="settings-file-actions">
 <button class="ui-button" data-action="load-aviso-computer" type="button">Computer…</button>
 <button class="ui-button" data-action="load-aviso-github" type="button">GitHub…</button>
+<button class="ui-button" type="button" id="avisoSourcesButton" title="Manage AVISO sources for this airport">Sources…</button>
 </div>
 </section>
 <section class="settings-file-row settings-alias-file-row">
 <div class="settings-file-heading"><strong>EuroScope alias</strong></div>
 <input aria-label="EuroScope alias file" id="settingsAliasFile" readonly="" type="text"/>
 </section>
+<div class="settings-file-actions settings-transfer">
+<button class="ui-button" id="configImport" type="button" title="Review and merge personal settings from a JSON file">Import settings…</button>
+<button class="ui-button" id="configExport" type="button" title="Save personal settings to a JSON file">Export settings…</button>
+</div>
 <div class="settings-recovery-actions">
+<button class="ui-button" id="configRestoreButton" data-action="choose-config-snapshot" type="button" disabled>Restore backup…</button>
 <button class="ui-button" data-action="restore-bundled-defaults" type="button">Bundled defaults</button>
 </div>
+<button class="ui-button" type="button" id="diagnosticExport" title="Save a report without names, paths, credentials or message contents">Export diagnostics…</button>
 </div>
 </fieldset>
 <fieldset class="compact-group settings-group updater-general-group">
@@ -530,7 +581,7 @@
 <p aria-live="polite" class="update-notice" id="updateNotice" role="status">Waiting for updater state...</p>
 <div class="updater-general-actions">
 <button class="ui-button" data-action="update-retry" hidden id="updateRetryButton" type="button">Retry next startup</button>
-<button class="ui-button" data-action="update-reload-aviso" id="updateReloadAvisoButton" title="Check and repair application files against the channel manifest on the next startup. Your configuration and custom maps are unchanged." type="button">Check / repair files</button>
+<button class="ui-button" data-action="update-reload-aviso" id="updateReloadAvisoButton" title="Repair files and install the latest compatible version at next startup, even when automatic updates are disabled." type="button">Repair / update…</button>
 <button class="ui-button" data-action="update-clear-skip" hidden id="updateClearSkipButton" type="button">Clear skipped release</button>
 <button class="ui-button update-release-link" data-action="update-release-open" hidden id="updateReleaseLink" type="button">Release notes</button>
 </div>
@@ -561,6 +612,27 @@
 <div aria-label="Available group content" class="ui-list aviso-group-content-list" id="avisoGroupContentList" role="region"></div>
 </div>
 <div class="actionbar compact-dialog-actions"><button class="ui-button ui-button--primary" type="submit" value="close">Close</button></div>
+</form>
+</dialog>
+<dialog class="compact-dialog" id="configImportDialog" aria-labelledby="configImportTitle">
+<form class="panel compact-dialog-panel" method="dialog">
+<div class="panel-title"><span id="configImportTitle">Import personal settings</span><button class="ui-button ui-button--compact ui-button--icon title-close dialog-close" title="Cancel" type="submit" value="cancel">×</button></div>
+<div class="compact-dialog-body">
+<strong id="configImportSummary"></strong>
+<p id="configImportSections"></p>
+<small>Imported values replace matching settings, including lists. Other settings and local map files stay in place. You can restore the previous settings from a backup.</small>
+</div>
+<div class="actionbar compact-dialog-actions"><button class="ui-button" type="submit" value="cancel">Cancel</button><button class="ui-button ui-button--primary" id="configImportConfirm" type="button">Merge settings</button></div>
+</form>
+</dialog>
+<dialog class="compact-dialog" id="configRestoreDialog" aria-labelledby="configRestoreTitle">
+<form class="panel compact-dialog-panel" method="dialog">
+<div class="panel-title"><span id="configRestoreTitle">Restore personal settings</span><button class="ui-button ui-button--compact ui-button--icon title-close dialog-close" title="Close" type="submit" value="cancel">×</button></div>
+<div class="compact-dialog-body">
+<label class="field"><span>Configuration backup</span><select id="configSnapshot"></select></label>
+<small>This replaces personal settings for all airports, including profiles, presets and AVISO preferences. It does not replace map files.</small>
+</div>
+<div class="actionbar compact-dialog-actions"><button class="ui-button" type="submit" value="cancel">Cancel</button><button class="ui-button ui-button--primary" data-action="restore-config-snapshot" type="button">Restore</button></div>
 </form>
 </dialog>
 <dialog class="compact-dialog" id="insetPresetDialog">

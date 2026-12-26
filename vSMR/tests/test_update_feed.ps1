@@ -66,7 +66,8 @@ try {
     Write-Fixture 'payload/vSMR_Data/default.json' ($original + ' ')
     Assert-Rejected 'Prepared payload was changed*'
     Write-Fixture 'payload/vSMR_Data/default.json' $original
-    foreach ($unsafe in @('vSMR_Data/config.json', 'vSMR_Data/CONFIG.JSON',
+    foreach ($unsafe in @('config.json', 'UserData/Maps/custom.geojson', 'Backups/Config/config.json',
+        'Cache/Updater/state.json', 'Logs/vSMR.log', 'vSMR_Data/config.json', 'vSMR_Data/CONFIG.JSON',
         'vSMR_Data/UserData/custom.geojson', 'vSMR_Data/../outside.dll',
         'vSMR_Data/vSMR_Profiles.json', 'vSMR_Data/runway_group_visibility.json', 'vSMR_Data/version.json', 'C:/outside.dll')) {
         $script:record.files = [ordered]@{ $unsafe = $entry }
@@ -129,12 +130,18 @@ try {
         schema = 1; version = '2.0.5'; minimum_loader_version = '1.3.0'; runtime_abi = 1
         files = [ordered]@{ 'vSMR.dll' = $previousEntry }
     }) | ConvertTo-Json -Depth 5)
+    try {
+        & $generator -Phase Prepare -RepositoryRoot $RepositoryRoot -BuildOutputDirectory (Join-Path $RepositoryRoot 'Release') `
+            -FeedDirectory (Join-Path $fixture 'legacy-stage') -MinimumLoaderVersion '1.3.0' -ValidationOnly -SkipBuild
+        throw 'Allowed a feed claiming compatibility with pre-portable storage.'
+    } catch { if ($_.Exception.Message -notlike 'Portable settings require*') { throw } }
     $reuseStage = Join-Path $fixture 'reuse-stage'
     $compiledRuntimeVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo(
         (Join-Path $RepositoryRoot 'Release/vSMR_Data/Runtime/vSMR.Runtime.dll')).ProductVersion
     & $generator -Phase Prepare -RepositoryRoot $RepositoryRoot -BuildOutputDirectory (Join-Path $RepositoryRoot 'Release') `
         -FeedDirectory $reuseStage -ReuseLoaderFromFeedDirectory $previousFeed -ValidationOnly -SkipBuild
     $reused = Get-Content -LiteralPath (Join-Path $reuseStage 'prepared-feed.json') -Raw | ConvertFrom-Json
+    if ($reused.files.'vSMR_Data/AVISO-UPDATE-POLICY.json') { throw 'Installer-only policy leaked into the runtime feed.' }
     if ($reused.files.'vSMR.dll'.sha256 -ne $previousEntry.sha256 -or
         (Get-FileHash -LiteralPath (Join-Path $reuseStage 'payload/vSMR.dll') -Algorithm SHA256).Hash -ne $previousEntry.sha256 -or
         $reused.version -ne $compiledRuntimeVersion) {
@@ -163,7 +170,7 @@ try {
     $sourceCommit = [string](& git -C $RepositoryRoot rev-parse HEAD)
     Write-Fixture 'verified-package/vSMR_Data/RELEASE-METADATA.json' (([ordered]@{
         version = $compiledRuntimeVersion; git_commit = $sourceCommit; source_dirty = $false; publishable = $true
-        runtime = @{ abi = 1 }; loader = @{ version = '1.3.0' }
+        runtime = @{ abi = 1 }; loader = @{ version = '1.4.0' }
     }) | ConvertTo-Json -Depth 5)
     $packageStage = Join-Path $fixture 'package-stage'
     & $generator -Phase Prepare -RepositoryRoot $RepositoryRoot -FeedDirectory $packageStage `

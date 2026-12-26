@@ -213,6 +213,7 @@
   }
 
   function renderTagEditor() {
+    scheduleTagPreview();
     const definitions = tagDefinitions();
     const entries = selectedTagDefinitions(definitions);
     const entry = selectedTagDefinition(definitions);
@@ -303,6 +304,7 @@
     clearUnappliedEditorSection($("#tagDefinitionEditor"));
     markDirty(`${entries.length === 1 ? entry.label : `${entries.length} tag definitions`} updated`, ["profiles"]);
     if (render) renderTags();
+    else scheduleTagPreview();
   }
 
   function normalizeClipboardTagLines(value) {
@@ -646,6 +648,7 @@
     return `<div class="rule-effect-row" data-effect-index="${index}"><select aria-label="Effect type" data-field="effect-type">${ruleSelectOptions(Object.keys(RULE_EFFECT_LABELS), effect.type, RULE_EFFECT_LABELS)}</select>${effect.type?.startsWith("field_") ? `<select aria-label="Effect tag field" data-field="effect-field">${ruleSelectOptions(RULE_EFFECT_FIELDS, effect.field)}</select>` : '<span class="rule-effect-scope" aria-label="Whole target">—</span>'}${colorEffect ? `<div class="rule-effect-color"><input aria-label="Effect color" class="rule-color-value" data-field="effect-color" type="text" value="${color.toUpperCase()}" maxlength="7"/><label class="mini-color-swatch" style="--swatch-color:${color}"><input aria-label="Pick effect color" data-field="effect-picker" type="color" value="${color}"/></label><input aria-label="Effect opacity (0 to 255)" data-field="effect-alpha" type="number" min="0" max="255" step="1" value="${effect.color?.a ?? 255}" title="Opacity: 0 transparent, 255 opaque"/></div>` : `<label class="check-field"><input aria-label="Effect enabled value" data-field="effect-value" type="checkbox" ${effect.value !== false ? "checked" : ""}/><span>On</span></label>`}<button class="ui-button ui-button--compact ui-button--destructive" data-action="delete-rule-effect" data-index="${index}" type="button" aria-label="Delete effect">×</button></div>`;
   }
   function renderRuleEditor() {
+    scheduleTagPreview(true);
     const item = rules()[state.ui.selectedRuleIndex], disabled = !item;
     $("#ruleFormCaption").textContent = item ? ruleLabel(item, state.ui.selectedRuleIndex) : "Rule";
     $("#ruleConditionCount").textContent = "0";
@@ -698,6 +701,7 @@
     updateRuleValidationMessage(validateRuleEditorData(rule));
   }
   function updateRuleValidationMessage(message) {
+    scheduleTagPreview(true);
     const control = $("#ruleValidationMessage");
     control.textContent = message ? `Not saved: ${message}` : "";
     control.hidden = !message;

@@ -177,7 +177,47 @@ namespace VsmrAviso
 		std::map<std::string, std::string> inputs;
 		std::map<std::string, bool> visibility;
 		std::map<std::string, bool> manualVisibility;
+		std::map<std::string, bool> savedVisibility;
 	};
+
+	inline std::string GroupSettingKey(const std::string& airport, const std::string& id)
+	{
+		// Encode the stable ID, never a translated label, file path or list index.
+		// EuroScope settings cannot contain colons or line breaks.
+		constexpr char hex[] = "0123456789abcdef";
+		std::string key = "AvisoGroup." + airport + ".";
+		for (unsigned char c : id)
+		{
+			key += hex[c >> 4];
+			key += hex[c & 15];
+		}
+		return key;
+	}
+
+	template<class Groups, class Read>
+	void ReadGroupSettings(const Groups& groups, RunwayVisibilityMemory& memory, Read read)
+	{
+		for (const auto& group : groups)
+		{
+			if (memory.manualVisibility.count(group.id) || memory.inputs.count(group.id)) continue;
+			const std::string value = read(group.id);
+			if (value == "0" || value == "1")
+				memory.manualVisibility[group.id] = memory.savedVisibility[group.id] = value == "1";
+		}
+	}
+
+	template<class Write>
+	void SaveGroupSettings(RunwayVisibilityMemory& memory, Write write)
+	{
+		for (const auto& [id, visible] : memory.manualVisibility)
+		{
+			if (memory.inputs.count(id)) continue;
+			const auto previous = memory.savedVisibility.find(id);
+			if (previous != memory.savedVisibility.end() && previous->second == visible) continue;
+			write(id, visible);
+			memory.savedVisibility[id] = visible;
+		}
+	}
 
 	template<typename Groups>
 	void RestoreRunwayVisibilityChoices(Groups& groups, const RunwayVisibilityMemory& memory)

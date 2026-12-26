@@ -1,4 +1,5 @@
 #include "updater/UpdaterCore.hpp"
+#include "shared/PortableConfig.hpp"
 #include "shared/JsonDocument.hpp"
 #include "updater/UpdaterCore.Internal.hpp"
 #include "updater/UpdaterReleaseModel.hpp"
@@ -161,7 +162,7 @@ namespace vsmr::updater::internal
 		{
 			std::string metadataJson;
 			if (!ReadText(
-				packageRoot / L"vSMR_Data" / L"RELEASE-METADATA.json",
+				VsmrPortableConfig::Technical(packageRoot / L"vSMR_Data", L"release_metadata.json", L"RELEASE-METADATA.json"),
 				metadataJson, 256 * 1024))
 			{
 				error = "package_metadata_missing";

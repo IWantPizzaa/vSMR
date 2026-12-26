@@ -28,6 +28,11 @@ $sourceNames = @(
 	"app-interaction-help.js",
     "app-events.js",
     "app-actions.js",
+    "app-preview.js",
+    "app-sources.js",
+    "app-history.js",
+    "app-search.js",
+    "app-tools.js",
     "app.js"
 )
 

@@ -34,6 +34,7 @@ using namespace EuroScopePlugIn;
 struct DatalinkControlState
 {
 	bool connected = false;
+	bool degraded = false;
 	bool remoteSession = false;
 	bool connecting = false;
 	bool pollInProgress = false;
@@ -177,7 +178,7 @@ private:
 	void LoadDatalinkSettings();
 	void ResetDatalinkProfileSource();
 	void PersistDatalinkSettings();
-	static void PrepareDatalinkRuntimeForExit();
+	void PrepareDatalinkRuntimeForExit();
 	bool HandleLanguageFunctionCall(int functionId, const char* itemString, RECT area);
 	bool HandleReleasedFunctionCall(int functionId, POINT point, RECT area);
 	bool HandleHoldingPointFunctionCall(

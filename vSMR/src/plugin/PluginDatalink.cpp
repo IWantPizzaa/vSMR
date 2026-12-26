@@ -52,6 +52,7 @@ std::string DatalinkBaseUrl = VsmrPinede::kDefaultBaseUrl;
 std::string DatalinkStationFrequency;
 
 std::string DatalinkStatusMessage = "Disconnected.";
+VsmrPinede::PollHealth DatalinkPollHealth;
 std::mutex DatalinkControlMutex;
 
 std::vector<std::string> AircraftDemandingClearance;
@@ -243,7 +244,7 @@ bool ActiveProfilesConfigPathClaimed = false;
 		const auto defaultsPath = pluginDirectory / "vSMR_Data" / "default.json";
 		if (std::filesystem::is_regular_file(defaultsPath, ec) && !ec)
 		{
-			const auto userPath = pluginDirectory / "vSMR_Data" / "config.json";
+			const auto userPath = pluginDirectory / "UserData" / "config.json";
 			return std::filesystem::is_regular_file(userPath, ec) && !ec ? userPath : defaultsPath;
 		}
 		ec.clear();

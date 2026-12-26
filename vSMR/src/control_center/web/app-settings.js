@@ -328,7 +328,7 @@
     const pendingActionName = String(updateCenter.pending.action?.action || "");
     const reloadAvisoButton = $("#updateReloadAvisoButton");
     reloadAvisoButton.disabled = !updateCenter.available || pendingAction || busy;
-    reloadAvisoButton.textContent = pendingActionName === "reload_aviso" ? "Queuing..." : "Check / repair files";
+    reloadAvisoButton.textContent = pendingActionName === "reload_aviso" ? "Queuing..." : "Repair / update…";
 
     const retryButton = $("#updateRetryButton");
     retryButton.hidden = !["error", "rate_limited"].includes(status);
@@ -346,7 +346,64 @@
     releaseLink.title = releaseUrl || "No release notes are available";
   }
 
+  function requestConnectionStatus() {
+    if (HOST_MODE && hostAuthoritativeReady && updateViewActive() && !$("#connectionStatus").hidden)
+      postBridge("connection.request");
+  }
+
+  function renderConnectionStatus() {
+    const status = $("#connectionStatus");
+    const text = String(state.settings.connectionStatus || "").trim();
+    status.hidden = !text;
+    if (status.textContent !== text) status.title = status.textContent = text;
+  }
+
+  function renderSettingsTools() {
+    renderTransferButtons();
+    renderConnectionStatus();
+    const settings = state.settings;
+    const external = settings.managedProfiles === false;
+    $("#profileSourceType").textContent = external ? "External file" : "Managed";
+    const restore = $("#configRestoreButton");
+    restore.disabled = external || !settings.configSnapshots?.length;
+    restore.title = external ? "Select the managed profiles before restoring a backup"
+      : restore.disabled ? "No previous configuration backups are available" : "Restore a verified configuration backup";
+    const defaults = $('.settings-recovery-actions [data-action="restore-bundled-defaults"]');
+    defaults.disabled = external;
+    defaults.title = external ? "Switch to the managed configuration first to protect the external file" : "Reset all profiles and the active airport map";
+  }
+
+  function chooseConfigSnapshot() {
+    if (pending.save || hasAutosaveWork() || state.settings.managedProfiles === false) {
+      showToast("Finish saving or revert your edits before restoring a backup.", "error");
+      return;
+    }
+    const list = $("#configSnapshot");
+    list.replaceChildren();
+    for (const snapshot of state.settings.configSnapshots || []) {
+      if (typeof snapshot.id === "string" && snapshot.id)
+        list.add(new Option(snapshot.label || snapshot.id, snapshot.id));
+    }
+    if (list.length) $("#configRestoreDialog").showModal();
+  }
+
+  function restoreConfigSnapshot() {
+    const id = $("#configSnapshot").value;
+    $("#configRestoreDialog").close();
+    if (pending.reload || pending.save || pending.resource || splitAvisoContext || runtimeCommandPending.size ||
+        hasAutosaveWork() || state.settings.managedProfiles === false ||
+        !state.settings.configSnapshots?.some(snapshot => snapshot.id === id)) {
+      showToast("Settings changed. Select the backup again.", "error");
+      return;
+    }
+    pending.reload = postBridge("config.restore", { id, configRevision: state.configRevision });
+    if (!pending.reload) return;
+    armPendingTimeout("reload", pending.reload);
+    updateCommandState();
+  }
+
   function renderSettings() {
+    renderSettingsTools();
     const settings = state.settings;
     $("#settingsProfileFile").value = settings.profileFile;
     $("#settingsAvisoFile").value = settings.avisoFile;
@@ -375,7 +432,7 @@
     renderDataHealthStatus();
   }
 
-  function applySettings({ render = true } = {}) {
+  function applySettings({ render = true, control } = {}) {
     Object.assign(state.settings, {
       profileFile: $("#settingsProfileFile").value,
       avisoFile: $("#settingsAvisoFile").value,
@@ -387,10 +444,12 @@
       highlightArrivalStand: $("#settingsHighlightArrivalStand").checked,
       resetStatusAtStand: $("#settingsResetStatusAtStand").checked
     });
-    state.profiles.forEach(record => {
-      record.data.targets ||= {};
-      record.data.targets.small_icon_boost_resolution_preset = state.settings.resolutionPreset;
-    });
+    if (control?.id === "settingsResolutionPreset") {
+      state.profiles.forEach(record => {
+        record.data.targets ||= {};
+        record.data.targets.small_icon_boost_resolution_preset = state.settings.resolutionPreset;
+      });
+    }
     clearUnappliedEditorSection($("#settingsResolutionPreset"));
     markDirty("Settings updated", ["profiles", "settings"]);
     if (render) renderIcons();

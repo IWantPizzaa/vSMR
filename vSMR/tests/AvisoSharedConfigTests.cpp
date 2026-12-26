@@ -1,6 +1,8 @@
 #include <Windows.h>
 #include "AvisoSharedConfigTests.hpp"
 #include "aviso/AvisoSharedConfig.hpp"
+#include "aviso/AvisoPreferenceSync.hpp"
+#include "aviso/AvisoRunwayVisibility.hpp"
 #include <fstream>
 
 std::vector<std::string> RunAvisoSharedConfigTests(const std::filesystem::path&)
@@ -9,6 +11,28 @@ std::vector<std::string> RunAvisoSharedConfigTests(const std::filesystem::path&)
 	const auto expect = [&](bool value, const std::string& message) {
 		if (!value) failures.push_back("Shared AVISO config: " + message);
 	};
+	{
+		using namespace VsmrAviso;
+		RunwayVisibilityMemory memory;
+		memory.inputs["runway"] = "active";
+		memory.manualVisibility["runway"] = true;
+		memory.manualVisibility["pending"] = false;
+		expect(MergeSavedGroup(memory, "runway", "", "0") == GroupSync::Keep &&
+			MergeSavedGroup(memory, "pending", "", "1") == GroupSync::Keep &&
+			memory.manualVisibility.at("runway") && !memory.manualVisibility.at("pending"),
+			"proxy sync leaves automatic and unsaved groups alone");
+		expect(MergeSavedGroup(memory, "base", "", "0") == GroupSync::Hide &&
+			MergeSavedGroup(memory, "base", "0", "1") == GroupSync::Show &&
+			memory.savedVisibility.at("base") && memory.manualVisibility.at("base"),
+			"another instance changes visibility without a local write");
+		expect(MergeSavedGroup(memory, "base", "1", "") == GroupSync::ReloadDefault &&
+			!memory.manualVisibility.count("base") && !memory.savedVisibility.count("base"),
+			"restoring a version without a manual choice falls back to the map");
+		expect(!RefreshPalette(false, "", "", "", "") && RefreshPalette(false, "", "", "", "global") &&
+			!RefreshPalette(false, "real", "real", "", "global") && RefreshPalette(false, "dark", "", "a", "b") &&
+			!RefreshPalette(true, "", "light", "", "global") && RefreshPalette(false, "", "real", "a", "a"),
+			"proxy sync preserves legacy ASR, pending and portable colors while honoring Apply to all");
+	}
 	const auto directory = std::filesystem::temp_directory_path() /
 		("vsmr-shared-aviso-" + std::to_string(::GetCurrentProcessId()) + "-" + std::to_string(::GetTickCount64()));
 	if (!std::filesystem::create_directory(directory)) return { "Shared AVISO test could not create owned fixture directory" };
@@ -23,6 +47,10 @@ std::vector<std::string> RunAvisoSharedConfigTests(const std::filesystem::path&)
 			"unconfigured legacy install returns empty read-only snapshot");
 		expect(!std::filesystem::exists(directory / "config.json"), "read does not create user configuration");
 		write("default.json", R"({"schema_version":1,"profiles":{"not-copied":{}},"aviso":{"LFPG":{"style":{"a":1,"b":2}}}})");
+		const auto first = VsmrAvisoSharedConfig::Read(directory, true);
+		write("config.json", R"({"schema_version":1,"airports":{"LFPG":{"palette":"real","groups":{"a":true},"profile":"Test"}}})");
+		expect(VsmrAvisoSharedConfig::Read(directory, true).revision == first.revision,
+			"the first manual airport preference does not invalidate an open map editor");
 		write("config.json", R"({"schema_version":1,"aviso":{"LFPG":{"style":{"a":7,"nullable":null}}},"_migration":{"legacy_profiles":true,"legacy_aviso":true}})");
 		write("external-profiles.json", R"([{"name":"Independent"}])");
 		const auto external = VsmrAvisoSharedConfig::Read(directory, true);
@@ -35,6 +63,9 @@ std::vector<std::string> RunAvisoSharedConfigTests(const std::filesystem::path&)
 		}
 		const auto cached = VsmrAvisoSharedConfig::Read(directory);
 		expect(cached.document == external.document && cached.revision == external.revision, "unchanged render reads reuse snapshot");
+		write("config.json", R"({"schema_version":1,"airports":{"LFPG":{"groups":{"manual":false}}},"aviso":{"LFPG":{"style":{"a":7,"nullable":null}}},"_migration":{"legacy_profiles":true,"legacy_aviso":true}})");
+		expect(VsmrAvisoSharedConfig::Read(directory, true).revision == external.revision,
+			"manual group changes do not force a global AVISO reload");
 		write("default.json", R"({"schema_version":1,"runway_group_visibility":{"LFPG":{"arrows":{"airport":"LFPG","runways":["26","27"],"exclude_runways":["08"]},"other":{"enabled":false}}}})");
 		write("config.json", R"({"schema_version":1,"runway_group_visibility":{"LFPG":{"arrows":{"airport":"LFPO","runways":["06"],"exclude_runways":[]}}}})");
 		const auto ruleConfig = VsmrAvisoSharedConfig::Read(directory, true);

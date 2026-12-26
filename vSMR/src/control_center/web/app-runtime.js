@@ -119,8 +119,52 @@
     renderRuntimeMenu();
   }
 
+  function renderSaveState() {
+    const status = $("#saveStatus");
+    if (!status) return;
+    const blocked = state.externalEditConflict || state.settings?.dataHealth?.profilesHealthy === false;
+    const unsaved = hasAutosaveWork();
+    status.textContent = pending.save ? "Saving…" : blocked ? "Reload required"
+      : saveFailed ? "Not saved" : unsaved ? "Unsaved" : hostAuthoritativeReady ? "Saved" : "";
+    status.classList.toggle("save-warning", Boolean(!pending.save && (blocked || saveFailed)));
+  }
+
+  function reportSaveFailure(text) {
+    closeAfterSave = false;
+    saveFailed = true;
+    cancelAutosave();
+    setPersistentStatus(text, "error", [
+      { label: "Retry", action: "retry-save" },
+      { label: "Discard", action: "discard-save" }
+    ], "save");
+    updateCommandState();
+  }
+
+  function continueClose() {
+    if (!closeAfterSave || pending.save || pending.reload || pending.resource ||
+        runtimeCommandPending.size || splitAvisoContext) return;
+    closeAfterSave = false;
+    if (!hasAutosaveWork()) {
+      finalizeControlCenterClose();
+      return;
+    }
+    if (saveFailed || state.externalEditConflict || !stageFocusedEditorValue() ||
+        state.airport !== state.hostAirport || (state.settings?.dataHealth?.profilesHealthy === false && !state.recoveryConfirmed)) {
+      if (window.confirm("Some changes are not saved. Discard them and close?")) {
+        cancelAutosave();
+        finalizeControlCenterClose();
+      }
+      return;
+    }
+    cancelAutosave();
+    if (!state.dirty) { finalizeControlCenterClose(); return; }
+    closeAfterSave = true;
+    if (!startConfigurationSave()) closeAfterSave = false;
+  }
+
   function closeControlCenter() {
-    finalizeControlCenterClose();
+    closeAfterSave = true;
+    continueClose();
   }
 
   function activePresetAirport() {
@@ -344,7 +388,13 @@
   function toggleRuntimeGroup(groupId) {
     const group = avisoGroups().find(item => item.id === groupId);
     if (!group) return;
-	const rollback = captureRuntimeCommandRollback();
+    // The native runtime owns manual visibility. Its authoritative response
+    // provides the new configuration revision and current group visibility.
+    if (hasAutosaveWork() || state.externalEditConflict) {
+      showToast("Finish saving edits before changing group visibility", "error");
+      return;
+    }
+    const rollback = captureRuntimeCommandRollback();
     group.visible = group.visible === false;
     if (group.visible && ["wb-a380", "wb-b748", "wb-b744"].includes(group.id)) {
       for (const other of avisoGroups()) {
@@ -355,7 +405,7 @@
       }
     }
     if (drafts.avisoGroup?.id === group.id) drafts.avisoGroup.data.visible = group.visible;
-    markDirty(`Group ${group.visible ? "shown" : "hidden"}`, ["aviso"]);
+    avisoSnapshots.delete(state.aviso);
 	postRuntimeCommand(
 	  "aviso.group.visibility",
 	  { id: group.id, name: group.name, visible: group.visible },

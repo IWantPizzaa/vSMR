@@ -225,7 +225,7 @@ bool CSMRPlugin::WriteDiagnosticsReport(
 		const std::filesystem::path webUiDirectory =
 			dataDirectory / "vSMR_webUI";
 		std::filesystem::path diagnosticsDirectory =
-			dataDirectory / "Diagnostics";
+			pluginDirectory / "Logs" / "Diagnostics";
 		std::error_code pathError;
 		std::filesystem::create_directories(diagnosticsDirectory, pathError);
 		if (pathError)
@@ -271,7 +271,7 @@ bool CSMRPlugin::WriteDiagnosticsReport(
 		temporary += ".tmp";
 
 		const std::filesystem::path logPath =
-			pluginDirectory / "vsmr.log";
+			pluginDirectory / "Logs" / "vsmr.log";
 		bool logWritable = false;
 		{
 			std::ofstream logProbe(logPath, std::ios::binary | std::ios::app);
@@ -341,6 +341,7 @@ bool CSMRPlugin::WriteDiagnosticsReport(
 			<< singleLine(VsmrCrashReporter::GetReportDirectory()) << "\n";
 		report << "active_airport=" << singleLine(datalink.activeAirport) << "\n";
 		report << "pdc_connected=" << yesNo(datalink.connected) << "\n";
+		report << "pdc_degraded=" << yesNo(datalink.degraded) << "\n";
 		report << "pdc_connecting=" << yesNo(datalink.connecting) << "\n";
 		report << "pdc_polling=" << yesNo(datalink.pollInProgress) << "\n";
 		report << "pdc_handled_by_dman=" << yesNo(datalink.yieldedToDman) << "\n";

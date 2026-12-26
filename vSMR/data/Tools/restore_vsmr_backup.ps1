@@ -5,10 +5,17 @@ param(
     [Parameter(Mandatory = $true)][string]$DestinationDirectory,
     [Parameter(Mandatory = $true)][string]$BackupDirectory,
     [switch]$PreserveLoader,
-    [switch]$RuntimeUpdate
+    [switch]$RuntimeUpdate,
+    [switch]$ValidateOnly
 )
 
 $ErrorActionPreference = "Stop"
+function Resolve-InstalledMetadata([string]$Directory, [string]$Name) {
+    $current = Join-Path $Directory ('System/' + $Name.ToLowerInvariant().Replace('-', '_'))
+    if (Test-Path -LiteralPath $current -PathType Leaf) { return $current }
+    return Join-Path $Directory $Name
+}
+
 function Resolve-NonRootDirectoryPath([string]$Path, [string]$Description) {
     if ([string]::IsNullOrWhiteSpace($Path)) { throw "$Description cannot be empty." }
     $fullPath = [System.IO.Path]::GetFullPath($Path)
@@ -88,7 +95,7 @@ if ((Test-PathEqualOrChild $BackupDirectory $destinationDataPath) -or
 $metadataPath = Join-Path $BackupDirectory "BACKUP-METADATA.json"
 if (-not (Test-Path -LiteralPath $DestinationDirectory -PathType Container)) { throw "Destination does not exist." }
 if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { throw "Backup metadata is missing." }
-$metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+$metadata = [IO.File]::ReadAllText($metadataPath) | ConvertFrom-Json
 $requiredMetadataFields = @('schema_version', 'kind', 'destination', 'had_dll', 'had_data')
 foreach ($field in $requiredMetadataFields) {
     if ($metadata.PSObject.Properties.Name -notcontains $field) {
@@ -123,8 +130,8 @@ $hasBackupInstallationMetadata = $false
 $backupInstallationMetadata = $null
 if ($metadata.had_data) {
     $backupData = Join-Path $BackupDirectory "vSMR_Data"
-    $backupReleaseMetadataPath = Join-Path $backupData "RELEASE-METADATA.json"
-    $backupInstallationMetadataPath = Join-Path $backupData "INSTALLATION.json"
+    $backupReleaseMetadataPath = Resolve-InstalledMetadata $backupData "RELEASE-METADATA.json"
+    $backupInstallationMetadataPath = Resolve-InstalledMetadata $backupData "INSTALLATION.json"
     $backupRuntimePath = Join-Path $backupData "Runtime\vSMR.Runtime.dll"
     $hasBackupReleaseMetadata = Test-Path -LiteralPath $backupReleaseMetadataPath -PathType Leaf
     $hasBackupInstallationMetadata = Test-Path -LiteralPath $backupInstallationMetadataPath -PathType Leaf
@@ -238,6 +245,7 @@ if (-not $preserveTopLevelLoader -and $metadata.had_dll) {
         }
     }
 }
+if ($ValidateOnly) { return }
 $destinationDll = Join-Path $DestinationDirectory "vSMR.dll"
 $destinationData = Join-Path $DestinationDirectory "vSMR_Data"
 $currentDll = Test-Path -LiteralPath $destinationDll -PathType Leaf

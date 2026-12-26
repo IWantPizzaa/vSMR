@@ -1,5 +1,7 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "platform/windows/ResourceIds.h"
+#include "shared/PortableConfig.hpp"
+#include "shared/PortableAssets.hpp"
 #include "bootstrap/RuntimeContext.hpp"
 #include "aviso/AvisoViewportRenderer.hpp"
 #include "radar/RadarScreen.hpp"
@@ -230,12 +232,13 @@ CSMRRadar::CSMRRadar(bool insetsOnly, bool needRadarContent)
 	if (auto* plugin = GetPlugIn())
 		if (const char* savedPlacement = plugin->GetDataFromSettings("KeepAvisoWindowPlacement"))
 			KeepAvisoWindowPlacement = strcmp(savedPlacement, "0") != 0;
-	const auto canonicalConfig = fs::absolute(fs::u8path(DataPath) / "config.json").lexically_normal();
+	const auto canonicalConfig = fs::absolute(VsmrPortableConfig::UserFile(fs::u8path(DataPath))).lexically_normal();
 	const auto selectedConfig = fs::absolute(fs::u8path(CurrentConfig->getConfigPath())).lexically_normal();
 	if (CurrentConfig->isLayeredConfig() && _wcsicmp(canonicalConfig.c_str(), selectedConfig.c_str()) == 0)
 	{
 		std::string migrationError;
-		if (!VsmrAvisoOverrides::MigrateLegacy(*CurrentConfig, fs::u8path(DataPath), migrationError))
+		if (!VsmrAvisoOverrides::MigrateLegacy(*CurrentConfig, fs::u8path(DataPath), migrationError) ||
+			!CurrentConfig->finishPortableMigration(migrationError))
 			Logger::info("Automatic updates remain deferred: " + migrationError);
 	}
 	else
@@ -249,7 +252,8 @@ CSMRRadar::CSMRRadar(bool insetsOnly, bool needRadarContent)
 			CConfig canonical(defaults.u8string(), mapsPath);
 			std::string migrationError;
 			if (!canonical.isConfigHealthy() ||
-				!VsmrAvisoOverrides::MigrateLegacy(canonical, fs::u8path(DataPath), migrationError))
+				!VsmrAvisoOverrides::MigrateLegacy(canonical, fs::u8path(DataPath), migrationError) ||
+				!canonical.finishPortableMigration(migrationError))
 				Logger::info("Canonical settings migration remains pending: " + migrationError);
 		}
 	}
@@ -582,11 +586,17 @@ bool CSMRRadar::SetProfilesConfigPath(
 	if (errorText != nullptr)
 		errorText->clear();
 
-	auto normalizeExistingPath = [](const std::string& value, std::string& result) -> bool
+	auto normalizeExistingPath = [this](const std::string& value, std::string& result) -> bool
 	{
 		result.clear();
 		fs::path normalized;
-		if (!VsmrWindowsPath::TryResolveExistingFile(value, normalized))
+		const auto data = fs::u8path(DataPath);
+		const bool oldName = _stricmp(value.c_str(), (data.parent_path() / "config.json").u8string().c_str()) == 0 ||
+			_stricmp(value.c_str(), (data / "config.json").u8string().c_str()) == 0 ||
+			_stricmp(value.c_str(), (data / "vSMR_Profiles.json").u8string().c_str()) == 0;
+		if (!VsmrWindowsPath::TryResolveExistingFile(
+			oldName && VsmrPortableConfig::Installed(data) ? VsmrPortableConfig::UserFile(data).u8string() : value,
+			normalized, data))
 			return false;
 		result = normalized.u8string();
 		return true;
@@ -703,7 +713,7 @@ bool CSMRRadar::SetProfilesConfigPath(
 			radar->SaveDataToAsr(
 				"ProfilesFile",
 				"Active vSMR profiles file",
-				radar->ConfigPath.c_str());
+				VsmrPortableAssets::StoredUserPath(fs::u8path(radar->DataPath), radar->ConfigPath).c_str());
 		}
 		radar->RequestRefresh();
 	}
@@ -721,7 +731,7 @@ bool CSMRRadar::SetProfilesConfigPath(
 	return true;
 }
 
-bool CSMRRadar::ReloadConfig() {
+bool CSMRRadar::ReloadConfig(bool persistNormalization) {
 	Logger::info("CSMRRadar::ReloadConfig()");
 	std::string activeProfile = CurrentConfig ? CurrentConfig->getActiveProfileName() : "Default";
 	bool reloadSucceeded = true;
@@ -739,7 +749,7 @@ bool CSMRRadar::ReloadConfig() {
 	// alerts into the freshly loaded document would give each radar a divergent
 	// in-memory copy carrying the new revision token, allowing a later unrelated
 	// save to overwrite the authoritative alert state.
-	this->LoadProfile(activeProfile, false);
+	this->LoadProfile(activeProfile, false, persistNormalization);
 	// Force map visibility recomputation on next frame even when zoom level is unchanged.
 	InvalidateAirportPositionCache();
 	InvalidateRunwayGeometryCache();

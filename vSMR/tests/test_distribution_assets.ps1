@@ -30,6 +30,11 @@ foreach ($entry in $mapping.SelectNodes("//*[local-name()='VsmrRenamedData']")) 
     }
 }
 if ($sources.Count -ne 5) { throw 'Expected five compatibility aliases.' }
+foreach ($file in 'config.json', 'profile_templates.json', 'runway_group_visibility.json') {
+    if (Test-Path -LiteralPath (Join-Path $RepositoryRoot "Release/vSMR_Data/$file")) {
+        throw "The runtime build contains a personal or obsolete file: $file"
+    }
+}
 if ((Get-FileHash -LiteralPath (Join-Path $RepositoryRoot 'vSMR/data/profile_templates.json')).Hash -ne
     (Get-FileHash -LiteralPath (Join-Path $RepositoryRoot 'Release/vSMR_Data/vSMR_webUI/defaults/vSMR_Profiles.json')).Hash) {
     throw 'The Control Center legacy defaults alias is stale.'

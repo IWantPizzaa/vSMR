@@ -441,6 +441,17 @@ bool CSMRRadar::SetActiveProfileForEditor(const std::string& name, bool persistT
 		return false;
 	LoadProfile(canonicalName);
 	LoadCustomFont();
+	if (ActiveAirportChosen)
+	{
+		std::string error;
+		if (CurrentConfig->isLayeredConfig() && !CurrentConfig->saveAirportChoices(getActiveAirport(), {}, true, {}, error))
+		{
+			UnsavedProfileAirport = getActiveAirport();
+			ReportUnsavedPreference("Profile", error);
+		}
+		else UnsavedProfileAirport.clear();
+		SaveDataToAsr(("ActiveProfile." + getActiveAirport()).c_str(), "Airport profile", canonicalName.c_str());
+	}
 	SaveActiveProfileToAsr();
 	RequestRefresh();
 	if (VsmrControlCenterDialog != nullptr)

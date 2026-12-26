@@ -114,6 +114,19 @@
 
 .titlebar > span { padding: 0 7px; }
 
+.titlebar .save-status {
+  position: absolute;
+  left: 0;
+  max-width: 38%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  font-size: var(--ui-font-size);
+}
+
+.titlebar .save-warning { color: #ffcb82; }
+
 .title-close {
   position: absolute;
   right: 3px;

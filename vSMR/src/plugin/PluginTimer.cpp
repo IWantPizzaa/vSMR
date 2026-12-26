@@ -22,7 +22,33 @@
 #include "aviso/AvisoSharedConfig.hpp"
 
 #include <atomic>
+#include <set>
 #include <string>
+
+static void SyncOriginalPanel(EuroScopePlugIn::CPlugIn& plugin)
+{
+	using namespace VsmrCdm;
+	auto& OriginalPanel = OriginalPanelPreference();
+	constexpr const char* key = "CdmOriginalPanel";
+	if (!OriginalPanel.initialized) OriginalPanel.Load(plugin.GetDataFromSettings(key));
+	if (!OriginalPanel.restore && !OriginalPanel.pending) return;
+	const auto state = GetInterfaceState();
+	std::optional<bool> visible;
+	if (!state.proxy && state.providerReady && state.panel) visible = state.panel->nativePanel;
+	using Action = PanelPreference::Action;
+	const auto action = OriginalPanel.Observe(visible, state.commandLineBusy, ::GetTickCount64());
+	if (action == Action::Toggle)
+	{
+		// Begin rejects a busy or unavailable input without submitting. Retry
+		// only until accepted, never resend a toggle while awaiting confirmation.
+		std::string error;
+		SubmitCommand(CommandAction::NativePanel, "", error);
+	}
+	else if (action == Action::SaveOn || action == Action::SaveOff)
+		plugin.SaveDataToSettings(key, "CDM original panel visibility", action == Action::SaveOn ? "1" : "0");
+	else if (action == Action::Unconfirmed)
+		plugin.DisplayUserMessage("vSMR", "CDM", "Original panel change unconfirmed. Check CDM.", true, true, true, false, false);
+}
 
 void CSMRPlugin::SynchronizeProxyRuntime()
 {
@@ -48,6 +74,7 @@ void CSMRPlugin::SynchronizeProxyRuntime()
 
 	std::map<std::string, std::string> revisions;
 	std::map<std::string, VsmrAvisoSharedConfig::Snapshot> roots;
+	std::set<std::string> refreshed;
 	for (auto* radar : RadarScreensOpened) {
 		if (!radar || radar->IsShutdownRequested()) continue;
 		const auto* config = radar->GetConfiguration();
@@ -57,27 +84,21 @@ void CSMRPlugin::SynchronizeProxyRuntime()
 		if (!revisions.count(path)) revisions[path] = config->getPersistedConfigRevision();
 		const auto& revision = revisions[path];
 		const bool configChanged = !revision.empty() && revision != config->getConfigRevision();
-		if (!roots.count(dataPath)) roots.emplace(dataPath,
-			VsmrAvisoSharedConfig::Read(std::filesystem::u8path(dataPath)));
+		// A second EuroScope can commit before the normal 500 ms polling interval.
+		const bool refresh = configChanged && refreshed.insert(dataPath).second;
+		if (refresh || !roots.count(dataPath))
+			roots[dataPath] = VsmrAvisoSharedConfig::Read(std::filesystem::u8path(dataPath), refresh);
 		const auto& shared = roots.at(dataPath);
+		if (!shared.error.empty()) continue;
 		const auto previous = ProxyRootRevisions.find(dataPath);
 		const bool rootChanged = shared.error.empty() && previous != ProxyRootRevisions.end() && previous->second != shared.revision;
 		const auto failed = ProxyFailedConfigRevisions.find(path);
 		if ((!configChanged && !rootChanged) || (failed != ProxyFailedConfigRevisions.end() && failed->second == revision)) continue;
-		if (!radar->ReloadConfig()) {
+		if (!radar->ReloadProxyConfig(configChanged)) {
 			if (!config->isConfigHealthy()) ProxyFailedConfigRevisions[path] = revision;
 			continue;
 		}
 		ProxyFailedConfigRevisions.erase(path);
-		const auto global = radar->GetGlobalAvisoPalette();
-		const char* savedPalette = radar->GetDataFromAsr("AvisoColorPalette");
-		const char* savedGeneration = radar->GetDataFromAsr("AvisoAppearanceGeneration");
-		const std::string generation = savedGeneration ? savedGeneration : "";
-		// A live config reload may initialize an unconfigured screen, but must
-		// never replace a palette the controller already selected in its ASR.
-		if ((savedPalette == nullptr || savedPalette[0] == '\0') &&
-			!global.first.empty() && generation != global.second)
-			radar->SetAvisoColorPalette(global.first, true);
 	}
 	for (const auto& root : roots) if (root.second.error.empty()) ProxyRootRevisions[root.first] = root.second.revision;
 }
@@ -279,10 +300,13 @@ void CSMRPlugin::OnTimerImpl(int Counter)
 	if (const auto warning = VsmrVsid::TakeTaxiWarning(); !warning.empty())
 		DisplayUserMessage("vSMR", "vSID", warning.c_str(), true, true, true, false, false);
 	const bool cdmChanged = VsmrCdm::Poll(bridgeTick);
+	if (const auto warning = VsmrCdm::TakeMasterWarning(); !warning.empty())
+		DisplayUserMessage("vSMR", "CDM", warning.c_str(), true, true, true, false, false);
 	const bool rampAgentChanged = VsmrRampAgent::Poll(bridgeTick);
 	// read by the PDC cycle below
 	VsmrDman::Poll(bridgeTick);
 	VsmrPluginBridge::EndTick(*this);
+	SyncOriginalPanel(*this);
 	UpdateArrivalsAtStands();
 	if (vsidChanged || cdmChanged || rampAgentChanged)
 		FlightDataRefreshPending.store(true, std::memory_order_release);

@@ -3,6 +3,7 @@
 #include "updater/UpdaterCore.Internal.hpp"
 #include "updater/UpdaterVerification.hpp"
 #include "shared/JsonDocument.hpp"
+#include "shared/PortableConfig.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,11 +26,28 @@ namespace vsmr::updater::files
         {
             std::string json;
             rapidjson::Document config;
-            if (!ReadText(options.dataRoot / L"config.json", json, 16ULL * 1024 * 1024)) return false;
+            const auto user = VsmrPortableConfig::UserFile(options.dataRoot);
+            std::error_code ec;
+            const bool portable = fs::exists(user, ec);
+            if (ec || !ReadText(portable ? user : VsmrPortableConfig::OldFile(options.dataRoot), json, 16ULL * 1024 * 1024)) return false;
+            if (portable)
+            {
+                VsmrJson::ParseDocument(config, json);
+                if (config.HasParseError() || !config.IsObject()) return false;
+                for (const auto* key : { "profiles", "metadata", "hidden_profiles", "airports", "aviso", "aviso_display_defaults" })
+                    if (config.HasMember(key) && !config[key].IsObject()) return false;
+                if (!ReadText(VsmrPortableConfig::StateFile(options.dataRoot), json, 16ULL * 1024 * 1024)) return false;
+            }
             VsmrJson::ParseDocument(config, json);
             if (config.HasParseError() || !config.IsObject() || !config.HasMember("_migration") || !config["_migration"].IsObject()) return false;
             const auto& migration = config["_migration"];
-            return internal::JsonBool(migration, "legacy_profiles", false) && internal::JsonBool(migration, "legacy_aviso", false);
+            if (!internal::JsonBool(migration, "legacy_profiles", false) || !internal::JsonBool(migration, "legacy_aviso", false)) return false;
+            if (portable)
+            {
+                if (!internal::JsonBool(migration, "portable", false)) return false;
+                VsmrPortableConfig::RetireOldConfig(options.dataRoot);
+            }
+            return true;
         }
 
         void CaptureGeneration(StartupResult& result, const StartupOptions& options)
@@ -197,7 +215,7 @@ namespace vsmr::updater::files
                 {
                     const bool started = context.options.testFeedDirectory.empty() && StartHelper(context.options);
                     return Result(context, StartupStatus::Deferred, started ? "" : "apply_helper_unavailable",
-                        started ? L"The verified update will be applied after EuroScope closes." : L"The verified update is pending; its offline helper could not start.");
+                        started ? L"Close all EuroScope sessions to finish updating the loader. The new version will run on the next launch." : L"The verified update is pending; its offline helper could not start.");
                 }
                 internal::Report(context, ProgressStage::Installing, -1, L"Installing verified vSMR files...");
                 if (Apply(tx, error)) return Activated(context, tx);
@@ -274,7 +292,7 @@ namespace vsmr::updater::files
         if (HasTransaction(options.installRoot)) return Recover(context);
         if (!MigrationReady(options))
             return Result(context, StartupStatus::Deferred, "configuration_migration_pending", L"User settings must be imported before updating defaults; vSMR will retry on the next startup.");
-        const auto config = internal::LoadConfig(context.storageRoot / L"config.json", options.defaultChannel);
+        const auto config = internal::LoadConfig(context.settingsPath, options.defaultChannel);
         const auto action = internal::ConsumeAction(context.storageRoot);
         const bool force = action.valid && (action.action == "check_now" || action.action == "retry_update" || action.action == "reload_aviso");
         const bool explicitInstall = action.valid && (action.action == "retry_update" || action.action == "reload_aviso");

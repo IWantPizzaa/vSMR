@@ -1,6 +1,8 @@
 #include "PluginBridgeTests.hpp"
 
 #include "integrations/DatalinkBridgeData.hpp"
+#include "integrations/CdmInterfaceData.hpp"
+#include "integrations/VsidBridgeData.hpp"
 #include "integrations/PluginBridgeReads.hpp"
 #include "integrations/RampAgentBridgeData.hpp"
 
@@ -417,6 +419,44 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures);
 std::vector<std::string> RunPluginBridgeTests()
 {
 	std::vector<std::string> failures;
+	using Panel = VsmrCdm::PanelPreference;
+	using Result = Panel::Action;
+	for (bool on : { false, true })
+	{
+		Panel choice;
+		choice.Load(on ? "1" : "0");
+		Check(choice.Observe(std::nullopt, false, 1) == Result::None &&
+			choice.Observe(!on, true, 2) == Result::None &&
+			choice.Observe(!on, false, 3) == Result::Toggle, "CDM waits for a ready, idle primary panel", failures);
+		choice.Submitted(on, 4);
+		Check(choice.Observe(!on, false, 5) == Result::None &&
+			choice.Observe(on, false, 6) == (on ? Result::SaveOn : Result::SaveOff) &&
+			choice.Observe(!on, false, 7) == Result::None, "CDM persists confirmed visibility exactly once", failures);
+		Panel restart;
+		restart.Load(on ? "1" : "0");
+		Check(restart.Observe(on, false, 8) == Result::None && restart.Observe(!on, false, 9) == Result::None,
+			"CDM leaves matching startup and later external changes alone", failures);
+	}
+	Panel freshPanel;
+	freshPanel.Load(nullptr);
+	Check(freshPanel.Observe(true, false, 10) == Result::None, "No preference leaves CDM untouched", failures);
+	freshPanel.Submitted(false, 11);
+	Check(freshPanel.Observe(true, false, 15011) == Result::Unconfirmed &&
+		freshPanel.Observe(false, false, 15012) == Result::None, "Unconfirmed CDM toggle never overwrites preferences", failures);
+	using Change = VsmrCdm::MasterChange;
+	const Change master{ true, 1000 }, slave{ false, 1000 };
+	Check(master.Observe(false, 15999) == Change::Result::Waiting &&
+		master.Observe(false, 16000) == Change::Result::TimedOut &&
+		master.Observe(true, 16000) == Change::Result::Applied &&
+		slave.Observe(std::nullopt, 16001) == Change::Result::TimedOut &&
+		slave.Observe(false, 1500) == Change::Result::Applied,
+		"CDM distinguishes a confirmed Master/Slave change from a missing response", failures);
+	using Taxi = VsmrVsid::TaxiConfirmation;
+	const Taxi taxi{ VsmrVsid::LfpgTaxiMode::GroundCrossing, 1000 };
+	Check(taxi.Observe(std::nullopt, 5999) == Taxi::Result::Waiting &&
+		taxi.Observe(VsmrVsid::LfpgTaxiMode::MinimumTaxiing, 6000) == Taxi::Result::TimedOut &&
+		taxi.Observe(VsmrVsid::LfpgTaxiMode::GroundCrossing, 6000) == Taxi::Result::Applied,
+		"vSID live mode at the deadline takes precedence over timeout", failures);
 	const ESB_Api_v1 api = MakeFakeBridge();
 	TestProviderBinding(api, failures);
 	TestReads(api, failures);

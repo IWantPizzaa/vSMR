@@ -1,6 +1,7 @@
 #pragma once
 #include "tags/TagTokenValues.hpp"
 #include "aviso/AvisoRunwayVisibility.hpp"
+#include "aviso/AvisoPaletteGeometry.hpp"
 #include <EuroScopePlugIn.h>
 #include <string>
 #include <vector>
@@ -105,7 +106,8 @@ public:
 		const char* radar = "main",
 		const char* inset = nullptr) const noexcept;
 
-	bool ReloadConfig();
+	bool ReloadConfig(bool persistNormalization = true);
+	bool ReloadProxyConfig(bool reloadProfiles);
 	bool HasClockSensitiveTagRules() const;
 	bool SetProfilesConfigPath(
 		const std::string& path,
@@ -125,6 +127,7 @@ private:
 	// other consumer while avoiding public container accessors.
 	friend class CInsetWindow;
 	friend class VsmrControlCenterBridge;
+	friend struct VsmrControlCenterSources;
 	friend class VsmrControlCenterBridgeImpl;
 	friend struct AvisoViewportState;
 	friend struct VsmrRadarInteractionAccess;
@@ -169,6 +172,10 @@ private:
 	mutable std::string AvisoGeoJsonResolvedDllPath;
 	mutable std::string AvisoGeoJsonResolvedPath;
 	std::unordered_map<std::string, std::string> AvisoGeoJsonOverridePaths;
+	// Explicit automatic / bundled selections suspend the manual path without losing it.
+	std::unordered_map<std::string, std::string> AvisoGeoJsonSourceModes;
+	std::string ManualAvisoSource(const std::string& airport) const;
+	std::string AvisoSourceMode(const std::string& airport) const;
 	// A newer vSMR may own these airport-scoped ASR records.  Keep them
 	// untouched instead of silently replacing them with this build's schema.
 	std::unordered_set<std::string> UnsupportedInsetAsrStateAirports;
@@ -290,6 +297,9 @@ private:
 	bool UiUseDayColorTheme = false;
 	std::string AvisoColorPalette = "light";
 	std::string AvisoPreferredColorPalette = "light";
+	mutable VsmrAviso::PaletteCache AvisoPalettes;
+	std::string AvisoAppliedPaletteGeneration;
+	std::string UnsavedPaletteAirport, UnsavedProfileAirport;
 	std::map<std::string, std::string> AvisoPaletteByAirport;
 	COLORREF AvisoDarkBackgroundColor = RGB(67, 74, 79);
 	COLORREF AvisoLightBackgroundColor = RGB(67, 74, 79);
@@ -587,13 +597,19 @@ public:
 		rapidjson::Document& document, std::string& error) const;
 	std::string GetAvisoDefaultSource(const std::string& path, std::string& error) const;
 	std::string GetAvisoOverridesRevision(bool forceRefresh = false) const;
-	void SetAvisoGeoJsonOverrideForAirport(const std::string& airport, const std::string& path);
+	void SetAvisoGeoJsonOverrideForAirport(const std::string& airport, const std::string& path,
+		const std::string& mode = {});
 	bool EnsureAvisoGeoJsonLoaded(
 		const std::string& path,
 		bool retainPreviousOnFailure = true);
 	bool ForceReloadAvisoGeoJson();
 	std::vector<AvisoGroup> GetAvisoGroups(bool includeOtherPalettes = false) const;
-	void ClearAvisoGroupVisibilityChoices();
+	void SaveAvisoGroupChoices();
+	void ResetAirportPreferenceCache();
+	void ReportUnsavedPreference(const char* setting, const std::string& reason);
+	void ApplyGlobalAvisoPalette(const std::string& palette);
+	void RestoreAirportPalette(bool includeLegacy);
+	bool LoadAvisoGeoJsonSource(const std::string& path, bool retainPreviousOnFailure);
 	std::shared_ptr<const std::unordered_map<std::string, bool>> GetAvisoGroupVisibilitySnapshot(
 		unsigned long long* outGeneration = nullptr) const;
 	bool GetAvisoRenderSnapshots(

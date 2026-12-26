@@ -11,6 +11,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include "shared/PortableRuntimeStorage.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,7 +25,7 @@
 namespace VsmrCrashSupport
 {
 	constexpr std::uintmax_t kDefaultRetentionBytes = 256ULL * 1024ULL * 1024ULL;
-	constexpr std::size_t kDefaultRetentionGroups = 10U;
+	constexpr std::size_t kDefaultRetentionGroups = 3U;
 
 	struct RetentionResult
 	{
@@ -125,25 +126,6 @@ namespace VsmrCrashSupport
 		return false;
 	}
 
-	inline std::filesystem::path LocalAppDataReportDirectory()
-	{
-		std::vector<wchar_t> buffer(512U);
-		for (;;)
-		{
-			const DWORD required = ::GetEnvironmentVariableW(
-				L"LOCALAPPDATA",
-				buffer.data(),
-				static_cast<DWORD>(buffer.size()));
-			if (required == 0)
-				return {};
-			if (required < buffer.size())
-				return std::filesystem::path(buffer.data()) / L"vSMR" / L"CrashReports";
-			if (required > 32768U)
-				return {};
-			buffer.resize(static_cast<std::size_t>(required) + 1U);
-		}
-	}
-
 	inline std::filesystem::path TemporaryReportDirectory()
 	{
 		std::vector<wchar_t> buffer(512U);
@@ -183,9 +165,8 @@ namespace VsmrCrashSupport
 		const std::filesystem::path& moduleDirectory,
 		std::size_t* selectedIndex = nullptr)
 	{
-		const std::array<std::filesystem::path, 3> candidates = {
-			LocalAppDataReportDirectory(),
-			moduleDirectory / L"vSMR_Data" / L"CrashReports",
+		const std::array<std::filesystem::path, 2> candidates = {
+			moduleDirectory.is_absolute() ? moduleDirectory / L"Logs" / L"CrashReports" : std::filesystem::path{},
 			TemporaryReportDirectory()
 		};
 		return SelectFirstWritableDirectory(candidates, selectedIndex);
@@ -216,6 +197,27 @@ namespace VsmrCrashSupport
 		return false;
 	}
 
+	inline void ImportLegacyReports(const std::filesystem::path& root, const std::filesystem::path& destination)
+	{
+		namespace fs = std::filesystem;
+		const auto data = root / L"vSMR_Data";
+		const auto old = data / L"CrashReports";
+		if (!root.is_absolute() || destination != root / L"Logs" / L"CrashReports" ||
+			!VsmrPortable::IsOrdinaryDirectory(data) || !VsmrPortable::IsOrdinaryDirectory(old) ||
+			!VsmrPortable::IsOrdinaryDirectory(destination.parent_path()) ||
+			!VsmrPortable::IsOrdinaryDirectory(destination))
+			return;
+		std::error_code ec;
+		for (fs::directory_iterator it(old, ec), end; !ec && it != end; it.increment(ec))
+		{
+			std::wstring name;
+			bool temporary = false;
+			if (IsCrashArtifact(it->path(), name, temporary) && !temporary && VsmrPortable::IsOrdinaryFile(it->path()))
+				::MoveFileExW(it->path().c_str(), (destination / it->path().filename()).c_str(), MOVEFILE_WRITE_THROUGH);
+		}
+		::RemoveDirectoryW(old.c_str()); // Only succeeds when no other files remain.
+	}
+
 	inline RetentionResult ApplyRetention(
 		const std::filesystem::path& directory,
 		std::size_t maximumGroups = kDefaultRetentionGroups,
@@ -230,7 +232,8 @@ namespace VsmrCrashSupport
 
 		RetentionResult result;
 		const std::wstring nativeDirectory = MakeNativePath(directory);
-		if (nativeDirectory.empty())
+		if (nativeDirectory.empty() || !VsmrPortable::IsOrdinaryDirectory(directory.parent_path()) ||
+			!VsmrPortable::IsOrdinaryDirectory(directory))
 			return result;
 
 		std::error_code error;

@@ -15,3 +15,6 @@ settings.css
 runtime-menu.css
 dialogs.css
 responsive-polish.css
+preview.css
+sources.css
+history-search.css

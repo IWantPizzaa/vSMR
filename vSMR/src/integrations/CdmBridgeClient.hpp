@@ -25,6 +25,8 @@ namespace VsmrCdm
 	};
 
 	bool Poll(const VsmrPluginBridge::Tick& tick);
+	PanelPreference& OriginalPanelPreference() noexcept;
+	std::string TakeMasterWarning();
 	InterfaceState GetInterfaceState();
 	void SetUiRefreshCallback(void (*callback)()) noexcept;
 	bool SubmitCommand(CommandAction action, const std::string& airport, std::string& error);

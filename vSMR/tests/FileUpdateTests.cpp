@@ -1,10 +1,12 @@
 #include "FileUpdateTests.hpp"
+#include "plugin/PluginMetadata.hpp"
 #include "updater/FileUpdater.hpp"
 #include "updater/GroundLayoutAviso.hpp"
 #include "updater/FileUpdateTransaction.hpp"
 #include "updater/UpdaterCore.Internal.hpp"
 #include "updater/UpdaterVerification.hpp"
 #include "updater/UpdaterUrlPolicy.hpp"
+#include <chrono>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -96,11 +98,11 @@ namespace
             return value;
         }
 
-        void MakeManifest()
+        void MakeManifest(const std::string& minimum = "1.3.0", const std::string& target = "2.0.0")
         {
             std::ostringstream json;
-            json << R"({"schema":1,"version":"2.0.0","content_commit":")" << std::string(40, 'a') <<
-                R"(","minimum_loader_version":"1.3.0","runtime_abi":1,"files":{)";
+            json << R"({"schema":1,"version":")" << target << R"(","content_commit":")" << std::string(40, 'a') <<
+                R"(","minimum_loader_version":")" << minimum << R"(","runtime_abi":1,"files":{)";
             bool first = true;
             for (const auto& path : paths)
             {
@@ -140,7 +142,7 @@ namespace
     };
 }
 
-std::vector<std::string> RunFileUpdateTests()
+std::vector<std::string> RunFileUpdateTests(const fs::path& repositoryRoot)
 {
     std::vector<std::string> failures;
     const auto check = [&](bool condition, const std::string& label) { if (!condition) failures.push_back("file updater: " + label); };
@@ -199,6 +201,27 @@ std::vector<std::string> RunFileUpdateTests()
             Fixture::Put(remote / L"current.txt", commit);
             check(up::ground_layout_aviso::ActiveDirectory(f.options.dataRoot) ==
                 remote / commit / L"GeoJSON", "complete remote snapshot becomes the default directory");
+            const auto portable = f.options.installRoot / L"Cache/AVISO";
+            const std::string previous(40, 'b'), stale(40, 'c'), custom(40, 'd');
+            const auto now = fs::file_time_type::clock::now();
+            for (const auto& id : {commit, previous, stale, custom})
+            {
+                const auto marker = remote / id / L"snapshot-ready.txt";
+                Fixture::Put(remote / id / L"GeoJSON/LFPG.geojson", id);
+                Fixture::Put(marker, id);
+                fs::last_write_time(marker, now + std::chrono::hours(id == previous ? 4 : 2));
+            }
+            Fixture::Put(remote / custom / L"GeoJSON/notes.txt", "keep");
+            up::ground_layout_aviso::PrepareCache(f.options.dataRoot);
+            check(up::ground_layout_aviso::ActiveDirectory(f.options.dataRoot) == portable / commit / L"GeoJSON" &&
+                Fixture::Get(portable / commit / L"GeoJSON/LFPG.geojson") == commit,
+                "portable cache migration preserves the active AVISO offline");
+            check(fs::exists(portable / previous) && !fs::exists(portable / stale) &&
+                Fixture::Get(portable / custom / L"GeoJSON/notes.txt") == "keep",
+                "snapshot retention protects the previous version and unexpected user files");
+            up::ground_layout_aviso::PrepareCache(f.options.dataRoot);
+            check(fs::exists(portable / previous) && fs::exists(portable / commit),
+                "cache maintenance is idempotent");
         }
         {
             Fixture f;
@@ -274,6 +297,33 @@ std::vector<std::string> RunFileUpdateTests()
         }
         {
             Fixture f;
+            const auto portable = f.options.installRoot / L"UserData/config.json";
+            Fixture::Put(portable, "{broken");
+            check(up::PrepareUpdateBeforeRuntimeLoad(f.options).errorCode == "configuration_migration_pending" &&
+                Fixture::Get(portable) == "{broken", "portable errors never fall through to a stale legacy migration flag");
+            Fixture::Put(f.options.dataRoot / L"System/migration.json", R"({"_migration":{"legacy_profiles":true,"legacy_aviso":true}})");
+            Fixture::Put(portable, "{}");
+            check(up::PrepareUpdateBeforeRuntimeLoad(f.options).errorCode == "configuration_migration_pending" &&
+                !fu::HasTransaction(f.options.installRoot) && Fixture::Get(f.options.dataRoot / L"config.json") == Config,
+                "partial portable import leaves old overrides in place and cannot replace defaults");
+            Fixture::Put(f.options.dataRoot / L"System/migration.json", R"({"_migration":{"legacy_profiles":true,"legacy_aviso":true,"portable":true}})");
+            Fixture::Put(portable, R"({"profiles":false})");
+            check(up::PrepareUpdateBeforeRuntimeLoad(f.options).errorCode == "configuration_migration_pending" &&
+                Fixture::Get(f.options.dataRoot / L"config.json") == Config, "invalid preferences cannot retire the previous config");
+            const std::string settings = R"({"profiles":{"personal":{"name":"Mine"}}})";
+            Fixture::Put(portable, settings);
+            const auto result = up::PrepareUpdateBeforeRuntimeLoad(f.options);
+            check(result.status == up::StartupStatus::Updated && Fixture::Get(portable) == settings &&
+                Fixture::Get(f.options.installRoot / L"Backups/Legacy/config.json") == Config &&
+                !fs::exists(f.options.dataRoot / L"config.json"),
+                "first load updates with portable preferences and archives old settings intact");
+            check(up::ConfirmRuntimeHealthy(result), "portable first load confirmed healthy");
+            const auto again = up::PrepareUpdateBeforeRuntimeLoad(f.options);
+            check(again.status == up::StartupStatus::Current && Fixture::Get(portable) == settings,
+                "portable installation no longer requires a legacy placeholder");
+        }
+        {
+            Fixture f;
             Fixture::Put(f.options.testFeedDirectory / L"payload/vSMR_Data/default.json", R"({"schema_version":1,"profiles":{}})");
             f.MakeManifest(); // Hash is valid; semantic defaults are not.
             const auto result = up::PrepareUpdateBeforeRuntimeLoad(f.options);
@@ -344,6 +394,39 @@ std::vector<std::string> RunFileUpdateTests()
             check(up::RollbackPreparedUpdate(f.options, result, &restored, &error) && restored == f.options.canonicalRuntimePath, "public rollback restores failed runtime generation");
             check(Fixture::Get(f.options.dataRoot / L"version.json") == OldManifest && Fixture::Get(f.options.dataRoot / L"config.json") == Config, "runtime failure preserves config and restores manifest");
         }
+        // Exercise the real compiled PE version resources without loading the
+        // DLLs. Standalone native test builds need not build the plug-in first.
+        const auto release = repositoryRoot / L"Release";
+        if (fs::exists(release / L"vSMR.dll") && fs::exists(release / L"vSMR_Data/Runtime/vSMR.Runtime.dll"))
+        {
+            Fixture f;
+            const std::string targetVersion = VsmrPluginVersion + 1; // omit the tag's leading 'v'
+            f.options.currentVersion = "2.0.8";
+            f.MakeManifest("1.4.0", targetVersion);
+            const auto incomplete = up::PrepareUpdateBeforeRuntimeLoad(f.options);
+            check(incomplete.errorCode == "loader_incompatible" && !fu::HasTransaction(f.options.installRoot),
+                "2.0.8 cannot install a portable runtime without a compatible replacement loader");
+            for (const auto* path : { L"vSMR.dll", L"vSMR_Data/Runtime/vSMR.Runtime.dll" })
+                fs::copy_file(release / path, f.options.testFeedDirectory / L"payload" / path, fs::copy_options::overwrite_existing);
+            f.MakeManifest("1.4.0", targetVersion);
+            const auto prepared = up::PrepareUpdateBeforeRuntimeLoad(f.options);
+            fu::Transaction tx;
+            std::string error;
+            check(prepared.status == up::StartupStatus::Deferred && fu::LoadTransaction(f.options.installRoot, tx, error) &&
+                tx.phase == "ready" && Fixture::Get(f.options.canonicalRuntimePath) == Dll('R') &&
+                Fixture::Get(f.options.loaderPath) == Dll('L'), "compiled loader and runtime are staged as one generation");
+            if (tx.phase == "ready")
+            {
+                check(fu::Apply(tx, error), "install the compiled portable loader after session exit");
+                f.options.loaderVersion = "1.4.0";
+                f.options.currentVersion = targetVersion;
+                const auto next = up::PrepareUpdateBeforeRuntimeLoad(f.options);
+                check(next.status == up::StartupStatus::Updated && next.selectedVersion == targetVersion &&
+                    fu::ValidatePreparedGeneration(f.options, next) && up::ConfirmRuntimeHealthy(next) &&
+                    Fixture::Get(f.options.dataRoot / L"config.json") == Config && !fu::HasTransaction(f.options.installRoot),
+                    "current runtime activates a verified generation, clears the journal and preserves 2.0.8 settings");
+            }
+        }
         {
             Fixture f;
             Fixture::Put(f.options.testFeedDirectory / L"payload/vSMR.dll", Dll('N'));
@@ -353,6 +436,12 @@ std::vector<std::string> RunFileUpdateTests()
             std::string error;
             check(result.status == up::StartupStatus::Deferred && fu::LoadTransaction(f.options.installRoot, tx, error) && tx.phase == "ready", "loader change defers entire transaction to offline helper");
             check(Fixture::Get(f.options.dataRoot / L"version.json") == OldManifest && Fixture::Get(f.options.dataRoot / L"default.json") == OldDefaults, "pending DLL never leaves partially updated assets");
+            check(fu::Apply(tx, error) && Fixture::Get(f.options.loaderPath) == Dll('N') &&
+                Fixture::Get(f.options.dataRoot / L"config.json") == Config, "offline helper installs the loader without modifying user settings");
+            f.options.loaderVersion = "1.4.0";
+            const auto activated = up::PrepareUpdateBeforeRuntimeLoad(f.options);
+            check(activated.status == up::StartupStatus::Updated && up::ConfirmRuntimeHealthy(activated) &&
+                Fixture::Get(f.options.dataRoot / L"default.json") == NewDefaults, "new loader confirms the whole generation on reopen");
         }
         {
             Fixture f;

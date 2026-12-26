@@ -892,6 +892,9 @@
   // made while it is in flight remain in `state` and are sent by the next
   // queue pass; a save acknowledgement never replaces the live model.
   let saveInFlight = null;
+  let closeAfterSave = false;
+  let saveFailed = false;
+  const avisoSnapshots = new WeakMap();
   let autosaveTimer = 0;
   let autosaveQueued = false;
   const editorClipboard = { tag: "", color: "" };
@@ -1108,6 +1111,7 @@
       expiredRequestIds.add(requestId);
       while (expiredRequestIds.size > 32)
         expiredRequestIds.delete(expiredRequestIds.values().next().value);
+      closeAfterSave = false;
       state.externalEditConflict = true;
 	  clearSplitAvisoContext(requestId);
       updateCommandState();
@@ -1121,19 +1125,35 @@
     return JSON.stringify(value ?? null);
   }
 
-  function captureEditorSnapshot() {
+  // Geometry is immutable during profile or settings changes. A new map gets
+  // a new cache entry, and every in-place AVISO edit invalidates its entry.
+  function avisoSnapshot() {
+    if (!avisoSnapshots.has(state.aviso))
+      avisoSnapshots.set(state.aviso, snapshotChunk(state.aviso));
+    return avisoSnapshots.get(state.aviso);
+  }
+
+  function editorSettings() {
     const persistedSettings = clone(state.settings);
     delete persistedSettings.profileFile;
     delete persistedSettings.avisoFile;
+    delete persistedSettings.avisoSource;
+    delete persistedSettings.aliasFile;
     delete persistedSettings.dataHealth;
+    delete persistedSettings.configSnapshots;
+    delete persistedSettings.connectionStatus;
+    delete persistedSettings.managedProfiles;
+    return persistedSettings;
+  }
+
+  function captureEditorSnapshot() {
     const values = {
       profiles: state.profiles,
       metadata: state.metadata,
       profileExtras: state.profileExtras,
-      aviso: state.aviso,
-      settings: persistedSettings
+      settings: editorSettings()
     };
-    const snapshot = {};
+    const snapshot = { aviso: avisoSnapshot() };
     Object.entries(values).forEach(([key, value]) => {
       snapshot[key] = snapshotChunk(value);
     });
@@ -1149,7 +1169,7 @@
   function resourceHasUnsavedChanges(resource) {
     if (!savedSnapshot) return Boolean(state.dirty);
     if (resource === "aviso")
-      return snapshotChunk(state.aviso) !== savedSnapshot.aviso;
+      return avisoSnapshot() !== savedSnapshot.aviso;
     if (resource === "profiles") {
       const current = captureEditorSnapshot();
       return ["profiles", "metadata", "profileExtras", "settings"]
@@ -1240,6 +1260,9 @@
       reloadButton.title = pending.reload ? "Reverting…" : "Revert to saved configuration";
     }
     updateWorkspaceInterlock();
+    renderSaveState();
+    updateHistoryButtons();
+    if (closeAfterSave) queueMicrotask(continueClose);
   }
 
   function setHostAuthoritativeReady(ready) {
@@ -1259,6 +1282,7 @@
 
   function resetSavedSnapshot() {
     savedSnapshot = captureEditorSnapshot();
+    resetEditorHistory();
     updateDirtyState();
   }
 
@@ -1378,7 +1402,9 @@
     document.documentElement.dataset.status = type || "ready";
     if (type === "error") setPersistentStatus(message, "error", [], "native");
   }
-  function markDirty(message = "Saving automatically…") {
+  function markDirty(message = "Saving automatically…", sections = []) {
+    if (sections.includes("aviso")) avisoSnapshots.delete(state.aviso);
+    recordEditorChange(message, sections);
     state.dirty = true;
     updateCommandState();
     if (message) setStatus(message, "info");
@@ -1392,6 +1418,8 @@
     });
     savedSnapshot = captureEditorSnapshot();
     state.dirty = false;
+    saveFailed = false;
+    if (persistentStatusState?.origin === "save") setPersistentStatus("", "", [], "save");
     state.recoveryConfirmed = false;
     state.avisoRecoveryConfirmed = false;
     state.externalEditConflict = false;
@@ -1440,6 +1468,7 @@
 	  return false;
 	}
     state.activeProfileId = profileId;
+    resetEditorHistory();
     state.ui.managedProfileId = profileId;
     const profile = activeProfile();
     const colors = collectProfileColors(profile);
@@ -1500,6 +1529,7 @@
     state.runtime = rollback.runtime;
     Object.keys(drafts).forEach(key => { drafts[key] = rollback.drafts?.[key] ?? null; });
     savedSnapshot = rollback.savedSnapshot;
+    resetEditorHistory();
     state.dirty = rollback.dirty;
     unappliedEditorSections.clear();
     (rollback.unappliedEditorSections || []).forEach(key => unappliedEditorSections.add(String(key)));
@@ -1531,6 +1561,7 @@
       runtimeCommandPending.delete(requestId);
       restoreRuntimeCommandRollback(pendingCommand.rollback);
       expiredRequestIds.add(requestId);
+      closeAfterSave = false;
       state.externalEditConflict = true;
 	  clearSplitAvisoContext(requestId);
       setStatus("The runtime change was not confirmed and has been reverted.", "error");
@@ -1703,8 +1734,52 @@
     renderRuntimeMenu();
   }
 
+  function renderSaveState() {
+    const status = $("#saveStatus");
+    if (!status) return;
+    const blocked = state.externalEditConflict || state.settings?.dataHealth?.profilesHealthy === false;
+    const unsaved = hasAutosaveWork();
+    status.textContent = pending.save ? "Saving…" : blocked ? "Reload required"
+      : saveFailed ? "Not saved" : unsaved ? "Unsaved" : hostAuthoritativeReady ? "Saved" : "";
+    status.classList.toggle("save-warning", Boolean(!pending.save && (blocked || saveFailed)));
+  }
+
+  function reportSaveFailure(text) {
+    closeAfterSave = false;
+    saveFailed = true;
+    cancelAutosave();
+    setPersistentStatus(text, "error", [
+      { label: "Retry", action: "retry-save" },
+      { label: "Discard", action: "discard-save" }
+    ], "save");
+    updateCommandState();
+  }
+
+  function continueClose() {
+    if (!closeAfterSave || pending.save || pending.reload || pending.resource ||
+        runtimeCommandPending.size || splitAvisoContext) return;
+    closeAfterSave = false;
+    if (!hasAutosaveWork()) {
+      finalizeControlCenterClose();
+      return;
+    }
+    if (saveFailed || state.externalEditConflict || !stageFocusedEditorValue() ||
+        state.airport !== state.hostAirport || (state.settings?.dataHealth?.profilesHealthy === false && !state.recoveryConfirmed)) {
+      if (window.confirm("Some changes are not saved. Discard them and close?")) {
+        cancelAutosave();
+        finalizeControlCenterClose();
+      }
+      return;
+    }
+    cancelAutosave();
+    if (!state.dirty) { finalizeControlCenterClose(); return; }
+    closeAfterSave = true;
+    if (!startConfigurationSave()) closeAfterSave = false;
+  }
+
   function closeControlCenter() {
-    finalizeControlCenterClose();
+    closeAfterSave = true;
+    continueClose();
   }
 
   function activePresetAirport() {
@@ -1928,7 +2003,13 @@
   function toggleRuntimeGroup(groupId) {
     const group = avisoGroups().find(item => item.id === groupId);
     if (!group) return;
-	const rollback = captureRuntimeCommandRollback();
+    // The native runtime owns manual visibility. Its authoritative response
+    // provides the new configuration revision and current group visibility.
+    if (hasAutosaveWork() || state.externalEditConflict) {
+      showToast("Finish saving edits before changing group visibility", "error");
+      return;
+    }
+    const rollback = captureRuntimeCommandRollback();
     group.visible = group.visible === false;
     if (group.visible && ["wb-a380", "wb-b748", "wb-b744"].includes(group.id)) {
       for (const other of avisoGroups()) {
@@ -1939,7 +2020,7 @@
       }
     }
     if (drafts.avisoGroup?.id === group.id) drafts.avisoGroup.data.visible = group.visible;
-    markDirty(`Group ${group.visible ? "shown" : "hidden"}`, ["aviso"]);
+    avisoSnapshots.delete(state.aviso);
 	postRuntimeCommand(
 	  "aviso.group.visibility",
 	  { id: group.id, name: group.name, visible: group.visible },
@@ -2806,6 +2887,7 @@
   }
 
   function renderTagEditor() {
+    scheduleTagPreview();
     const definitions = tagDefinitions();
     const entries = selectedTagDefinitions(definitions);
     const entry = selectedTagDefinition(definitions);
@@ -2896,6 +2978,7 @@
     clearUnappliedEditorSection($("#tagDefinitionEditor"));
     markDirty(`${entries.length === 1 ? entry.label : `${entries.length} tag definitions`} updated`, ["profiles"]);
     if (render) renderTags();
+    else scheduleTagPreview();
   }
 
   function normalizeClipboardTagLines(value) {
@@ -3239,6 +3322,7 @@
     return `<div class="rule-effect-row" data-effect-index="${index}"><select aria-label="Effect type" data-field="effect-type">${ruleSelectOptions(Object.keys(RULE_EFFECT_LABELS), effect.type, RULE_EFFECT_LABELS)}</select>${effect.type?.startsWith("field_") ? `<select aria-label="Effect tag field" data-field="effect-field">${ruleSelectOptions(RULE_EFFECT_FIELDS, effect.field)}</select>` : '<span class="rule-effect-scope" aria-label="Whole target">—</span>'}${colorEffect ? `<div class="rule-effect-color"><input aria-label="Effect color" class="rule-color-value" data-field="effect-color" type="text" value="${color.toUpperCase()}" maxlength="7"/><label class="mini-color-swatch" style="--swatch-color:${color}"><input aria-label="Pick effect color" data-field="effect-picker" type="color" value="${color}"/></label><input aria-label="Effect opacity (0 to 255)" data-field="effect-alpha" type="number" min="0" max="255" step="1" value="${effect.color?.a ?? 255}" title="Opacity: 0 transparent, 255 opaque"/></div>` : `<label class="check-field"><input aria-label="Effect enabled value" data-field="effect-value" type="checkbox" ${effect.value !== false ? "checked" : ""}/><span>On</span></label>`}<button class="ui-button ui-button--compact ui-button--destructive" data-action="delete-rule-effect" data-index="${index}" type="button" aria-label="Delete effect">×</button></div>`;
   }
   function renderRuleEditor() {
+    scheduleTagPreview(true);
     const item = rules()[state.ui.selectedRuleIndex], disabled = !item;
     $("#ruleFormCaption").textContent = item ? ruleLabel(item, state.ui.selectedRuleIndex) : "Rule";
     $("#ruleConditionCount").textContent = "0";
@@ -3291,6 +3375,7 @@
     updateRuleValidationMessage(validateRuleEditorData(rule));
   }
   function updateRuleValidationMessage(message) {
+    scheduleTagPreview(true);
     const control = $("#ruleValidationMessage");
     control.textContent = message ? `Not saved: ${message}` : "";
     control.hidden = !message;
@@ -4983,7 +5068,7 @@
     const pendingActionName = String(updateCenter.pending.action?.action || "");
     const reloadAvisoButton = $("#updateReloadAvisoButton");
     reloadAvisoButton.disabled = !updateCenter.available || pendingAction || busy;
-    reloadAvisoButton.textContent = pendingActionName === "reload_aviso" ? "Queuing..." : "Check / repair files";
+    reloadAvisoButton.textContent = pendingActionName === "reload_aviso" ? "Queuing..." : "Repair / update…";
 
     const retryButton = $("#updateRetryButton");
     retryButton.hidden = !["error", "rate_limited"].includes(status);
@@ -5001,7 +5086,64 @@
     releaseLink.title = releaseUrl || "No release notes are available";
   }
 
+  function requestConnectionStatus() {
+    if (HOST_MODE && hostAuthoritativeReady && updateViewActive() && !$("#connectionStatus").hidden)
+      postBridge("connection.request");
+  }
+
+  function renderConnectionStatus() {
+    const status = $("#connectionStatus");
+    const text = String(state.settings.connectionStatus || "").trim();
+    status.hidden = !text;
+    if (status.textContent !== text) status.title = status.textContent = text;
+  }
+
+  function renderSettingsTools() {
+    renderTransferButtons();
+    renderConnectionStatus();
+    const settings = state.settings;
+    const external = settings.managedProfiles === false;
+    $("#profileSourceType").textContent = external ? "External file" : "Managed";
+    const restore = $("#configRestoreButton");
+    restore.disabled = external || !settings.configSnapshots?.length;
+    restore.title = external ? "Select the managed profiles before restoring a backup"
+      : restore.disabled ? "No previous configuration backups are available" : "Restore a verified configuration backup";
+    const defaults = $('.settings-recovery-actions [data-action="restore-bundled-defaults"]');
+    defaults.disabled = external;
+    defaults.title = external ? "Switch to the managed configuration first to protect the external file" : "Reset all profiles and the active airport map";
+  }
+
+  function chooseConfigSnapshot() {
+    if (pending.save || hasAutosaveWork() || state.settings.managedProfiles === false) {
+      showToast("Finish saving or revert your edits before restoring a backup.", "error");
+      return;
+    }
+    const list = $("#configSnapshot");
+    list.replaceChildren();
+    for (const snapshot of state.settings.configSnapshots || []) {
+      if (typeof snapshot.id === "string" && snapshot.id)
+        list.add(new Option(snapshot.label || snapshot.id, snapshot.id));
+    }
+    if (list.length) $("#configRestoreDialog").showModal();
+  }
+
+  function restoreConfigSnapshot() {
+    const id = $("#configSnapshot").value;
+    $("#configRestoreDialog").close();
+    if (pending.reload || pending.save || pending.resource || splitAvisoContext || runtimeCommandPending.size ||
+        hasAutosaveWork() || state.settings.managedProfiles === false ||
+        !state.settings.configSnapshots?.some(snapshot => snapshot.id === id)) {
+      showToast("Settings changed. Select the backup again.", "error");
+      return;
+    }
+    pending.reload = postBridge("config.restore", { id, configRevision: state.configRevision });
+    if (!pending.reload) return;
+    armPendingTimeout("reload", pending.reload);
+    updateCommandState();
+  }
+
   function renderSettings() {
+    renderSettingsTools();
     const settings = state.settings;
     $("#settingsProfileFile").value = settings.profileFile;
     $("#settingsAvisoFile").value = settings.avisoFile;
@@ -5030,7 +5172,7 @@
     renderDataHealthStatus();
   }
 
-  function applySettings({ render = true } = {}) {
+  function applySettings({ render = true, control } = {}) {
     Object.assign(state.settings, {
       profileFile: $("#settingsProfileFile").value,
       avisoFile: $("#settingsAvisoFile").value,
@@ -5042,10 +5184,12 @@
       highlightArrivalStand: $("#settingsHighlightArrivalStand").checked,
       resetStatusAtStand: $("#settingsResetStatusAtStand").checked
     });
-    state.profiles.forEach(record => {
-      record.data.targets ||= {};
-      record.data.targets.small_icon_boost_resolution_preset = state.settings.resolutionPreset;
-    });
+    if (control?.id === "settingsResolutionPreset") {
+      state.profiles.forEach(record => {
+        record.data.targets ||= {};
+        record.data.targets.small_icon_boost_resolution_preset = state.settings.resolutionPreset;
+      });
+    }
     clearUnappliedEditorSection($("#settingsResolutionPreset"));
     markDirty("Settings updated", ["profiles", "settings"]);
     if (render) renderIcons();
@@ -5073,7 +5217,14 @@
     ];
   }
 
-  function serializeStatePayload(updateLastActive = false) {
+  function serializeStatePayload(updateLastActive = false, includeAviso = true) {
+    const settings = clone(state.settings);
+    if (updateLastActive) {
+      delete settings.avisoSource;
+      delete settings.configSnapshots;
+      delete settings.connectionStatus;
+      delete settings.managedProfiles;
+    }
     return {
       profiles: serializeProfiles(updateLastActive),
       profileIdentities: state.profiles.map(record => ({
@@ -5081,8 +5232,8 @@
         currentName: String(record.data?.name || ""),
         persistedName: String(record.persistedName || "")
       })),
-      aviso: clone(state.aviso),
-      settings: clone(state.settings),
+      ...(includeAviso ? { aviso: clone(state.aviso) } : {}),
+      settings,
       runtime: clone(state.runtime),
       airport: state.airport,
       activeProfile: activeProfile().name || "",
@@ -5169,16 +5320,14 @@
   function startConfigurationSave() {
 	if (!hostAuthoritativeReady || !state.dirty || pending.save || pending.reload || pending.resource || runtimeCommandPending.size || splitAvisoContext || state.externalEditConflict || state.airport !== state.hostAirport ||
       (state.settings?.dataHealth?.profilesHealthy === false && !state.recoveryConfirmed)) return false;
-    const payload = serializeStatePayload(true);
-    // AVISO is an independent, potentially multi-megabyte resource.  Do not
-    // rewrite it (or make profile recovery depend on it) when only profiles or
-    // settings changed.  Resource imports and AVISO editor changes are already
-    // represented in the current AVISO snapshot and will still be included.
-    if (!state.resetAvisoOverrides && savedSnapshot && snapshotChunk(state.aviso) === savedSnapshot.aviso)
-      delete payload.aviso;
+    const includeAviso = state.resetAvisoOverrides || !savedSnapshot || avisoSnapshot() !== savedSnapshot.aviso;
+    const payload = serializeStatePayload(true, includeAviso);
     const submittedSnapshot = captureEditorSnapshot();
     const requestId = postBridge("state.save", payload);
-    if (!requestId) return false;
+    if (!requestId) {
+      reportSaveFailure("Could not send your changes to EuroScope.");
+      return false;
+    }
     pending.save = requestId;
     saveInFlight = { requestId, snapshot: submittedSnapshot,
       resetProfileOverrides: payload.resetProfileOverrides,
@@ -5218,11 +5367,12 @@
     if (typeof payload.avisoRevision === "string" && payload.avisoRevision)
       state.avisoRevision = payload.avisoRevision;
     if (payload.settings && typeof payload.settings === "object" && !Array.isArray(payload.settings)) {
-      ["profileFile", "avisoFile", "aliasFile", "dataHealth"].forEach(key => {
+      ["profileFile", "avisoFile", "aliasFile", "avisoSource", "dataHealth", "managedProfiles", "configSnapshots", "connectionStatus"].forEach(key => {
         if (Object.hasOwn(payload.settings, key)) state.settings[key] = clone(payload.settings[key]);
       });
     }
 
+    if (state.ui.page === "settings") renderSettingsTools();
     if (operation?.snapshot) savedSnapshot = operation.snapshot;
     const currentSnapshot = captureEditorSnapshot();
     const hasNewerEdits = !operation?.snapshot ||
@@ -5285,7 +5435,11 @@
 
   function restoreBundledDefaults() {
 	if (pending.reload || pending.save || pending.resource || runtimeCommandPending.size || splitAvisoContext) return;
-    if (!window.confirm("Load the bundled profiles and, when available, the AVISO default for the active airport? Valid changes will be saved automatically.")) return;
+    if (state.settings.managedProfiles === false) {
+      setStatus("An external profile file is active. Select the managed configuration before restoring bundled defaults.", "error");
+      return;
+    }
+    if (!window.confirm("Reset all profiles and the active airport's AVISO to bundled defaults? This removes custom profiles and edits and saves the result automatically.")) return;
     const id = postBridge("state.reset", {});
     if (!id) return;
     pending.resource = { id, resource: "defaults", source: "bundled defaults", kind: "defaults" };
@@ -5647,7 +5801,7 @@
     if (control.matches(
       '[type="search"], [type="file"], ' +
       '#tagTokenSelect, #ruleTemplate, #settingsAvisoFile'
-    ) || control.closest(".updater-general-group, #runtimeMenu, .page-rail, dialog")) return "";
+    ) || control.closest(".updater-general-group, #ruleSimulator, #runtimeMenu, .page-rail, dialog")) return "";
 
     const profilePanel = control.closest("[data-profile-panel]")?.dataset.profilePanel;
     if (["colors", "icons", "tags", "rules"].includes(profilePanel)) return profilePanel;
@@ -5690,7 +5844,7 @@
       if (scope === "aviso-text") return applyAvisoTextStyles({ render: false, feedback: false });
       if (scope === "groups") return applyAvisoGroup({ render: false, feedback: false });
       if (scope === "alerts") return applyAlerts({ render: false, feedback: false });
-      if (scope === "settings") return applySettings({ render: false });
+      if (scope === "settings") return applySettings({ render: false, control });
     })();
     if (result === false) return false;
     refreshEditorDerivedVisuals(scope, control);
@@ -6439,9 +6593,21 @@
       renderPersistentStatus();
     }
     else if (action === "restore-bundled-defaults") restoreBundledDefaults();
-    else if (action === "update-retry") requestUpdateAction("retry_update");
-    else if (action === "update-reload-aviso") {
-      requestUpdateAction("reload_aviso");
+    else if (action === "retry-save") {
+      if (!pending.save && stageFocusedEditorValue()) {
+        cancelAutosave();
+        saveAll();
+      }
+    }
+    else if (action === "discard-save") requestReload();
+    else if (action === "choose-config-snapshot") chooseConfigSnapshot();
+    else if (action === "restore-config-snapshot") restoreConfigSnapshot();
+    else if (action === "test-timer-audio" || action === "test-pdc-audio") {
+      postBridge("audio.test", { sound: action === "test-timer-audio" ? "timer" : "pdc" });
+    }
+    else if (action === "update-retry" || action === "update-reload-aviso") {
+      if (window.confirm("At next startup vSMR will repair files and install the latest compatible version on this channel, even if updates are disabled or skipped. Continue?"))
+        requestUpdateAction(action === "update-retry" ? "retry_update" : "reload_aviso");
     }
     else if (action === "update-release-open") openUpdateRelease();
     else if (action === "update-skip") {
@@ -6818,7 +6984,8 @@
     renderAllProfileSections();
     renderSettings();
     renderRuntimeMenu();
-    markDirty(`${source || "Profiles"} loaded`, ["profiles", "metadata", "profileExtras", "settings"]);
+    resetEditorHistory();
+    markDirty(`${source || "Profiles"} loaded`);
   }
 
 
@@ -6830,7 +6997,8 @@
     if (source) setResourceSource("aviso", source);
     renderAviso();
     renderRuntimeMenu();
-    markDirty(`${source || "AVISO GeoJSON"} loaded`, ["aviso"]);
+    resetEditorHistory();
+    markDirty(`${source || "AVISO GeoJSON"} loaded`);
   }
 
   function openResourceGithubDialog(type) {
@@ -6906,6 +7074,847 @@
     } catch (error) { showToast(error.message, "error"); }
     event.target.value = "";
   }
+
+// source: app-preview.js
+"use strict";
+
+  // Simulation is disposable UI state. Only the native, read-only preview
+  // request sees these fields. They never enter a profile, draft or snapshot.
+  const simulationPanel = $("#ruleSimulator");
+  let previewTimer, previewRequest;
+  const previewFields = [
+    ["callsign", "Callsign"], ["deprwy", "Departure runway"], ["sid", "SID"],
+    ["scratchpad", "Scratchpad"], ["holdingpoint", "Holding point"], ["gs", "Speed (kt)"],
+    ["tobt", "TOBT (min)"], ["tsat", "TSAT (min)"], ["tobtState", "TOBT source", ["CONFIRMED", "GUESS", "FLIGHTPLAN"]],
+    ["origin", "Origin"], ["dest", "Destination"], ["arvrwy", "Arrival runway"],
+    ["actype", "Aircraft type"], ["wake", "Wake"], ["flightlevel", "Flight level"],
+    ["groundstatus", "Ground status"], ["clearance", "Clearance", ["true", "false"]], ["released", "Released", ["true", "false"]],
+    ["vsid_sid", "vSID SID"], ["vsid_rwy", "vSID runway"], ["vsid_cfl", "vSID cleared level"],
+    ["language", "Language"], ["uk_stand", "Stand"], ["remark", "Remark"], ["ssr", "Squawk"],
+    ...[...RULE_FIELDS, ...RULE_COMPAT_FIELDS].filter(field => field.time && !["cdm.tobt", "cdm.tsat"].includes(field.id))
+      .map(field => [field.id.slice(4), field.id.slice(4).toUpperCase() + " (min)"]),
+    ["deice", "De-icing"], ["tobt_set_by", "TOBT set by"], ["manual_ctot", "Manual CTOT", ["", "true", "false"]],
+    ["flow_restriction", "Flow restriction"], ["ecfmp_restriction", "ECFMP restriction"]
+  ];
+
+  function sampleFlight(entry) {
+    const arrival = entry.scope === "arrival", airborne = entry.status.startsWith("air");
+    const airport = state.airport || "LFPG";
+    return {
+      scope: entry.scope, status: entry.status, callsign: "AFR123", actype: "A320", wake: "M", ssr: "4521",
+      groundstatus: ["push", "stup", "taxi", "lnup", "depa"].includes(entry.status) ? entry.status.toUpperCase() : "",
+      origin: arrival ? "LFML" : airport, dest: arrival ? airport : "LFML", deprwy: "26R", arvrwy: "26L",
+      gs: airborne ? 145 : entry.status === "taxi" ? 14 : 0, flightlevel: airborne ? 33 : 0,
+      sid: "ERIXU7H", holdingpoint: "T5", scratchpad: "B12", uk_stand: "B12", language: "FR", remark: "OK",
+      vsid_sid: "ERIXU7H", vsid_rwy: "26R", vsid_cfl: "050", clearance: "true", released: "false",
+      tobt: -3, tsat: -4, ttot: -18, tobtState: "CONFIRMED"
+    };
+  }
+
+  function buildSampleFields(entry) {
+    const sample = sampleFlight(entry);
+    $("#simulationFields").replaceChildren();
+    $("#simulationExtra").replaceChildren();
+    previewFields.forEach(([key, title, choices], index) => {
+      const label = document.createElement("label");
+      label.className = "field";
+      const caption = document.createElement("span");
+      caption.textContent = title;
+      const control = document.createElement(choices ? "select" : "input");
+      control.dataset.sample = key;
+      if (choices) choices.forEach(value => control.add(new Option(value || "Missing", value)));
+      else if (["gs", "flightlevel"].includes(key) || ruleFieldDefinition("cdm." + key)?.time) {
+        // Native number constraints would participate in Save validation.
+        control.type = "text";
+        control.inputMode = "numeric";
+        control.dataset.minimum = ["gs", "flightlevel"].includes(key) ? "0" : "-1440";
+        control.maxLength = 6;
+        control.placeholder = "Missing";
+      } else {
+        control.type = "text";
+        control.maxLength = 64;
+        control.autocomplete = "off";
+      }
+      control.value = sample[key] ?? "";
+      label.append(caption, control);
+      $(index < 9 ? "#simulationFields" : "#simulationExtra").append(label);
+    });
+  }
+
+  function simulationEntry() {
+    const definitions = tagDefinitions();
+    // Status filters can match even when a profile uses the default layout.
+    for (const [scope, statuses] of Object.entries({
+      departure: ["nsts", "nofpl", "stup", "push", "taxi", "lnup", "depa", "airdep"],
+      arrival: ["nofpl", "airarr"]
+    })) {
+      const base = definitions.find(entry => entry.id === scope + ":default");
+      if (!base) continue;
+      for (const status of statuses) {
+        const id = scope + ":" + status;
+        if (definitions.some(entry => entry.id === id)) continue;
+        definitions.push({ ...base, status, id, label: RULE_STATUS_LABELS[status],
+          color: tagDefinitionColor(activeProfile(), scope, status) });
+      }
+    }
+    const select = $("#simulationTag");
+    const previous = select.value || state.ui.selectedTagId;
+    if (definitions.map(entry => entry.id).join("|") !== select.dataset.options) {
+      select.dataset.options = definitions.map(entry => entry.id).join("|");
+      select.replaceChildren(...definitions.map(item => new Option(item.group + " / " + item.label, item.id)));
+    }
+    const selected = definitions.find(entry => entry.id === previous) || definitions[0];
+    if (!selected) return null;
+    select.value = selected.id;
+    if (!$("#simulationFields").childElementCount) buildSampleFields(selected);
+    return selected;
+  }
+
+  function previewActive(simulate) {
+    return state.ui.page === "display" && state.ui.profileTab === (simulate ? "rules" : "tags") &&
+      (!simulate || simulationPanel.open);
+  }
+
+  function previewMessage(simulate, message, clear = false) {
+    $(simulate ? "#simulationStatus" : "#tagPreviewStatus").textContent = message;
+    if (clear) {
+      const ids = simulate ? ["simulationPreview", "simulationTrace"] : ["tagPreviewNormal", "tagPreviewDetailed"];
+      ids.forEach(id => $("#" + id).replaceChildren());
+    }
+  }
+
+  function scheduleTagPreview(simulate = false) {
+    if (!previewActive(simulate)) return;
+    clearTimeout(previewTimer);
+    previewRequest = null;
+    previewTimer = setTimeout(() => {
+      if (!previewActive(simulate)) return;
+      const entry = simulate ? simulationEntry() : tagDefinitions().find(item => item.id === state.ui.selectedTagId);
+      if (!entry) return previewMessage(simulate, "No tag definition", true);
+      const sample = sampleFlight(entry);
+      if (simulate) {
+        if (!$("#ruleValidationMessage").hidden) return previewMessage(true, "Correct the rule before testing.", true);
+        for (const control of $$("[data-sample]", simulationPanel)) {
+          const { sample: key, minimum } = control.dataset;
+          const value = control.value.trim();
+          if (minimum != null) {
+            if (value && (!/^[+-]?\d+$/.test(value) || Number(value) < Number(minimum) || Number(value) > 1440))
+              return previewMessage(true, "Enter whole numbers between " + minimum + " and 1440.", true);
+            sample[key] = value ? Number(value) : null;
+          } else {
+            if (/[^ -~]/.test(value)) return previewMessage(true, "Use ASCII characters in sample fields.", true);
+            sample[key] = value;
+          }
+        }
+      }
+      const profile = activeProfile(), modes = profile.filters?.display_modes;
+      const mode = modes?.items?.find(item => item.name === modes.active);
+      const disabled = mode?.structured_rules === false || mode?.structured_rules_enabled === false;
+      const rules = !simulate && disabled ? [] : (profile.rules?.items || []).map(normalizeClipboardRule);
+      const invalid = rules.indexOf(null);
+      if (invalid >= 0) return previewMessage(simulate, "Correct rule " + (invalid + 1) + " before previewing.", true);
+      const section = profile.labels[entry.scope];
+      const inherits = obj => obj?.definition_detailed_inherits_normal ?? obj?.definition_detailed_same_as_definition;
+      const normal = entry.target.definition ?? section.definition ?? [];
+      const lines = tagDefinitionContent({
+        definition: normal,
+        definition_detailed: entry.target.definition_detailed ?? entry.target.definitionDetailled ??
+          section.definition_detailed ?? section.definitionDetailled ?? normal,
+        definition_detailed_inherits_normal: inherits(entry.target) ?? inherits(section) ?? inherits(profile.labels)
+      });
+      const id = postBridge("preview.rules", { rules, sample, lines });
+      if (!id) return previewMessage(simulate, "Preview unavailable", true);
+      previewRequest = { id, simulate, entry, rules, disabled };
+      previewMessage(simulate, "Evaluating...");
+      previewTimer = setTimeout(() => {
+        if (previewRequest?.id !== id) return;
+        previewRequest = null;
+        previewMessage(simulate, "Preview requires a connected vSMR runtime.", true);
+      }, 3500);
+    }, 100);
+  }
+
+  function previewColor(color, fallback) {
+    return isColorObject(color) ? colorToHex(color) + Math.round(clamp(color.a ?? 255, 0, 255)).toString(16).padStart(2, "0") : fallback;
+  }
+
+  function paintSample(stage, view, entry, icon) {
+    stage.replaceChildren();
+    const { labels = {}, font = {} } = activeProfile();
+    const section = labels[entry.scope] || {};
+    const text = entry.status.startsWith("air") ? section.text_airborne_color : section.text_on_ground_color;
+    if (icon) {
+      const indicator = document.createElement("span");
+      indicator.className = "simulation-icon";
+      indicator.style.backgroundColor = previewColor(icon);
+      indicator.title = "Aircraft icon " + colorToHex(icon);
+      stage.append(indicator);
+    }
+    if (!view?.lines?.length) {
+      stage.append("No visible fields");
+      return;
+    }
+    const tag = document.createElement("div");
+    tag.className = "preview-tag";
+    const slot = ["one", "two", "three", "four", "five"][Math.round(clamp(font.label_font_size ?? 1, 1, 5)) - 1];
+    tag.style.fontFamily = font.font_name || "Arial";
+    tag.style.fontSize = clamp(font.sizes?.[slot] ?? 10, 6, 144) + "px";
+    tag.style.fontWeight = font.weight === "Bold" ? "bold" : "normal";
+    tag.style.fontStyle = font.weight === "Italic" ? "italic" : "normal";
+    tag.style.color = previewColor(view.color || text || section.text_color, "#ffffff");
+    const background = previewColor(view.background || entry.color, "#357ebb");
+    const styleBackground = node => {
+      node.style.backgroundColor = background;
+      if (labels.rounded_corners) node.style.borderRadius = "0.28em";
+    };
+    if (!labels.fit_background_to_text) styleBackground(tag);
+    for (const row of view.lines) {
+      const line = document.createElement("div");
+      if (labels.fit_background_to_text) styleBackground(line);
+      for (const item of row) {
+        const part = document.createElement("span");
+        part.textContent = item.text;
+        if (item.bold) part.style.fontWeight = "bold";
+        if (item.color) part.style.color = previewColor(item.color);
+        if (item.background) part.style.backgroundColor = previewColor(item.background);
+        if (item.blink) part.className = "preview-blink";
+        line.append(part);
+      }
+      tag.append(line);
+    }
+    stage.append(tag);
+  }
+
+  function paintTrace(request, matches, detail) {
+    const trace = $("#simulationTrace");
+    trace.replaceChildren();
+    let tagStopped = false, iconStopped = false, count = 0;
+    request.rules.forEach((rule, index) => {
+      const row = document.createElement("li"), matched = matches.includes(index);
+      const applies = rule.detail === "any" || rule.detail === detail;
+      const tag = matched && applies && !tagStopped;
+      const icon = matched && !iconStopped && (rule.stop_processing || rule.effects.some(effect => effect.type === "target_color"));
+      const effects = rule.effects.filter(effect => effect.type === "target_color" ? icon : tag)
+        .map(effect => [RULE_EFFECT_LABELS[effect.type], effect.field, effect.color ? colorToHex(effect.color) : String(effect.value)].filter(Boolean).join(" "));
+      const reason = !rule.enabled ? "Disabled" : tagStopped && iconStopped ? "Skipped" :
+        !matched ? "No match" : effects.length ? effects.join(", ") :
+          !applies ? "Other detail" : "Skipped";
+      if (effects.length) { count++; row.classList.add("applied-rule"); }
+      const stop = rule.stop_processing && (tag || icon);
+      row.textContent = ruleLabel(rule, index) + " \u00b7 " + reason +
+        (stop ? " \u00b7 Stop" + (tag && icon ? "" : tag ? " (tag)" : " (icon)") : "");
+      if (stop) {
+        tagStopped ||= tag;
+        iconStopped ||= icon;
+      }
+      trace.append(row);
+    });
+    return count + " of " + request.rules.length + " applied" + (request.disabled ? " \u00b7 Rules off in active mode" : "");
+  }
+
+  function receiveRulePreview(responseId, payload) {
+    if (!previewRequest || previewRequest.id !== responseId) return;
+    clearTimeout(previewTimer);
+    const request = previewRequest;
+    previewRequest = null;
+    const { simulate, entry } = request;
+    if (!previewActive(simulate)) return;
+    if (payload?.error || !payload?.normal || !payload?.detailed || !Array.isArray(payload.matches))
+      return previewMessage(simulate, payload?.error || "No simulation result", true);
+    if (simulate) {
+      const detail = $("#simulationDetail").value;
+      paintSample($("#simulationPreview"), payload[detail], entry, payload.icon);
+      previewMessage(true, paintTrace(request, payload.matches, detail));
+    } else {
+      paintSample($("#tagPreviewNormal"), payload.normal, entry);
+      paintSample($("#tagPreviewDetailed"), payload.detailed, entry);
+      previewMessage(false, entry.group + " / " + entry.label + (request.disabled ? " \u00b7 Rules off" : ""));
+    }
+  }
+
+  simulationPanel.addEventListener("toggle", () => {
+    if (simulationPanel.open) {
+      simulationEntry();
+      scheduleTagPreview(true);
+    } else if (previewRequest?.simulate) {
+      clearTimeout(previewTimer);
+      previewRequest = null;
+    }
+  });
+  $("#simulationReset").addEventListener("click", () => {
+    const entry = simulationEntry();
+    if (entry) buildSampleFields(entry);
+    scheduleTagPreview(true);
+  });
+  simulationPanel.addEventListener("input", () => scheduleTagPreview(true));
+  simulationPanel.addEventListener("change", event => {
+    if (event.target.id === "simulationTag") {
+      const entry = simulationEntry();
+      if (entry) {
+        const sample = sampleFlight(entry);
+        for (const key of ["groundstatus", "gs", "flightlevel", "origin", "dest"])
+          $('[data-sample="' + key + '"]', simulationPanel).value = sample[key];
+      }
+    }
+    scheduleTagPreview(true);
+  });
+
+// source: app-sources.js
+"use strict";
+
+  // Source selections are per airport. Only the native host resolves paths.
+  function openAvisoSources() {
+    if (!stageFocusedEditorValue()) return;
+    const source = state.settings.avisoSource;
+    const airport = state.airport;
+    const configRevision = state.configRevision;
+    const avisoRevision = state.avisoRevision;
+    const available = !!source?.selected && source.airport === airport && isAirportCode(airport);
+    const previous = document.getElementById("avisoSourcesDialog");
+    if (previous?.open) return;
+    previous?.remove();
+    const make = (tag, className, text) => {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    const dialog = make("dialog", "compact-dialog aviso-sources-dialog");
+    dialog.id = "avisoSourcesDialog";
+    dialog.setAttribute("aria-labelledby", "avisoSourcesTitle");
+    const panel = make("section", "panel compact-dialog-panel");
+    const heading = make("div", "panel-title");
+    const title = make("span", "", available ? "AVISO sources \u2014 " + airport : "AVISO sources");
+    title.id = "avisoSourcesTitle";
+    const close = make("button", "ui-button ui-button--compact ui-button--icon title-close dialog-close", "\u00d7");
+    close.type = "button";
+    close.setAttribute("aria-label", "Close");
+    close.addEventListener("click", () => dialog.close());
+    heading.append(title, close);
+    const body = make("div", "compact-dialog-body aviso-sources-body");
+    const actions = make("div", "actionbar compact-dialog-actions");
+    panel.append(heading, body, actions);
+    dialog.append(panel);
+
+    const modes = new Map([["auto", "Automatic"], ["bundled", "Bundled"], ["manual", "Personal"]]);
+    const origins = new Map([["cache", "France Ground Layouts"], ["bundled", "Bundled map"],
+      ["local", "Local file"], ["github", "GitHub copy"], ["missing", "File unavailable"]]);
+    const warn = make("div", "aviso-source-warning");
+    warn.setAttribute("role", "alert");
+    const canSwitch = () => {
+      if (!available || source.airport !== state.airport || airport !== state.hostAirport ||
+          configRevision !== state.configRevision || avisoRevision !== state.avisoRevision ||
+          source.activePath !== state.settings.avisoSource?.activePath ||
+          source.mode !== state.settings.avisoSource?.mode) {
+        warn.textContent = "The active airport or map changed. Reopen Sources to continue.";
+        return false;
+      }
+      if (!hostAuthoritativeReady || state.dirty || hasUnappliedEditorInputs() ||
+          state.externalEditConflict || pending.save || pending.reload || pending.resource ||
+          runtimeCommandPending.size || splitAvisoContext) {
+        warn.textContent = "Finish saving or reload pending changes before switching maps.";
+        return false;
+      }
+      return true;
+    };
+    const select = mode => {
+      if (!canSwitch()) return;
+      const id = postBridge("aviso.source", { airport, mode, configRevision, avisoRevision });
+      if (!id) { warn.textContent = "The map request could not be sent."; return; }
+      pending.reload = id;
+      armPendingTimeout("reload", id);
+      updateCommandState();
+      setStatus("Loading " + airport + " AVISO\u2026", "info");
+      dialog.close();
+    };
+    if (available) {
+      const status = make("div", "aviso-source-current");
+      status.append(make("strong", "", origins.get(source.origin) || "AVISO map"));
+      const path = make("div", "aviso-source-path", source.activePath || "No file available");
+      path.title = source.activePath || "";
+      status.append(path);
+      body.append(status);
+      const addRow = (mode, detail, usable) => {
+        const row = make("div", "aviso-source-row");
+        const label = make("div", "aviso-source-info");
+        const description = make("span", "", detail);
+        description.title = detail;
+        label.append(make("strong", "", modes.get(mode)), description);
+        const active = source.mode === mode;
+        const button = make("button", "ui-button", active ? "Active" : usable ? "Use" : "Unavailable");
+        button.dataset.sourceMode = mode;
+        button.type = "button";
+        button.setAttribute("aria-label", modes.get(mode) + " \u00b7 " + button.textContent);
+        button.disabled = active || !usable;
+        button.addEventListener("click", () => select(mode));
+        row.classList.toggle("is-active", active);
+        row.append(label, button);
+        body.append(row);
+      };
+      addRow("auto", source.hasCache
+        ? "France Ground Layouts" + (source.snapshot ? " \u00b7 " + source.snapshot : "") + " with bundled fallback"
+        : source.hasBundle ? "Bundled until a download is available" : "No local snapshot",
+        source.hasCache || source.hasBundle);
+      addRow("bundled", "Map included with this version of vSMR", source.hasBundle);
+      if (source.manualPath) addRow("manual", source.manualPath, source.hasManual);
+      body.append(make("div", "aviso-source-hint",
+        "Switching keeps personal files and visibility settings for " + airport + "."));
+      const others = Object.entries(source.otherAirports || {}).filter(([code, mode]) =>
+        isAirportCode(code) && modes.has(mode) && code !== airport);
+      if (others.length) body.append(make("div", "aviso-source-others", "Other open airports \u00b7 " +
+        others.map(([code, mode]) => code + " " + modes.get(mode)).join(" \u00b7 ")));
+    } else {
+      body.append(make("div", "aviso-source-hint",
+        "Select an airport in the Runtime Menu before choosing an AVISO source."));
+    }
+    body.append(warn);
+    for (const [kind, caption] of [["computer", "Computer\u2026"], ["github", "GitHub\u2026"]]) {
+      const button = make("button", "ui-button", caption);
+      button.type = "button";
+      button.dataset.sourceImport = kind;
+      button.disabled = !available;
+      button.addEventListener("click", () => {
+        if (!canSwitch()) return;
+        dialog.close();
+        document.querySelector('[data-action="load-aviso-' + kind + '"]')?.click();
+      });
+      actions.append(button);
+    }
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.showModal();
+  }
+
+  document.getElementById("avisoSourcesButton")?.addEventListener("click", openAvisoSources);
+
+// source: app-history.js
+"use strict";
+
+  // Only edits made in this workspace belong to its history. A source change
+  // starts a new timeline. File paths, revisions and connection state never
+  // travel back in time with a user's settings.
+  const historyLimit = 40;
+  const historyCharLimit = 12 * 1024 * 1024;
+  const editHistory = { undo: [], redo: [], current: null, chars: 0 };
+  const historyParts = ["profiles", "metadata", "settings", "aviso"];
+  const historyControls = new WeakMap();
+
+  function historyValue(part) {
+    if (part === "profiles") return snapshotChunk({
+      active: state.activeProfileId,
+      records: state.profiles.map(({ id, data }) => ({ id, data })),
+      alerts: state.runtime.alerts
+    });
+    if (part === "aviso") {
+      // The style and group editors only change properties, never coordinates.
+      const { styles, metadata, vsmr_groups, features } = state.aviso;
+      return snapshotChunk({ styles, metadata, vsmr_groups, properties: features.map(feature => feature?.properties) });
+    }
+    if (part === "metadata") {
+      const { last_active_profile, ...metadata } = state.metadata;
+      return snapshotChunk(metadata);
+    }
+    return snapshotChunk(editorSettings());
+  }
+
+  function resetEditorHistory() {
+    editHistory.undo.length = editHistory.redo.length = editHistory.chars = 0;
+    editHistory.current = Object.fromEntries(historyParts.map(part => [part, historyValue(part)]));
+    updateHistoryButtons();
+  }
+
+  function reconcileEditorHistory() {
+    if (!editHistory.current || historyParts.some(part => historyValue(part) !== editHistory.current[part]))
+      resetEditorHistory();
+  }
+
+  function historyLocked() {
+    return !hostAuthoritativeReady || Boolean(workspaceBusyMessage()) || Boolean(pending.save) ||
+      closeAfterSave || state.externalEditConflict || state.airport !== state.hostAirport ||
+      state.resetProfileOverrides || state.resetAvisoOverrides;
+  }
+
+  function updateHistoryButtons() {
+    for (const [direction, buttonId, title] of [
+      ["undo", "#undoEdit", "Undo (Ctrl+Z)"], ["redo", "#redoEdit", "Redo (Ctrl+Y)"]
+    ]) {
+      const button = $(buttonId);
+      const entry = editHistory[direction].at(-1);
+      button.disabled = !entry || historyLocked();
+      button.title = entry ? title + " — " + entry.label : title;
+    }
+  }
+
+  function recordEditorChange(label, sections) {
+    if (!editHistory.current) return;
+    const before = {}, after = {};
+    let chars = 0;
+    for (const part of sections) {
+      if (!historyParts.includes(part)) continue;
+      const value = historyValue(part);
+      const previous = editHistory.current[part];
+      if (value === previous) continue;
+      before[part] = previous;
+      editHistory.current[part] = after[part] = value;
+      chars += previous.length + value.length;
+    }
+    if (!chars) return;
+    const { undo, redo } = editHistory;
+    for (const entry of redo) editHistory.chars -= entry.chars;
+    redo.length = 0;
+    // Keep a drag or typing burst as one step, even across autosave acks.
+    // Separate buttons and checkbox clicks are always independent.
+    const active = document.activeElement;
+    let control = null;
+    if (active?.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, [role="slider"]')) {
+      // Avoid retaining detached DOM trees when an editor is rebuilt.
+      if (!historyControls.has(active)) historyControls.set(active, Symbol());
+      control = historyControls.get(active);
+    }
+    const last = undo.at(-1);
+    const at = performance.now();
+    if (control && last?.control === control && last.label === label && at - last.at < 850 &&
+        Object.keys(last.after).join() === Object.keys(after).join()) {
+      editHistory.chars -= undo.pop().chars;
+      for (const part of Object.keys(before)) {
+        chars += last.before[part].length - before[part].length;
+        before[part] = last.before[part];
+      }
+      if (Object.keys(before).every(part => before[part] === after[part])) return;
+    }
+    undo.push({ before, after, label: String(label).slice(0, 100), at, control, chars });
+    editHistory.chars += chars;
+    while (undo.length > historyLimit || editHistory.chars > historyCharLimit)
+      editHistory.chars -= undo.shift().chars;
+  }
+
+  function restoreHistoryPart(part, value) {
+    const restored = JSON.parse(value);
+    if (part === "profiles") {
+      // Rebase identity on the last acknowledged save, including renames and
+      // profiles that were deleted and then recreated by Undo.
+      const persisted = new Map(JSON.parse(savedSnapshot.profiles).map(record => [record.id, record]));
+      state.profiles = restored.records.map(({ id, data }) => {
+        const previous = persisted.get(id);
+        return { id, data, original: previous?.original || clone(data), persistedName: previous?.persistedName || "" };
+      });
+      state.activeProfileId = restored.active;
+      state.metadata.last_active_profile = activeProfile().name || "";
+      state.runtime.alerts = restored.alerts;
+    } else if (part === "aviso") {
+      const { properties, ...fields } = restored;
+      Object.assign(state.aviso, fields);
+      properties.forEach((props, index) => {
+        const feature = state.aviso.features[index];
+        if (feature && props !== null) feature.properties = props;
+        else if (feature) delete feature.properties;
+      });
+      avisoSnapshots.delete(state.aviso);
+    } else if (part === "metadata") {
+      state.metadata = { ...restored, last_active_profile: activeProfile().name || "" };
+    } else {
+      for (const key of Object.keys(editorSettings())) delete state.settings[key];
+      state.settings = { ...state.settings, ...restored };
+      applyUiTheme();
+    }
+  }
+
+  function stepHistory(redo = false) {
+    if (historyLocked() || $("dialog[open]") || !stageFocusedEditorValue()) return;
+    const from = redo ? editHistory.redo : editHistory.undo;
+    const entry = from.at(-1);
+    if (!entry) return;
+    const expected = redo ? entry.before : entry.after;
+    const values = redo ? entry.after : entry.before;
+    // A runtime change (e.g. automatic visibility) must never be undone by
+    // restoring unrelated editor state from an old snapshot.
+    if (Object.keys(expected).some(part => historyValue(part) !== expected[part])) {
+      resetEditorHistory();
+      showToast("Settings changed outside this editor. History cleared.", "info");
+      return;
+    }
+    from.pop();
+    entry.control = null;
+    (redo ? editHistory.undo : editHistory.redo).push(entry);
+    for (const [part, value] of Object.entries(values)) restoreHistoryPart(part, value);
+    Object.assign(editHistory.current, values);
+    Object.keys(drafts).forEach(key => { drafts[key] = null; });
+    activeTagInput = null;
+    renderAll();
+    updateDirtyState();
+    if (state.dirty) scheduleAutosave();
+    else {
+      cancelAutosave();
+      saveFailed = false;
+      if (persistentStatusState?.origin === "save") setPersistentStatus("", "", [], "save");
+    }
+    showToast((redo ? "Redone" : "Undone") + " — " + entry.label);
+  }
+
+// source: app-search.js
+"use strict";
+
+  function searchText(value) {
+    return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  }
+
+  function indexSettings() {
+    const entries = [];
+    function add(label, page, selector, tab = "", keywords = "") {
+      const section = [PAGE_TITLES[page], PROFILE_TITLES[tab] || humanize(tab)].filter(Boolean).join(" / ");
+      const terms = searchText([label, section, keywords].join(" "));
+      entries.push({ label, section, terms, page, tab, selector });
+    }
+    for (const [page, label] of Object.entries(PAGE_TITLES))
+      add(label, page, '[data-page="' + page + '"]');
+    for (const [tab, label] of Object.entries(PROFILE_TITLES))
+      add(label, "display", '[data-profile-tab="' + tab + '"]', tab);
+    for (const tab of ["geometry", "text"])
+      add(humanize(tab), "aviso", '[data-aviso-view="' + tab + '"]', tab);
+    for (const label of $$(".page-stack label")) {
+      const control = $("input[id],select[id],textarea[id]", label);
+      const caption = $("span", label)?.textContent.trim();
+      if (!control || !caption || label.closest("dialog, #ruleSimulator")) continue;
+      const page = label.closest("[data-page-panel]").dataset.pagePanel;
+      const tab = label.closest("[data-profile-panel]")?.dataset.profilePanel ||
+        label.closest("[data-aviso-view-panel]")?.dataset.avisoViewPanel;
+      const heading = label.closest("fieldset")?.querySelector("legend")?.textContent;
+      const options = control.matches("select") ? [...control.options].map(opt => opt.text).join(" ") : "";
+      add(caption, page, "#" + CSS.escape(control.id), tab,
+        [control.id, label.title, heading, options].join(" "));
+    }
+    for (const button of $$('[data-page-panel="settings"] button, .aviso-toolbar button[data-action]')) {
+      if (button.hidden || !button.textContent.trim() || button.closest("dialog")) continue;
+      const page = button.closest("[data-page-panel]").dataset.pagePanel;
+      const file = button.closest(".settings-file-row")?.querySelector("strong")?.textContent;
+      const heading = button.closest('[role="group"]')?.getAttribute("aria-label") || file;
+      const label = [heading, button.textContent.trim()].filter(Boolean).join(" / ");
+      const attr = ["data-ui-color-theme", "data-aviso-color-palette", "data-action"].find(k => button.hasAttribute(k));
+      if (!button.id && !attr) continue;
+      const selector = button.id ? "#" + CSS.escape(button.id) : "[" + attr + '="' + CSS.escape(button.getAttribute(attr)) + '"]';
+      add(label, page, selector, "", [button.title, button.dataset.action, button.id].join(" "));
+    }
+    for (const type of ALERT_TYPES) add(type, "alerts", '[data-alert-type="' + type + '"]', "", "RIMCAS runway alerts");
+    add("Conflict timing", "alerts", "#alertTimerNormal input", "", "timer LVP");
+    add("RIMCAS runways", "alerts", "#alertRunwayTable", "", "closed arrival departure");
+    add("Automatic updates", "settings", "#updateChannel", "", "updater");
+    add("EuroScope alias file", "settings", "#settingsAliasFile");
+    add("AVISO GeoJSON source", "settings", "#settingsAvisoFile", "", "map path");
+    add("Profiles source", "settings", "#settingsProfileFile", "", "file path");
+    return entries;
+  }
+
+  function bindEditorTools() {
+    const dialog = $("#settingSearchDialog");
+    const search = $("#settingSearch");
+    const list = $("#settingMatches");
+    let entries = [], matches = [], selected = 0;
+    let highlighted = null;
+    let highlightTimer = 0;
+
+    function selectResult(index) {
+      if (!matches.length) return;
+      selected = (index + matches.length) % matches.length;
+      const option = list.children[selected];
+      list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
+      option.setAttribute("aria-selected", "true");
+      search.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    }
+
+    function filterSettings() {
+      const query = searchText(search.value);
+      const terms = query.split(" ");
+      const score = item => {
+        const label = searchText(item.label);
+        return label === query ? 0 : label.startsWith(query) ? 1 : label.includes(query) ? 2 : 3;
+      };
+      matches = entries.filter(item => terms.every(word => item.terms.includes(word)));
+      if (query) matches.sort((a, b) => score(a) - score(b));
+      list.replaceChildren();
+      search.removeAttribute("aria-activedescendant");
+      matches.forEach((item, index) => {
+        const row = document.createElement("div");
+        row.id = "settingResult" + index;
+        row.setAttribute("role", "option");
+        row.dataset.index = index;
+        const path = document.createElement("span");
+        path.textContent = item.section === item.label ? "" : item.section;
+        row.append(item.label, path);
+        list.append(row);
+      });
+      $("#settingSearchHint").textContent = matches.length
+        ? matches.length + (matches.length === 1 ? " match" : " matches") + " · ↑ ↓ to select · Enter to open · Esc to close"
+        : "No settings found. Try a shorter search.";
+      selectResult(0);
+    }
+
+    function openSearch() {
+      if (dialog.open) { search.select(); return; }
+      if (!state.ui.controlCenterOpen || $("dialog[open]") || !hostAuthoritativeReady ||
+          workspaceBusyMessage() || !stageFocusedEditorValue()) return;
+      entries = indexSettings();
+      search.value = "";
+      dialog.showModal();
+      search.focus();
+      filterSettings();
+    }
+
+    function openResult(index) {
+      const item = matches[index];
+      if (!item || workspaceBusyMessage() || !hostAuthoritativeReady) return;
+      dialog.close();
+      if (item.page === "aviso" && item.tab) state.ui.avisoView = item.tab;
+      if (item.page === "display" && item.tab) {
+        state.ui.profileTab = item.tab;
+        syncProfileTabSelection();
+      }
+      setPage(item.page);
+      const control = $(item.selector);
+      // Search reveals a setting. It never clicks a destructive action.
+      const target = control?.getClientRects().length ? control : $('.rail-button[data-page="' + item.page + '"]');
+      target.focus({ preventScroll: true });
+      highlighted?.classList.remove("setting-found");
+      highlighted = target.closest("label") || target;
+      highlighted.scrollIntoView({ block: "nearest", inline: "nearest" });
+      highlighted.classList.add("setting-found");
+      clearTimeout(highlightTimer);
+      highlightTimer = setTimeout(() => highlighted?.classList.remove("setting-found"), 2000);
+    }
+
+    $("#findSetting").addEventListener("click", openSearch);
+    $("#closeSettingSearch").addEventListener("click", () => dialog.close());
+    $("#undoEdit").addEventListener("click", () => stepHistory());
+    $("#redoEdit").addEventListener("click", () => stepHistory(true));
+    search.addEventListener("input", filterSettings);
+    list.addEventListener("click", event => {
+      const row = event.target.closest("[data-index]");
+      if (row) openResult(Number(row.dataset.index));
+    });
+    search.addEventListener("keydown", event => {
+      if (event.isComposing || !["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") dialog.close();
+      else if (event.key === "Enter") openResult(selected);
+      else selectResult(selected + (event.key === "ArrowDown" ? 1 : -1));
+    });
+    document.addEventListener("keydown", event => {
+      if (event.defaultPrevented || !event.ctrlKey || event.altKey || event.isComposing ||
+          !state.ui.controlCenterOpen || ($("dialog[open]") && !dialog.open)) return;
+      const key = event.key.toLowerCase();
+      if (key === "f") {
+        event.preventDefault();
+        openSearch();
+      } else if (key === "z" || key === "y") {
+        if (event.target.isContentEditable || event.target.closest?.(
+          'textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"])'
+        )) return;
+        event.preventDefault();
+        stepHistory(key === "y" || event.shiftKey);
+      }
+    });
+  }
+
+// source: app-tools.js
+"use strict";
+
+  let transfer = null;
+  let importReview = null;
+
+  function renderTransferButtons() {
+    const unavailable = state.settings.managedProfiles === false || state.settings.dataHealth?.profilesHealthy === false;
+    for (const id of ["#configImport", "#configExport"]) {
+      const button = $(id);
+      button.disabled = unavailable || !!transfer;
+      button.title = unavailable ? "Select healthy managed settings first"
+        : id === "#configExport" ? "Save personal settings to a JSON file"
+        : "Review and merge settings from an export or a personal config.json";
+    }
+    $("#diagnosticExport").disabled = !!transfer;
+  }
+
+  function canTransfer() {
+    return hostAuthoritativeReady && !pending.resource && !pending.reload && !pending.save &&
+      !splitAvisoContext && !runtimeCommandPending.size && !state.externalEditConflict &&
+      !hasAutosaveWork() && state.settings.managedProfiles !== false &&
+      state.settings.dataHealth?.profilesHealthy !== false;
+  }
+
+  function startTransfer(type) {
+    if (transfer || importReview) return;
+    if (type !== "diagnostics.export" && (!stageFocusedEditorValue() || !canTransfer())) {
+      showToast("Finish saving or revert your edits before transferring settings.", "error");
+      return;
+    }
+    if (type === "diagnostics.export" && !window.confirm(
+      "Export a local support report with the current airport, version, settings health, connection status and rendering statistics? It excludes names, paths, credentials and message contents.")) return;
+    const revision = state.configRevision || "";
+    const id = postBridge(type, { configRevision: revision });
+    if (!id) return;
+    transfer = { id, revision, type };
+    renderTransferButtons();
+  }
+
+  function discardReview() {
+    if (!importReview) return;
+    postBridge("config.discard", importReview);
+    importReview = null;
+  }
+
+  function handleToolsMessage(message) {
+    const id = String(message.requestId || message.id || "");
+    const payload = message.payload || {};
+    if (message.type === "preview.result") {
+      receiveRulePreview(id, payload);
+      return true;
+    }
+    if (!transfer || id !== transfer.id) return false;
+    const operation = transfer;
+    transfer = null;
+    renderTransferButtons();
+    if (message.type === "config.review" && operation.type === "config.import") {
+      importReview = { importId: id, configRevision: operation.revision };
+      if (!canTransfer() || operation.revision !== state.configRevision) {
+        discardReview();
+        showToast("Your settings changed. Select the file again.", "error");
+        return true;
+      }
+      const labels = { profiles: "Profiles", hidden_profiles: "Hidden profiles", metadata: "Metadata and presets",
+        airports: "Airport preferences", aviso: "AVISO edits", aviso_display_defaults: "Global map appearance",
+        aviso_airport_palette_defaults: "Palette defaults", runway_group_visibility: "Runway groups", pdc: "TSAT airports" };
+      $("#configImportSummary").textContent = [ [payload.profiles, "profile records"], [payload.airports, "airports"], [payload.aviso, "map overrides"] ]
+        .filter(([count]) => count > 0).map(([count, label]) => count + " " + label).join(" · ") || "Personal settings";
+      $("#configImportSections").textContent = (payload.sections || []).map(key => labels[key] || key).join(", ");
+      $("#configImportDialog").showModal();
+      return true;
+    }
+    if (message.type === "state.ack") {
+      if (payload.message && payload.message !== "Cancelled") showToast(payload.message);
+      return true;
+    }
+    return false;
+  }
+
+  $("#configImport").addEventListener("click", () => startTransfer("config.import"));
+  $("#configExport").addEventListener("click", () => startTransfer("config.export"));
+  $("#diagnosticExport").addEventListener("click", () => startTransfer("diagnostics.export"));
+  $("#configImportDialog").addEventListener("close", discardReview);
+  $("#configImportConfirm").addEventListener("click", () => {
+    const review = importReview;
+    if (!review || !canTransfer() || state.configRevision !== review.configRevision) {
+      $("#configImportDialog").close();
+      showToast("Your settings changed. Select the file again.", "error");
+      return;
+    }
+    pending.reload = postBridge("config.apply", review);
+    if (!pending.reload) return;
+    importReview = null;
+    $("#configImportDialog").close();
+    armPendingTimeout("reload", pending.reload);
+    updateCommandState();
+  });
 
 // source: app.js
 "use strict";
@@ -7050,6 +8059,8 @@
     if (["initial", "reload", "resource-source"].includes(reason))
       state.avisoRecoveryConfirmed = false;
     if (["initial", "reload"].includes(reason)) {
+      saveFailed = false;
+      if (persistentStatusState?.origin === "save") setPersistentStatus("", "", [], "save");
       state.resetProfileOverrides = false;
       state.resetAvisoOverrides = false;
     }
@@ -7159,6 +8170,8 @@
       const wasDirty = state.dirty;
       const currentSnapshot = captureEditorSnapshot();
       if (!wasDirty) savedSnapshot = currentSnapshot;
+      if (avisoChanged || Array.isArray(incoming.profiles) || incoming.settings || incoming.runtime?.alerts)
+        reconcileEditorHistory();
       updateDirtyState();
     }
     if (externallyChangedDirtyEditors) {
@@ -7185,6 +8198,7 @@
 
   function setAlertsState(alerts = {}) {
     state.runtime.alerts = { ...state.runtime.alerts, ...clone(alerts) };
+    reconcileEditorHistory();
     drafts.alerts = null;
     if (state.ui.page === "alerts") renderAlerts();
   }
@@ -7273,7 +8287,21 @@
     const payload = message.payload;
     const responseId = String(message.requestId || message.id || payload.requestId || "");
     if (responseId && expiredRequestIds.has(responseId)) return;
+    if (handleToolsMessage(message)) return;
 
+    if (message.type === "connection.state") {
+      if (typeof payload.connectionStatus === "string" && updateViewActive()) {
+        state.settings.connectionStatus = payload.connectionStatus;
+        renderConnectionStatus();
+      }
+      return;
+    }
+    if (message.type === "window.close.request") {
+      const searchDialog = $("#settingSearchDialog");
+      if (searchDialog.open) searchDialog.close();
+      else closeControlCenter();
+      return;
+    }
     if (message.type === "state.initial" || message.type === "initial.state") {
       applyAuthoritativeState(payload, "initial");
 	  if (payload.aviso?.type === "FeatureCollection") setHostAuthoritativeReady(true);
@@ -7287,7 +8315,7 @@
 		? finishRuntimeCommand(responseId, false)
 		: pendingRuntimeCommandInfo(responseId);
       const isReload = Boolean(pending.reload && messageMatchesRequest(message, pending.reload));
-	  if (isReload && hasInlineAviso) pending.reload = "";
+	  if (isReload && !avisoFollows) pending.reload = "";
       const reason = isReload ? "reload" : String(payload.reason || "update");
 	  if (HOST_MODE && reason === "initial") {
 		setHostAuthoritativeReady(false);
@@ -7351,6 +8379,7 @@
       return;
     }
     if (message.type === "state.ack") {
+      if (payload.action === "audio.test") showToast(payload.message || "Sound test requested", "success");
       if (finishUpdateAck(message)) return;
       return;
     }
@@ -7377,7 +8406,10 @@
       if (pending.save && messageMatchesRequest(message, pending.save)) {
         pending.save = "";
         saveInFlight = null;
+        reportSaveFailure(payload.message || payload.error || "Could not save your changes.");
+        return;
       }
+      closeAfterSave = false;
       if (pending.reload && messageMatchesRequest(message, pending.reload)) pending.reload = "";
       if (pending.resource && messageMatchesRequest(message, pending.resource.id)) {
         pending.resource = null;
@@ -7405,6 +8437,9 @@
       const group = avisoGroups().find(item => item.id === payload.id || item.group_id === payload.id);
       if (group) {
         group.visible = payload.visible !== false;
+        avisoSnapshots.delete(state.aviso);
+        reconcileEditorHistory();
+        if (!hasAutosaveWork() && savedSnapshot) savedSnapshot.aviso = avisoSnapshot();
         renderRuntimeMenu();
         if (state.ui.page === "groups") renderAvisoGroups();
       }
@@ -7438,10 +8473,12 @@
   initializeScrollCues();
   initializeInteractionHelp();
   bindEvents();
+  bindEditorTools();
   renderAll();
   resetSavedSnapshot();
   setHostAuthoritativeReady(!HOST_MODE);
   window.setInterval(() => requestUpdateState(), 1500);
+  window.setInterval(requestConnectionStatus, 3000);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && updateViewActive()) requestUpdateState(true);
   });

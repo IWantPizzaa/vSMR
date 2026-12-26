@@ -1,4 +1,5 @@
 #include "platform/windows/PrecompiledHeader.hpp"
+#include "shared/PortableAssets.hpp"
 #include "radar/RadarScreen.hpp"
 #include "radar/RadarScreen.Registry.hpp"
 #include "aviso/AvisoDocumentModel.hpp"
@@ -66,25 +67,22 @@ bool CSMRRadar::ApplyAvisoUserOverrides(const std::string& path,
 	const auto* appearance = appearanceConfig.document ? VsmrLayeredConfig::Member(*appearanceConfig.document, "aviso_display_defaults") : nullptr;
 	const bool managed = VsmrAvisoOverrides::IsManagedSource(std::filesystem::u8path(DataPath), std::filesystem::u8path(path));
 	if (!managed) return VsmrAvisoOverrides::ApplyAppearance(document, appearance, error);
-	if (CurrentConfig == nullptr) return true;
-	if (!CurrentConfig->isLayeredConfig())
-	{
-		const auto shared = VsmrAvisoSharedConfig::Read(std::filesystem::u8path(DataPath));
-		if (!shared.error.empty()) { error = shared.error; return false; }
-		const auto* airports = shared.document != nullptr
-			? VsmrLayeredConfig::Member(*shared.document, "aviso") : nullptr;
-		const auto* overrides = airports != nullptr ? VsmrLayeredConfig::Member(*airports,
-			VsmrAvisoOverrides::AirportKey(std::filesystem::u8path(path)).c_str()) : nullptr;
-		return VsmrAvisoOverrides::ApplyAppearance(document, appearance, error, overrides);
-	}
-	const auto* overrides = VsmrAvisoOverrides::Find(*CurrentConfig, VsmrAvisoOverrides::AirportKey(std::filesystem::u8path(path)));
+	const auto* airports = appearanceConfig.document ?
+		VsmrLayeredConfig::Member(*appearanceConfig.document, "aviso") : nullptr;
+	const auto activePath = std::filesystem::u8path(path);
+	const auto* overrides = airports ?
+		VsmrLayeredConfig::Member(*airports, VsmrAvisoOverrides::AirportKey(activePath).c_str()) : nullptr;
+	rapidjson::Document remapped;
+	if (VsmrAvisoOverrides::ReassociateLabels(document, overrides, std::filesystem::u8path(DataPath), activePath, remapped))
+		overrides = &remapped;
 	return VsmrAvisoOverrides::ApplyAppearance(document, appearance, error, overrides);
 }
 
 std::string CSMRRadar::GetAvisoOverridesRevision(bool forceRefresh) const
 {
-	if (CurrentConfig != nullptr && CurrentConfig->isLayeredConfig())
-		return forceRefresh ? CurrentConfig->getPersistedConfigRevision() : CurrentConfig->getConfigRevision();
+	// Both the renderer and the editor must observe only the map inputs.
+	// Saving one visibility, profile or palette changes the settings file
+	// revision, but does not change the GeoJSON or its appearance patch.
 	const auto shared = VsmrAvisoSharedConfig::Read(std::filesystem::u8path(DataPath), forceRefresh);
 	return shared.revision + ":" + shared.error;
 }
@@ -106,7 +104,8 @@ std::string CSMRRadar::GetAvisoGeoJsonEditorPathForAirport(const std::string& ai
 	return preferredPath.u8string();
 }
 
-void CSMRRadar::SetAvisoGeoJsonOverrideForAirport(const std::string& airport, const std::string& path)
+void CSMRRadar::SetAvisoGeoJsonOverrideForAirport(const std::string& airport, const std::string& path,
+	const std::string& mode)
 {
 	const std::string airportUpper = ToUpperAscii(TrimAsciiWhitespaceCopy(airport));
 	if (!IsAirportCode(airportUpper))
@@ -142,6 +141,9 @@ void CSMRRadar::SetAvisoGeoJsonOverrideForAirport(const std::string& airport, co
 
 	for (CSMRRadar* radar : targets)
 	{
+		if (radar->IsShutdownRequested()) continue;
+		if (mode == "auto" || mode == "bundled") radar->AvisoGeoJsonSourceModes[airportUpper] = mode;
+		else radar->AvisoGeoJsonSourceModes.erase(airportUpper);
 		if (normalizedPath.empty())
 			radar->AvisoGeoJsonOverridePaths.erase(airportUpper);
 		else
@@ -151,10 +153,12 @@ void CSMRRadar::SetAvisoGeoJsonOverrideForAirport(const std::string& airport, co
 		radar->AvisoGeoJsonResolvedPath.clear();
 		radar->AvisoGeoJsonLastStatTick = 0;
 		const std::string asrKey = "Insets." + airportUpper + ".AvisoFile";
+		radar->SaveDataToAsr(("Insets." + airportUpper + ".AvisoSourceMode").c_str(),
+			"Airport AVISO source selection", mode.c_str());
 		radar->SaveDataToAsr(
 			asrKey.c_str(),
 			"Airport-specific AVISO source file",
-			normalizedPath.c_str());
+			VsmrPortableAssets::StoredUserPath(std::filesystem::u8path(radar->DataPath), normalizedPath).c_str());
 		radar->RequestRefresh();
 	}
 }
@@ -169,6 +173,7 @@ bool CSMRRadar::ForceReloadAvisoGeoJson()
 	if (path.empty() || !IsRegularFileNoThrow(path))
 		return false;
 
+	VsmrAvisoSharedConfig::Read(std::filesystem::u8path(DataPath), true);
 	// Validating before touching the renderer keeps the current dataset on failure
 	AvisoDocumentModel validationModel;
 	std::string validationError;

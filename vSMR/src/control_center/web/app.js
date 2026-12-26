@@ -140,6 +140,8 @@
     if (["initial", "reload", "resource-source"].includes(reason))
       state.avisoRecoveryConfirmed = false;
     if (["initial", "reload"].includes(reason)) {
+      saveFailed = false;
+      if (persistentStatusState?.origin === "save") setPersistentStatus("", "", [], "save");
       state.resetProfileOverrides = false;
       state.resetAvisoOverrides = false;
     }
@@ -249,6 +251,8 @@
       const wasDirty = state.dirty;
       const currentSnapshot = captureEditorSnapshot();
       if (!wasDirty) savedSnapshot = currentSnapshot;
+      if (avisoChanged || Array.isArray(incoming.profiles) || incoming.settings || incoming.runtime?.alerts)
+        reconcileEditorHistory();
       updateDirtyState();
     }
     if (externallyChangedDirtyEditors) {
@@ -275,6 +279,7 @@
 
   function setAlertsState(alerts = {}) {
     state.runtime.alerts = { ...state.runtime.alerts, ...clone(alerts) };
+    reconcileEditorHistory();
     drafts.alerts = null;
     if (state.ui.page === "alerts") renderAlerts();
   }
@@ -363,7 +368,21 @@
     const payload = message.payload;
     const responseId = String(message.requestId || message.id || payload.requestId || "");
     if (responseId && expiredRequestIds.has(responseId)) return;
+    if (handleToolsMessage(message)) return;
 
+    if (message.type === "connection.state") {
+      if (typeof payload.connectionStatus === "string" && updateViewActive()) {
+        state.settings.connectionStatus = payload.connectionStatus;
+        renderConnectionStatus();
+      }
+      return;
+    }
+    if (message.type === "window.close.request") {
+      const searchDialog = $("#settingSearchDialog");
+      if (searchDialog.open) searchDialog.close();
+      else closeControlCenter();
+      return;
+    }
     if (message.type === "state.initial" || message.type === "initial.state") {
       applyAuthoritativeState(payload, "initial");
 	  if (payload.aviso?.type === "FeatureCollection") setHostAuthoritativeReady(true);
@@ -377,7 +396,7 @@
 		? finishRuntimeCommand(responseId, false)
 		: pendingRuntimeCommandInfo(responseId);
       const isReload = Boolean(pending.reload && messageMatchesRequest(message, pending.reload));
-	  if (isReload && hasInlineAviso) pending.reload = "";
+	  if (isReload && !avisoFollows) pending.reload = "";
       const reason = isReload ? "reload" : String(payload.reason || "update");
 	  if (HOST_MODE && reason === "initial") {
 		setHostAuthoritativeReady(false);
@@ -441,6 +460,7 @@
       return;
     }
     if (message.type === "state.ack") {
+      if (payload.action === "audio.test") showToast(payload.message || "Sound test requested", "success");
       if (finishUpdateAck(message)) return;
       return;
     }
@@ -467,7 +487,10 @@
       if (pending.save && messageMatchesRequest(message, pending.save)) {
         pending.save = "";
         saveInFlight = null;
+        reportSaveFailure(payload.message || payload.error || "Could not save your changes.");
+        return;
       }
+      closeAfterSave = false;
       if (pending.reload && messageMatchesRequest(message, pending.reload)) pending.reload = "";
       if (pending.resource && messageMatchesRequest(message, pending.resource.id)) {
         pending.resource = null;
@@ -495,6 +518,9 @@
       const group = avisoGroups().find(item => item.id === payload.id || item.group_id === payload.id);
       if (group) {
         group.visible = payload.visible !== false;
+        avisoSnapshots.delete(state.aviso);
+        reconcileEditorHistory();
+        if (!hasAutosaveWork() && savedSnapshot) savedSnapshot.aviso = avisoSnapshot();
         renderRuntimeMenu();
         if (state.ui.page === "groups") renderAvisoGroups();
       }
@@ -528,10 +554,12 @@
   initializeScrollCues();
   initializeInteractionHelp();
   bindEvents();
+  bindEditorTools();
   renderAll();
   resetSavedSnapshot();
   setHostAuthoritativeReady(!HOST_MODE);
   window.setInterval(() => requestUpdateState(), 1500);
+  window.setInterval(requestConnectionStatus, 3000);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && updateViewActive()) requestUpdateState(true);
   });

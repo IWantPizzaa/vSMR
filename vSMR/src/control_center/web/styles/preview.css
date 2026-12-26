@@ -1,0 +1,81 @@
+/* Shared sample tags use local profile fonts and colors inside the editor chrome. */
+.tag-live-preview { margin-top: var(--ui-space-3); }
+.preview-caption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  margin-bottom: var(--ui-space-2);
+}
+.preview-caption span { color: var(--ui-muted-text); text-align: right; overflow-wrap: anywhere; }
+.tag-preview-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ui-gap);
+  padding-left: 24px;
+}
+.preview-stage {
+  display: flex;
+  align-items: center;
+  justify-content: safe center;
+  gap: var(--ui-space-4);
+  min-height: 55px;
+  min-width: 0;
+  overflow: auto;
+  padding: var(--ui-space-3);
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-field-bg);
+  color: var(--ui-muted-text);
+}
+.preview-tag { flex: none; line-height: 1.15; white-space: pre; }
+.preview-tag > div { width: fit-content; padding: 0 .18em; }
+.preview-tag span + span { margin-left: .35em; }
+.simulation-icon { flex: none; width: 10px; height: 10px; transform: rotate(45deg); }
+@keyframes preview-dim { 50% { opacity: .48; } }
+@media (prefers-reduced-motion: no-preference) {
+  .preview-blink { animation: preview-dim 1.4s ease-in-out infinite; }
+}
+#ruleSimulator {
+  margin: var(--ui-space-3) var(--ui-space-4) 0;
+  background: var(--ui-card-bg);
+  border: 1px solid var(--ui-inner-border);
+  border-radius: var(--ui-card-radius);
+}
+#ruleSimulator summary { cursor: pointer; color: var(--ui-text); }
+#ruleSimulator > summary {
+  background: var(--ui-card-title-bg);
+  padding: var(--ui-space-2) var(--ui-space-3);
+  font-weight: bold;
+}
+#ruleSimulator > summary::after {
+  content: "Sample flight only";
+  float: right;
+  font-weight: normal;
+  color: var(--ui-muted-text);
+}
+.simulation-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-3);
+}
+.simulation-grid {
+  display: grid;
+  align-items: end;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ui-gap) var(--ui-space-3);
+}
+.simulation-grid .field { min-width: 0; }
+#simulationFields::after {
+  content: "Time offsets in minutes from the event. Negative before, positive after. Leave blank for missing.";
+  color: var(--ui-muted-text);
+  grid-column: 1 / -1;
+}
+#simulationExtra { padding-top: var(--ui-space-2); }
+#simulationTrace { margin: 0; padding-left: 24px; color: var(--ui-muted-text); overflow-wrap: anywhere; }
+#simulationTrace li { padding: var(--ui-space-1); }
+#simulationTrace .applied-rule { color: var(--ui-text); font-weight: bold; }
+@container rules (max-width: 380px) {
+  .simulation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #simulationTag { width: 100%; }
+}

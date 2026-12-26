@@ -28,6 +28,8 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <utility>
 #include <new>
 #include <set>
 #include <sstream>
@@ -102,7 +104,8 @@ namespace
 		const DatalinkCredentialsSnapshot& credentials,
 		const char* path,
 		const std::string& body,
-		int timeoutMs = kActionTimeoutMs)
+		int timeoutMs = kActionTimeoutMs,
+		bool finalLogoff = false)
 	{
 		try
 		{
@@ -111,7 +114,7 @@ namespace
 				body,
 				credentials.key,
 				timeoutMs,
-				&PluginShutdownRequested,
+				finalLogoff ? nullptr : &PluginShutdownRequested,
 				DatalinkResponseLimitBytes);
 		}
 		catch (const std::exception& exception)
@@ -147,6 +150,31 @@ namespace
 	bool YieldedToDman()
 	{
 		return DatalinkYieldedToDman.load(std::memory_order_acquire);
+	}
+
+	// Two pool threads can otherwise deliver a late poll after logoff, or
+	// log an already-reconnected controller out. Never take this I/O lock
+	// from a regular UI callback. The exit path joins both workers first.
+	std::mutex StationRequestMutex;
+	std::optional<DatalinkCredentialsSnapshot> PendingLogoff; // DatalinkControlMutex
+
+	void SendPendingLogoff(bool exiting)
+	{
+		std::optional<DatalinkCredentialsSnapshot> pending;
+		{
+			std::lock_guard<std::mutex> guard(DatalinkControlMutex);
+			pending = std::exchange(PendingLogoff, std::nullopt);
+		}
+		if (!pending || YieldedToDman()) return;
+		const auto& credentials = *pending;
+		const HttpResponse response = PostToPinede(credentials, "/v1/dcl/logoff",
+			VsmrPinede::BuildStationBody(credentials.callsign), 1000, true);
+		if (!Succeeded(response))
+		{
+			Logger::info("PDC logoff not confirmed: " + Describe(response));
+			if (!exiting && !PluginShutdownRequested.load())
+				QueueDatalinkNotice("Disconnected locally. PINEDE did not confirm logoff.");
+		}
 	}
 
 	// Replaces the tag lists with what PINEDE says this station should show.
@@ -228,6 +256,8 @@ void datalinkLogin(DatalinkLoginRequest request) {
 				DatalinkConnecting.store(false, std::memory_order_release);
 		}
 	} resetConnecting{ request.generation };
+	std::lock_guard<std::mutex> station(StationRequestMutex);
+	SendPendingLogoff(false);
 	// A disconnect can invalidate a login while it is still waiting in the
 	// network queue. Do not announce that stale session to PINEDE.
 	if (!IsCurrentSession(request.generation))
@@ -248,13 +278,18 @@ void datalinkLogin(DatalinkLoginRequest request) {
 	VsmrPinede::PollResult result;
 	const bool connected = Succeeded(response) && VsmrPinede::ParsePollResponse(response.body, result);
 
-	if (!IsCurrentSession(request.generation))
+	if (!IsCurrentSession(request.generation) || YieldedToDman())
 		return;
-
+	if (connected) ApplyPollResult(result, stateRevision);
+	// A controller can cancel during the HTTP call or the notification sound.
+	// Publish only while the generation is still current, under the same lock
+	// that closes the session. No network calls are made under this lock.
+	std::lock_guard<std::mutex> control(DatalinkControlMutex);
+	if (!IsCurrentSession(request.generation) || YieldedToDman())
+		return;
 	if (connected)
 	{
-		ApplyPollResult(result, stateRevision);
-		SetDatalinkStatusMessage("Connected as " + request.credentials.callsign + ".");
+		DatalinkStatusMessage = "Connected as " + request.credentials.callsign + ".";
 		DatalinkConnected.store(true, std::memory_order_release);
 		DatalinkConnecting.store(false, std::memory_order_release);
 		FailedToConnectMessage.store(false, std::memory_order_relaxed);
@@ -266,7 +301,7 @@ void datalinkLogin(DatalinkLoginRequest request) {
 			? "PINEDE sent an answer vSMR cannot read."
 			: Describe(response);
 		ConnectionMessage.store(false, std::memory_order_relaxed);
-		SetDatalinkStatusMessage(failureMessage);
+		DatalinkStatusMessage = failureMessage;
 		DatalinkConnected.store(false, std::memory_order_release);
 		DatalinkConnecting.store(false, std::memory_order_release);
 		Logger::info("PDC login failed: " + failureMessage);
@@ -274,20 +309,21 @@ void datalinkLogin(DatalinkLoginRequest request) {
 	}
 };
 
-// Tells PINEDE the station is gone, so its requests go to the next controller
-// at once instead of after PINEDE's 30 second timeout. Best effort.
-void datalinkLogoff(DatalinkCredentialsSnapshot credentials) {
-	if (credentials.callsign.empty() || credentials.key.empty())
-		return;
-	const HttpResponse response = PostToPinede(
-		credentials,
-		"/v1/dcl/logoff",
-		VsmrPinede::BuildStationBody(credentials.callsign));
-	if (!Succeeded(response))
-		Logger::info("PDC logoff not confirmed: " + Describe(response));
-};
+void ScheduleDatalinkLogoff(DatalinkCredentialsSnapshot credentials)
+{
+	if (credentials.callsign.empty() || credentials.key.empty()) return;
+	std::lock_guard<std::mutex> guard(DatalinkControlMutex);
+	PendingLogoff = std::move(credentials);
+}
+
+void FlushDatalinkLogoff(bool exiting)
+{
+	std::lock_guard<std::mutex> station(StationRequestMutex);
+	SendPendingLogoff(exiting);
+}
 
 void pollMessages(DatalinkPollRequest request) {
+	std::lock_guard<std::mutex> station(StationRequestMutex);
 	struct ResetPollFlag
 	{
 		unsigned long long pollGeneration = 0;
@@ -304,9 +340,17 @@ void pollMessages(DatalinkPollRequest request) {
 		{
 			DatalinkPollInProgress.store(false, std::memory_order_release);
 		}
-		if (!request.reportStatus || !IsCurrentSession(request.generation))
-			return;
-		SetDatalinkStatusMessage(succeeded ? "Poll complete." : "Poll failed.");
+		std::lock_guard<std::mutex> guard(DatalinkControlMutex);
+		if (!IsCurrentSession(request.generation) || YieldedToDman() ||
+			request.pollGeneration != DatalinkPollGeneration.load()) return;
+		const bool changed = DatalinkPollHealth.Observe(succeeded);
+		if (DatalinkPollHealth.Degraded())
+			DatalinkStatusMessage = "PINEDE unavailable. Requests may be stale. Retrying automatically.";
+		else if (changed)
+			DatalinkStatusMessage = "PINEDE connection restored.";
+		else if (request.reportStatus)
+			DatalinkStatusMessage = succeeded ? "Poll complete." : "Poll failed.";
+		if (changed) QueueDatalinkNotice(DatalinkStatusMessage);
 	};
 
 	if (PluginShutdownRequested.load(std::memory_order_relaxed))
@@ -329,7 +373,7 @@ void pollMessages(DatalinkPollRequest request) {
 		VsmrPinede::BuildPollBody(request.credentials.callsign, request.credentials.frequency),
 		kPollTimeoutMs);
 
-	if (!IsCurrentSession(request.generation))
+	if (!IsCurrentSession(request.generation) || YieldedToDman())
 	{
 		completePoll(false);
 		return;
@@ -340,11 +384,15 @@ void pollMessages(DatalinkPollRequest request) {
 		// the key was withdrawn (401), or PINEDE refuses this station (403: its
 		// holder lost approval, or the callsign is not theirs on VATSIM): polling
 		// again would only be refused again, so stop and say why
-		DatalinkConnectionGeneration.fetch_add(1, std::memory_order_acq_rel);
-		DatalinkConnected.store(false, std::memory_order_release);
-		ClearDatalinkTagState();
 		const std::string message = Describe(response);
-		SetDatalinkStatusMessage(message);
+		{
+			std::lock_guard<std::mutex> guard(DatalinkControlMutex);
+			if (!IsCurrentSession(request.generation) || YieldedToDman()) return;
+			DatalinkConnectionGeneration.fetch_add(1, std::memory_order_acq_rel);
+			DatalinkConnected.store(false, std::memory_order_release);
+			DatalinkStatusMessage = message;
+		}
+		ClearDatalinkTagState();
 		QueueDatalinkNotice(message);
 		completePoll(false);
 		return;

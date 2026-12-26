@@ -1254,6 +1254,120 @@
       if (realCommand) api.receive({ version: 1, id: realCommand.id, type: "state.ack", payload: { action: "settings.update", message: "Settings applied" } });
       if (realCommand) api.receive({ version: 1, id: realCommand.id, type: "state.authoritative", payload: { ...realFixture, reason: "reload" } });
     } finally { window.confirm = oldConfirm; }
+
+    await runPreviewTests(api, expect, { initial, outbound, waitFor });
+    await runSourcesTests(api, expect, { initial, outbound, waitFor });
+    await runHistoryTests(api, expect, { initial, outbound, waitFor });
+    const portable = structuredClone(authoritative);
+    portable.reason = "reload";
+    portable.configRevision = "original";
+    portable.settings.managedProfiles = true;
+    portable.settings.configSnapshots = [{ id: "backup1", label: "Previous settings" }];
+    portable.settings.connectionStatus = "Offline";
+    portable.settings.resolutionPreset = "4k";
+    const mixed = portable.profiles.filter(record => record.name);
+    if (mixed.length === 1) {
+      const second = structuredClone(mixed[0]);
+      second.name = "Other profile";
+      portable.profiles.push(second);
+      mixed.push(second);
+    }
+    mixed[0].targets ||= {};
+    mixed[1].targets ||= {};
+    mixed[0].targets.small_icon_boost_resolution_preset = "4k";
+    mixed[1].targets.small_icon_boost_resolution_preset = "1080p";
+    api.receive({ version: 1, id: "portable", type: "state.authoritative", payload: portable });
+    api.open("settings");
+    expect(document.querySelector("#connectionStatus")?.textContent === "Offline",
+      "Connection status is supplied by the active host");
+    const toolsStart = outbound.length;
+    const tool = id => document.getElementById(id);
+    tool("configExport").click();
+    const exported = outbound.at(-1);
+    expect(exported.type === "config.export" && !exported.payload.profiles, "Export requests the verified native settings");
+    api.receive({version: 1, type: "state.ack", id: exported.id, payload: { message: "Settings exported" }});
+    const oldDiagnosticConfirm = window.confirm;
+    window.confirm = () => true;
+    try { tool("diagnosticExport").click(); } finally { window.confirm = oldDiagnosticConfirm; }
+    expect(outbound.at(-1).type === "diagnostics.export", "Diagnostics are exported on explicit confirmation");
+    api.receive({version: 1, type: "state.ack", id: outbound.at(-1).id, payload: { message: "Diagnostics exported" }});
+    const reviewSettings = () => {
+      tool("configImport").click();
+      const request = outbound.at(-1);
+      expect(request.type === "config.import", "Import opens a native picker");
+      api.receive({version: 1, type: "config.review", id: request.id, payload: { profiles: 2, sections: ["profiles", "airports"] }});
+      expect(tool("configImportDialog").open && tool("configImportSummary").textContent.includes("2"),
+        "Import offers a preview before any settings change");
+      return request;
+    };
+    reviewSettings();
+    tool("configImportDialog").close();
+    await waitFor(() => outbound.at(-1)?.type === "config.discard", "Cancelling abandons the reviewed import");
+    const reviewed = reviewSettings();
+    tool("configImportConfirm").click();
+    const merged = outbound.at(-1);
+    expect(merged.type === "config.apply" && merged.payload.importId === reviewed.id &&
+      merged.payload.configRevision === portable.configRevision, "Import confirms only the reviewed settings revision");
+    api.receive({version: 1, type: "state.authoritative", id: merged.id, payload: portable });
+    expect(!outbound.slice(toolsStart).some(message => message.type === "state.save"), "Transfer commands do not autosave");
+    const connectionStart = outbound.length;
+    const activeSettingsInput = document.querySelector("#settingsWeatherAirports");
+    activeSettingsInput.focus();
+    api.receive({ version: 1, type: "connection.state", payload: { connectionStatus: "Connected" } });
+    expect(document.querySelector("#connectionStatus")?.textContent === "Connected" &&
+      document.activeElement === activeSettingsInput && outbound.length === connectionStart,
+      "A connectivity refresh updates its own field without moving focus or saving");
+    for (const sound of ["pdc", "timer"]) {
+      document.querySelector('[data-action="test-' + sound + '-audio"]').click();
+      expect(outbound.at(-1)?.type === "audio.test" && outbound.at(-1)?.payload?.sound === sound,
+        "Sound tests use the corresponding native playback path");
+    }
+    document.querySelector("#configRestoreButton").click();
+    expect(document.querySelector("#configRestoreDialog").open, "Backup chooser opens only after explicit request");
+    document.querySelector('[data-action="restore-config-snapshot"]').click();
+    const restore = outbound.at(-1);
+    expect(restore?.type === "config.restore" && restore.payload.id === "backup1" &&
+      restore.payload.configRevision === "original", "Restoration carries a backup ID and expected revision");
+    api.receive({ version: 1, id: restore.id, type: "state.authoritative", payload:
+      { ...portable, configRevision: "restored", settings: { ...portable.settings, managedProfiles: false } } });
+    expect(document.querySelector("#configRestoreButton").disabled &&
+      document.querySelector('.settings-recovery-actions [data-action="restore-bundled-defaults"]').disabled,
+      "External profiles cannot be overwritten by managed backup or factory reset");
+    api.receive({ version: 1, id: "managed", type: "state.authoritative", payload: portable });
+
+    const eyeStart = outbound.length;
+    document.querySelector("#runtimeGroupsButton").click();
+    document.querySelector('[data-runtime-group="browser-hostile-group"]')?.click();
+    const eye = outbound.slice(eyeStart).find(message => message.type === "aviso.group.visibility");
+    expect(eye && eye.payload.visible === false, "Visibility is submitted to the runtime");
+    const switched = structuredClone(portable);
+    switched.aviso.vsmr_groups[0].visible = false;
+    api.receive({ version: 1, id: eye?.id, type: "state.authoritative", payload:
+      { ...switched, reason: "group", configRevision: "group-change" } });
+    await new Promise(resolve => setTimeout(resolve, 180));
+    expect(!outbound.slice(eyeStart).some(message => message.type === "state.save"),
+      "Visibility does not trigger a second map save");
+    weatherAirports.value = "single";
+    weatherAirports.dispatchEvent(new Event("change", { bubbles: true }));
+    const closeStart = outbound.length;
+    document.querySelector("#closeButton").click();
+    const firstSave = outbound.slice(closeStart).find(message => message.type === "state.save");
+    expect(firstSave && !firstSave.payload.aviso && firstSave.payload.configRevision === "group-change" &&
+      firstSave.payload.profiles.find(record => record.name === mixed[1].name)?.targets?.small_icon_boost_resolution_preset === "1080p",
+      "An immediate close flushes settings without changing other profiles or resending the map");
+    expect(!document.querySelector("#controlWindow").classList.contains("hidden"),
+      "Close waits for a durable save acknowledgement");
+    api.receive({ version: 1, id: firstSave.id, type: "state.error", payload: { message: "Disk busy" } });
+    expect(document.querySelector("#saveStatus").textContent === "Not saved" &&
+      !document.querySelector("#controlWindow").classList.contains("hidden"), "Save failure keeps edits visible");
+    document.querySelector('[data-action="retry-save"]').click();
+    await waitFor(() => outbound.slice(closeStart).filter(message => message.type === "state.save").length === 2 &&
+      document.querySelector("#saveStatus").textContent === "Saved", "Retry saves the retained edits");
+    weatherAirports.value = "all";
+    weatherAirports.dispatchEvent(new Event("change", { bubbles: true }));
+    api.receive({ version: 1, type: "window.close.request", payload: {} });
+    await waitFor(() => document.querySelector("#controlWindow").classList.contains("hidden"),
+      "Native close requests also flush edits before closing");
   } catch (error) {
     failures.push(`unexpected browser exception: ${error?.stack || error}`);
   }

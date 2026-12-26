@@ -5,12 +5,14 @@
 #include "aviso/AvisoDocumentModel.hpp"
 #include "aviso/AvisoOverrides.hpp"
 #include "plugin/Plugin.hpp"
+#include "integrations/VsidBridgeClient.hpp"
 #include "radar/RadarScreen.hpp"
 #include "radar/RadarScreen.Registry.hpp"
 #include "rdf/RdfOverlay.hpp"
 #include "control_center/ControlCenterMessageProtocol.hpp"
 #include "control_center/ControlCenterPerformance.hpp"
 #include "control_center/ControlCenterUpdater.hpp"
+#include "control_center/ControlCenterSources.hpp"
 #include "shared/logging/Logger.hpp"
 
 #include "rapidjson/document.h"
@@ -349,6 +351,19 @@ CSMRPlugin* VsmrControlCenterBridgeImpl::OwnerPlugin() const
 	return static_cast<CSMRPlugin*>(Owner->GetPlugIn());
 }
 
+std::string VsmrControlCenterBridgeImpl::ConnectionStatus() const
+{
+	const auto* plugin = OwnerPlugin();
+	if (!plugin || !Owner) return "Offline";
+	const auto state = plugin->GetDatalinkControlState();
+	const auto vsid = VsmrVsid::GetInterfaceState(Owner->getActiveAirport());
+	const char* pdc = state.yieldedToDman ? "DMAN" : state.connecting ? "Connecting" :
+		state.degraded ? "Degraded" : state.connected ? "Online" : "Offline";
+	return std::string("PDC ") + pdc + "  |  vSID " +
+		(vsid.providerReady ? "Ready" : vsid.bridgeLoaded ? "Not ready" : "Offline") +
+		"  |  CDM " + (state.cdmBridgeReady ? "Ready" : state.cdmBridgeLoaded ? "Not ready" : "Offline");
+}
+
 void VsmrControlCenterBridgeImpl::BuildSettings(
 	rapidjson::Value& settings,
 	Allocator& allocator) const
@@ -358,6 +373,22 @@ void VsmrControlCenterBridgeImpl::BuildSettings(
 		return;
 
 	AddString(settings, "profileFile", Owner->ConfigPath, allocator);
+	AddString(settings, "connectionStatus", ConnectionStatus(), allocator);
+	VsmrControlCenterSources::AddSettings(Owner, settings, allocator);
+	const bool managed = Owner->CurrentConfig && Owner->CurrentConfig->hasManagedSettings();
+	settings.AddMember("managedProfiles", managed, allocator);
+	rapidjson::Value snapshots(rapidjson::kArrayType);
+	if (managed)
+	{
+		for (const auto& entry : Owner->CurrentConfig->configSnapshots())
+		{
+			rapidjson::Value item(rapidjson::kObjectType);
+			AddString(item, "id", entry.first, allocator);
+			AddString(item, "label", entry.second, allocator);
+			snapshots.PushBack(item, allocator);
+		}
+	}
+	settings.AddMember("configSnapshots", snapshots, allocator);
 	AddString(
 		settings,
 		"avisoFile",

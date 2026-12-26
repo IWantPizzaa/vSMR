@@ -29,6 +29,16 @@ VsmrBridgeAction VsmrControlCenterProtocol::ActionFromType(
 	if (type == "window.drag" || type == "window.drag.start") return VsmrBridgeAction::WindowDragStart;
 	if (type == "state.save" || type == "save.all") return VsmrBridgeAction::StateSave;
 	if (type == "state.reload" || type == "reload.all") return VsmrBridgeAction::StateReload;
+	if (type == "config.export") return VsmrBridgeAction::ConfigExport;
+	if (type == "config.import") return VsmrBridgeAction::ConfigImport;
+	if (type == "config.apply") return VsmrBridgeAction::ConfigApply;
+	if (type == "config.discard") return VsmrBridgeAction::ConfigDiscard;
+	if (type == "diagnostics.export") return VsmrBridgeAction::DiagnosticsExport;
+	if (type == "preview.rules") return VsmrBridgeAction::PreviewRules;
+	if (type == "aviso.source") return VsmrBridgeAction::AvisoSource;
+	if (type == "config.restore") return VsmrBridgeAction::ConfigRestore;
+	if (type == "audio.test") return VsmrBridgeAction::AudioTest;
+	if (type == "connection.request") return VsmrBridgeAction::ConnectionRequest;
 	if (type == "state.reset") return VsmrBridgeAction::StateReset;
 	if (type == "runtime.profile.change") return VsmrBridgeAction::RuntimeProfileChange;
 	if (type == "runtime.mode.change") return VsmrBridgeAction::RuntimeModeChange;

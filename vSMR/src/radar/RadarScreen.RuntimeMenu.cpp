@@ -722,8 +722,8 @@ struct CSMRRadar::RuntimeMenuPopupRenderer
 						const auto taxiMode = vsidState.liveLfpgTaxiAvailable
 							? vsidState.lfpgTaxiMode : vsidState.lastSubmittedLfpgTaxiMode;
 						const bool selected = VsmrVsid::IsLfpgTaxiActionSelected(mode.action, taxiMode);
-						drawRuntimeButton(mode.objectId, minimumTaxiing ? leftArea : rightArea, mode.label, canSubmit && vsidState.lfpgTaxiCommandsAvailable,
-							selected, false, vsidState.liveLfpgTaxiAvailable ? mode.tooltip :
+						drawRuntimeButton(mode.objectId, minimumTaxiing ? leftArea : rightArea, mode.label, canSubmit && vsidState.lfpgTaxiCommandsAvailable && !vsidState.lfpgTaxiPending,
+							selected, false, vsidState.lfpgTaxiPending ? "Waiting for vSID to confirm the LFPG areas" : vsidState.liveLfpgTaxiAvailable ? mode.tooltip :
 							"Live area status unavailable in this vSID build. Highlight shows only the last command sent by vSMR.");
 					}
 					contentTop += kPopupActionHeight + 3;
@@ -786,7 +786,8 @@ struct CSMRRadar::RuntimeMenuPopupRenderer
 			plugin != nullptr && !state.remoteSession && state.connected && !state.pollInProgress && !state.yieldedToDman,
 			false,
 			false,
-			state.yieldedToDman ? "PDC handled by DMAN: vSMR does not poll PINEDE" : "Ask PINEDE for PDC requests now");
+			state.yieldedToDman ? "PDC handled by DMAN: vSMR does not poll PINEDE" :
+			state.degraded ? "PINEDE unavailable. Requests may be stale. Retry now." : "Ask PINEDE for PDC requests now");
 		// PINEDE takes one poller per station, and DMAN is polling this one
 		const bool canConnect = state.controllerConnected && state.hasKey && !state.yieldedToDman;
 		drawRuntimeButton(
@@ -1296,11 +1297,12 @@ struct CSMRRadar::RuntimeMenuPopupRenderer
 			if (cpdlcPanel)
 				// DMAN serving this station's PDC is a working PDC, not an outage
 				drawIntegrationTitle("PDC", datalinkState.yieldedToDman ? "DMAN" :
-					datalinkState.connected ? "Online" : (datalinkState.connecting ? "Connecting" : "Offline"),
+					datalinkState.degraded ? "Degraded" : datalinkState.connected ? "Online" : (datalinkState.connecting ? "Connecting" : "Offline"),
 					datalinkState.yieldedToDman ? std::optional<bool>{true} :
-					datalinkState.connecting ? std::optional<bool>{} : std::optional<bool>{datalinkState.connected});
+					(datalinkState.connecting || datalinkState.degraded) ? std::optional<bool>{} : std::optional<bool>{datalinkState.connected});
 			else
-				drawIntegrationTitle("vSID", vsidState.providerReady ? "Online" : "Offline", vsidState.providerReady);
+				drawIntegrationTitle("vSID", vsidState.lfpgTaxiPending ? "Pending" : vsidState.providerReady ? "Online" : "Offline",
+					vsidState.lfpgTaxiPending ? std::optional<bool>{} : std::optional<bool>{vsidState.providerReady});
 		}
 		else DrawTextEllipsis(hdc, titleText, insetPopup ? "Insets" : title, palette.text);
 

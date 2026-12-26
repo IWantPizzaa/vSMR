@@ -7,7 +7,7 @@ param(
     [string]$ArtifactsDirectory = "",
     [string]$ReuseLoaderFromFeedDirectory = "",
     [ValidatePattern("^\d+\.\d+\.\d+(?:-beta\.\d+)?$")]
-    [string]$Version = "2.0.8",
+    [string]$Version = "2.1.0",
     [string]$Configuration = "Release",
     [string]$Platform = "Win32",
     [ValidatePattern("^(auto|v\d+)$")]
@@ -19,9 +19,9 @@ param(
     [ValidatePattern("^(|[0-9a-fA-F]{64})$")]
     [string]$UpdateSignerCertSha256 = "",
     [ValidatePattern("^\d+\.\d+\.\d+$")]
-    [string]$LoaderVersion = "1.3.0",
+    [string]$LoaderVersion = "1.4.0",
     [ValidatePattern("^\d+\.\d+\.\d+$")]
-    [string]$MinimumLoaderVersion = "1.3.0",
+    [string]$MinimumLoaderVersion = "1.4.0",
     [ValidateRange(1, 65535)]
     [int]$RuntimeAbi = 1,
     [string]$TimestampUrl = "http://timestamp.digicert.com",
@@ -338,6 +338,11 @@ Assert-File $CrashHandlerPdbPath
 $dllPath = Join-Path $BuildOutputDirectory "vSMR.dll"
 $dataPath = Join-Path $BuildOutputDirectory "vSMR_Data"
 Assert-File $dllPath
+if ([version]$MinimumLoaderVersion -lt [version]'1.4.0' -or
+    [version]$MinimumLoaderVersion -gt [version]$LoaderVersion -or
+    [Diagnostics.FileVersionInfo]::GetVersionInfo($dllPath).FileVersion -ne ($LoaderVersion + '.0')) {
+    throw 'The packaged loader must match its declared version and support portable settings (1.4.0 or later).'
+}
 $reusedLoader = $false
 if ($ReuseLoaderFromFeedDirectory) {
     if ($Version.Contains('-')) { throw 'Reusing a previous loader currently requires a stable release.' }
@@ -384,11 +389,13 @@ try {
         $legacyPath = Join-Path $packageStage ("vSMR_Data/" + $legacyName)
         if (Test-Path -LiteralPath $legacyPath -PathType Leaf) { Remove-Item -LiteralPath $legacyPath -Force }
     }
-    # Fresh installations start with an empty user layer. The installer keeps
-    # an existing config.json unless ReplaceUserData was explicitly requested.
-    [IO.File]::WriteAllText((Join-Path $packageStage 'vSMR_Data/config.json'), "{}`n", [Text.UTF8Encoding]::new($false))
-    foreach ($item in @(Get-ChildItem -LiteralPath (Join-Path $packageStage 'vSMR_Data') -Force -Recurse)) {
-        if (($item.Name -ieq 'config.json' -and $item.FullName -ne (Join-Path $packageStage 'vSMR_Data/config.json')) -or $item.Name -ieq 'UserData' -or $item.Name -ieq '.update') {
+    # Even {} would overwrite existing preferences on zip extraction or a
+    # Controller Pack refresh. Only the runtime creates the user's config.
+    $privateNames = @('config.json', 'UserData', 'Backups', 'vSMR_Backups', 'Cache', 'Logs',
+        '.update', 'UpdateBaselines', 'Data_Updates', 'AVISO_Updates', 'INSTALLATION.json',
+        'AVISO-UPDATE-REPORT.json', 'DATA-UPDATE-REPORT.json', 'version.json')
+    foreach ($item in @(Get-ChildItem -LiteralPath $packageStage -Force -Recurse)) {
+        if ($privateNames -contains $item.Name) {
             throw "User-owned configuration or updater state must never enter a release package: $($item.Name)"
         }
     }

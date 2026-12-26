@@ -13,6 +13,7 @@
 
 namespace VsmrControlCenterDialogInternal
 {
+	bool ChooseTransferPath(HWND owner, const std::string& action, std::string& path, std::string& error);
 	inline constexpr UINT kWebViewMessageReceivedMessage = WM_APP + 0x560;
 	inline constexpr UINT kWebViewFallbackMessage = WM_APP + 0x561;
 	inline constexpr UINT kWebViewReadyMessage = WM_APP + 0x562;

@@ -111,6 +111,12 @@ public:
 		std::string& message) const;
 	CSMRPlugin* OwnerPlugin() const;
 	void ApplyRdfEnabled(bool enabled);
+	std::string ConnectionStatus() const;
+	rapidjson::Document PendingSettings;
+	std::string PendingSettingsId, PendingRevision;
+	bool TransferFile(const VsmrControlCenterProtocol::DecodedEnvelope& envelope, std::string& error);
+	bool RefreshAfterRestore(const std::string& requestId, const std::string& action, std::string& error);
+	void BuildDiagnostics(rapidjson::Document& report);
 	void BuildSettings(
 		rapidjson::Value& settings,
 		VsmrControlCenterBridgeInternal::Allocator& allocator) const;

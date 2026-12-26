@@ -157,7 +157,7 @@ public:
 			return;
 
 		const std::filesystem::path logPath =
-			std::filesystem::u8path(Logger::DLL_PATH) / L"vsmr.log";
+			std::filesystem::u8path(Logger::DLL_PATH) / L"Logs" / L"vsmr.log";
 		VsmrProcessSync::Mutex processLock;
 		if (!processLock.Open(L"Log", VsmrProcessSync::PathIdentity(logPath)) || !processLock.Lock(5)) return;
 		// Keep support logs bounded. Probe periodically so verbose rendering traces
@@ -165,6 +165,9 @@ public:
 		static unsigned long writesUntilSizeProbe = 0;
 		if (writesUntilSizeProbe == 0)
 		{
+			std::error_code ec;
+			std::filesystem::create_directories(logPath.parent_path(), ec);
+			if (ec) return;
 			WIN32_FILE_ATTRIBUTE_DATA attributes = {};
 			if (::GetFileAttributesExW(logPath.c_str(), GetFileExInfoStandard, &attributes) &&
 				attributes.nFileSizeHigh == 0 &&

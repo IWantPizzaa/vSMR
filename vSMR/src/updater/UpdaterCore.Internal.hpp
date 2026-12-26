@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "shared/PortableRuntimeStorage.hpp"
 
 #include <rapidjson/document.h>
 
@@ -188,6 +189,7 @@ namespace vsmr::updater::internal
 		std::filesystem::path storageRoot;
 		std::filesystem::path sessionLockStorageRoot;
 		std::filesystem::path statePath;
+		std::filesystem::path settingsPath;
 		State state;
 		ULONGLONG startedTick = ::GetTickCount64();
 		bool cancelled = false;
@@ -195,10 +197,13 @@ namespace vsmr::updater::internal
 		explicit Context(const StartupOptions& startupOptions)
 			: options(startupOptions),
 			storageRoot(startupOptions.testStorageDirectory.empty()
-				? GetUpdaterStorageDirectory() : startupOptions.testStorageDirectory),
+				? GetUpdaterStorageDirectory(startupOptions.installRoot) : startupOptions.testStorageDirectory),
 			sessionLockStorageRoot(startupOptions.testStorageDirectory.empty()
 				? GetProductionSessionLockStorageRoot() : startupOptions.testStorageDirectory),
-			statePath(storageRoot / L"state.json")
+			statePath(storageRoot / L"state.json"),
+			settingsPath(startupOptions.testStorageDirectory.empty()
+				? VsmrPortable::UpdaterSettings(startupOptions.installRoot, VsmrPortable::LegacyAppRoot())
+				: storageRoot / L"config.json")
 		{
 			state.installedVersion = startupOptions.currentVersion;
 		}
@@ -220,7 +225,6 @@ namespace vsmr::updater::internal
 	std::string Hex(const BYTE* bytes, DWORD size);
 	std::string SecureRandomHex(DWORD byteCount);
 	bool ProbeWritableDirectory(const std::filesystem::path& directory) noexcept;
-	std::filesystem::path LocalAppDataUpdaterCandidate() noexcept;
 	std::filesystem::path TemporaryUpdaterCandidate() noexcept;
 	std::string UtcNow();
 	std::string UtcAfterSeconds(std::uint64_t seconds);

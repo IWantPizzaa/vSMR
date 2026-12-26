@@ -5,6 +5,9 @@
 #include <winver.h>
 
 #include "bootstrap/RuntimeApi.hpp"
+#include "shared/PortableRuntimeStorage.hpp"
+#include "shared/LegacyBackups.hpp"
+#include "updater/FileUpdateTransaction.hpp"
 #include "bootstrap/loader/LoaderVersion.hpp"
 #include "bootstrap/loader/RuntimeReleaseState.hpp"
 #include "updater/UpdaterCore.hpp"
@@ -278,10 +281,9 @@ namespace
 		try
 		{
 			std::lock_guard<std::mutex> guard(gBootstrapLogMutex);
-			const std::filesystem::path directory =
-				vsmr::updater::GetUpdaterStorageDirectory();
-			if (directory.empty())
-				return;
+			const std::filesystem::path root = ModulePath().parent_path();
+			if (!root.is_absolute()) return;
+			const std::filesystem::path directory = root / L"Logs";
 			std::error_code error;
 			std::filesystem::create_directories(directory, error);
 			if (error)
@@ -318,6 +320,31 @@ namespace
 		vsmr::updater::ground_layout_aviso::Sync(task->dataRoot, message);
 		if (!message.empty())
 			AppendBootstrapLog(message);
+		// Old installations may contain hundreds of megabytes of full
+		// backups. Verify them off the radar thread, after a healthy migration.
+		try
+		{
+			const auto root = task->dataRoot.parent_path();
+			std::string bytes;
+			rapidjson::Document settings;
+			const auto legacy = VsmrPortable::LegacyAppRoot();
+			if ((VsmrPortableConfig::IsPlain(root / L"vSMR_Backups", true) ||
+				(legacy.is_absolute() && VsmrPortableConfig::IsPlain(legacy / L"Runtime", true))) &&
+				!vsmr::updater::files::HasTransaction(root) &&
+				vsmr::updater::files::ReadText(VsmrPortableConfig::StateFile(task->dataRoot), bytes, 16ULL * 1024 * 1024) &&
+				VsmrJson::ParseDocument(settings, bytes).IsObject() && settings.HasMember("_migration"))
+			{
+				const auto& flags = settings["_migration"];
+				if (flags.IsObject() && flags.HasMember("portable") && flags["portable"].IsTrue() &&
+					flags.HasMember("legacy_profiles") && flags["legacy_profiles"].IsTrue() &&
+					flags.HasMember("legacy_aviso") && flags["legacy_aviso"].IsTrue())
+				{
+					VsmrLegacyBackups::Migrate(root);
+					VsmrLegacyBackups::PruneShadows(legacy);
+				}
+			}
+		}
+		catch (...) { AppendBootstrapLog(L"Backup cleanup deferred."); }
 		delete task;
 		// The worker must keep this DLL mapped until its last instruction.
 		::FreeLibraryAndExitThread(loaderModule, 0);
@@ -736,48 +763,22 @@ namespace
 	}
 
 	std::vector<std::filesystem::path> RuntimeShadowDirectories(
+		const std::filesystem::path& installRoot,
 		const std::string& version)
 	{
-		std::vector<std::filesystem::path> candidates;
 		const std::wstring versionDirectory = SafeVersionDirectory(version);
-		auto appendCandidate = [&](const std::filesystem::path& root)
-			{
-				if (root.empty())
-					return;
-				const std::filesystem::path candidate =
-					(root / L"vSMR" / L"Runtime" / versionDirectory).lexically_normal();
-				if (std::find(candidates.begin(), candidates.end(), candidate) == candidates.end())
-					candidates.push_back(candidate);
-			};
+		std::vector<std::filesystem::path> candidates = {
+			installRoot / L"Cache" / L"Runtime" / versionDirectory
+		};
 
-		std::array<wchar_t, MAX_PATH> localAppData{};
-		if (SUCCEEDED(::SHGetFolderPathW(
-			nullptr,
-			CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE,
-			nullptr,
-			SHGFP_TYPE_CURRENT,
-			localAppData.data())))
-		{
-			appendCandidate(std::filesystem::path(localAppData.data()));
-		}
-		std::vector<wchar_t> localAppDataEnvironment(32768U, L'\0');
-		const DWORD environmentLength = ::GetEnvironmentVariableW(
-			L"LOCALAPPDATA",
-			localAppDataEnvironment.data(),
-			static_cast<DWORD>(localAppDataEnvironment.size()));
-		if (environmentLength > 0 && environmentLength < localAppDataEnvironment.size())
-		{
-			appendCandidate(std::filesystem::path(std::wstring(
-				localAppDataEnvironment.data(), environmentLength)));
-		}
-
+		// Read-only installations must still be able to load their runtime.
 		std::vector<wchar_t> temporary(32768U, L'\0');
 		const DWORD length = ::GetTempPathW(
 			static_cast<DWORD>(temporary.size()), temporary.data());
 		if (length > 0 && length < temporary.size())
 		{
-			appendCandidate(std::filesystem::path(
-				std::wstring(temporary.data(), length)));
+			candidates.push_back(std::filesystem::path(std::wstring(temporary.data(), length)) /
+				L"vSMR" / L"Runtime" / versionDirectory);
 		}
 		return candidates;
 	}
@@ -795,7 +796,8 @@ namespace
 			};
 			std::vector<Candidate> candidates;
 			std::error_code error;
-			if (!std::filesystem::is_directory(runtimeRoot, error) || error)
+			if (!VsmrPortable::IsOrdinaryDirectory(runtimeRoot.parent_path()) ||
+				!VsmrPortable::IsOrdinaryDirectory(runtimeRoot))
 				return;
 
 			for (std::filesystem::recursive_directory_iterator iterator(
@@ -808,6 +810,11 @@ namespace
 				if (error)
 				{
 					error.clear();
+					continue;
+				}
+				if (::GetFileAttributesW(iterator->path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)
+				{
+					iterator.disable_recursion_pending();
 					continue;
 				}
 				if (!iterator->is_regular_file(error) || error)
@@ -935,6 +942,7 @@ namespace
 	}
 
 	bool CreateVerifiedShadowCopy(
+		const std::filesystem::path& installRoot,
 		const std::filesystem::path& source,
 		const std::string& version,
 		std::array<BYTE, 32U>& verifiedSourceHash,
@@ -953,7 +961,7 @@ namespace
 			return false;
 
 		const std::vector<std::filesystem::path> directories =
-			RuntimeShadowDirectories(version);
+			RuntimeShadowDirectories(installRoot, version);
 		std::wstring lastError;
 		for (const std::filesystem::path& directory : directories)
 		{
@@ -1053,7 +1061,7 @@ namespace
 		RuntimeAttempt& attempt,
 		std::wstring& errorMessage)
 	{
-		// Runtime shadows share one per-user LocalAppData cache. Keep copy,
+		// Runtime shadows are shared across processes. Keep copy,
 		// pruning, and LoadLibrary under one cross-process guard so another
 		// EuroScope process cannot delete a finalized-but-not-yet-loaded shadow.
 		NamedMutexGuard shadowCacheGuard;
@@ -1066,6 +1074,7 @@ namespace
 		}
 		std::array<BYTE, 32U> verifiedRuntimeHash{};
 		if (!CreateVerifiedShadowCopy(
+			installRoot,
 			canonicalRuntimePath,
 			version,
 			verifiedRuntimeHash,
@@ -1081,7 +1090,7 @@ namespace
 			return false;
 		}
 
-		// The final path can live in the per-user Temp tree when LocalAppData is
+		// The final path can live in the per-user Temp tree when portable storage is
 		// unavailable. Lease the finalized file against writers and deletion, then
 		// hash that exact path again while the lease remains held through
 		// LoadLibraryExW. This closes the move-to-load substitution window without
@@ -1286,6 +1295,7 @@ void __declspec(dllexport) EuroScopePlugInInit(
 			return;
 		}
 		const std::filesystem::path installRoot = loaderPath.parent_path();
+		VsmrPortable::PruneLogs(installRoot);
 		const std::filesystem::path dataRoot = installRoot / L"vSMR_Data";
 		const std::filesystem::path canonicalRuntimePath =
 			installRoot / kRuntimeRelativePath;

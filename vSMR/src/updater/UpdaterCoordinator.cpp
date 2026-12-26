@@ -210,7 +210,7 @@ namespace vsmr::updater::internal
 			::DeleteFileW((context.storageRoot / L"quarantine" /
 				(Utf8ToWide(previousState.availableVersion) + L".json")).c_str());
 		}
-		const Config config = LoadConfig(context.storageRoot / L"config.json", startupOptions.defaultChannel);
+		const Config config = LoadConfig(context.settingsPath, startupOptions.defaultChannel);
 		if ((!config.autoCheck && !forceDiscovery) ||
 			(!forceDiscovery && IsFutureUtc(previousState.nextCheckUtc)))
 		{
@@ -701,7 +701,7 @@ namespace vsmr::updater::internal
 		try
 		{
 			const fs::path storage = update.updaterStoragePath.empty()
-				? GetUpdaterStorageDirectory() : update.updaterStoragePath;
+				? GetUpdaterStorageDirectory(update.installationRoot) : update.updaterStoragePath;
 			if (storage.empty() || update.rollbackBackupPath.empty() ||
 				!IsPathBelow(update.rollbackBackupPath, storage / L"backups"))
 			{

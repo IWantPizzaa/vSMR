@@ -1,5 +1,5 @@
 #include "UpdaterUrlPolicyTests.hpp"
-#include "control_center/UpdaterConfigSchema.hpp"
+#include "shared/UpdaterConfigSchema.hpp"
 #include "updater/UpdaterCore.Internal.hpp"
 #include "updater/UpdaterReleaseModel.hpp"
 #include "updater/UpdaterTransport.hpp"

@@ -887,6 +887,9 @@
   // made while it is in flight remain in `state` and are sent by the next
   // queue pass; a save acknowledgement never replaces the live model.
   let saveInFlight = null;
+  let closeAfterSave = false;
+  let saveFailed = false;
+  const avisoSnapshots = new WeakMap();
   let autosaveTimer = 0;
   let autosaveQueued = false;
   const editorClipboard = { tag: "", color: "" };

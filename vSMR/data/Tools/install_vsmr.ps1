@@ -16,6 +16,12 @@ $ErrorActionPreference = "Stop"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $AvisoFileNamePattern = '^[A-Za-z0-9]{4}(?:_[A-Za-z0-9][A-Za-z0-9_-]{0,47})?\.geojson$'
 
+function Resolve-InstalledMetadata([string]$Directory, [string]$Name) {
+    $current = Join-Path $Directory ('System/' + $Name.ToLowerInvariant().Replace('-', '_'))
+    if (Test-Path -LiteralPath $current -PathType Leaf) { return $current }
+    return Join-Path $Directory $Name
+}
+
 function Resolve-NonRootDirectoryPath([string]$Path, [string]$Description) {
     if ([string]::IsNullOrWhiteSpace($Path)) { throw "$Description cannot be empty." }
     $fullPath = [System.IO.Path]::GetFullPath($Path)
@@ -90,6 +96,65 @@ function Copy-DirectoryContents([string]$Source, [string]$Destination) {
     }
 }
 
+# A single digest covers the rollback payload, including any historical user
+# data. Retention skips renamed, edited, foreign or incomplete backups. Never
+# follow a link when inspecting a candidate for recursive removal.
+function Get-BackupFingerprint([string]$Directory) {
+    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $pending.Push([IO.DirectoryInfo]::new($Directory))
+    $entries = [Collections.Generic.List[string]]::new()
+    while ($pending.Count) {
+        $folder = $pending.Pop()
+        if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked backup directory.' }
+        foreach ($item in $folder.EnumerateFileSystemInfos()) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked backup file.' }
+            $relative = $item.FullName.Substring($Directory.Length + 1)
+            if ($item -is [IO.DirectoryInfo]) {
+                $entries.Add($relative + '/')
+                $pending.Push($item)
+            } elseif ($relative -ne 'TRANSACTION-OUTCOME.json') {
+                $entries.Add((Get-FileSha256 $item.FullName) + '  ' + $relative)
+            }
+        }
+    }
+    $entries.Sort([StringComparer]::Ordinal)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha256.ComputeHash($Utf8NoBom.GetBytes(($entries -join "`n")))).Replace('-', '') }
+    finally { $sha256.Dispose() }
+}
+
+function Remove-ObsoleteBackups {
+    $root = Get-Item -LiteralPath $BackupRoot -Force
+    if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    $kept = 0
+    foreach ($candidate in @(Get-ChildItem -LiteralPath $BackupRoot -Directory |
+        Where-Object { $_.Name -match '^vSMR-before-\d+\.\d+\.\d+(?:-beta\.\d+)?-\d{8}_\d{6}-[a-f0-9]{8}$' } |
+        Sort-Object CreationTimeUtc -Descending)) {
+        $path = $candidate.FullName
+        try {
+            Assert-ChildPath $path $BackupRoot
+            if ($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $journal = Get-Item -LiteralPath (Join-Path $path 'TRANSACTION-OUTCOME.json') -Force
+            if ($journal.Attributes -band [IO.FileAttributes]::ReparsePoint -or $journal.Length -gt 128KB) { continue }
+            $record = [IO.File]::ReadAllText($journal.FullName) | ConvertFrom-Json
+            if ($record.kind -ne 'vSMR install transaction outcome' -or $record.status -ne 'committed' -or
+                $record.destination -ne $DestinationDirectory -or $record.rollback_backup -ne $path -or
+                $record.backup_sha256 -notmatch '^[a-f0-9]{64}$' -or
+                $record.backup_sha256 -ne (Get-BackupFingerprint $path)) { continue }
+            & (Join-Path $PSScriptRoot 'restore_vsmr_backup.ps1') -DestinationDirectory $DestinationDirectory -BackupDirectory $path -ValidateOnly
+            if ($kept -lt 2 -or $path -eq $backupDirectory) {
+                $metadata = [IO.File]::ReadAllText((Join-Path $path 'BACKUP-METADATA.json')) | ConvertFrom-Json
+                if ($metadata.had_data -and $metadata.had_dll -and
+                    (Test-Path -LiteralPath (Join-Path $path 'vSMR_Data/Runtime/vSMR.Runtime.dll') -PathType Leaf)) {
+                    ++$kept
+                }
+                continue
+            }
+            Remove-Item -LiteralPath $path -Recurse -Force
+        } catch { Write-Warning "Backup retained at '$path': $($_.Exception.Message)" }
+    }
+}
+
 function Write-TransactionOutcome([string]$Path, [string]$Status, [string]$TransactionId, [string]$RollbackBackup, [bool]$LoaderPreserved) {
     $outcome = [ordered]@{
         schema_version = 1
@@ -100,6 +165,9 @@ function Write-TransactionOutcome([string]$Path, [string]$Status, [string]$Trans
         destination = $DestinationDirectory
         rollback_backup = $RollbackBackup
         loader_preserved = $LoaderPreserved
+    }
+    if ($Status -eq 'committed' -and $backupFingerprint) {
+        $outcome.backup_sha256 = $backupFingerprint
     }
     [System.IO.File]::WriteAllText(
         $Path,
@@ -123,6 +191,7 @@ if (Test-Path -LiteralPath (Join-Path $destinationData '.update/journal.json')) 
 }
 
 Assert-File $PackageDll
+Assert-File (Join-Path $PackageData 'default.json')
 Assert-File (Join-Path $PackageData "RELEASE-METADATA.json")
 Assert-File (Join-Path $PackageData "SHA256SUMS.txt")
 Assert-File (Join-Path $PackageData "AVISO-UPDATE-POLICY.json")
@@ -142,6 +211,9 @@ foreach ($line in @(Get-Content -LiteralPath (Join-Path $PackageData "SHA256SUMS
     if ([string]::IsNullOrWhiteSpace($line)) { continue }
     if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { throw "The package SHA256SUMS.txt is invalid." }
     $relative = $Matches[2].Replace('/', '\')
+    if ($relative -match '(^|\\)(config\.json|UserData|Cache|Logs|Backups|vSMR_Backups|\.update|UpdateBaselines|Data_Updates|AVISO_Updates)(\\|$)') {
+        throw "The package contains user-owned or local state: $relative"
+    }
     if ([System.IO.Path]::IsPathRooted($relative) -or @($relative.Split('\') | Where-Object { $_ -eq '..' }).Count -gt 0) {
         throw "Unsafe package manifest path: $relative"
     }
@@ -296,9 +368,8 @@ foreach ($name in $policyDeleteNames) {
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($BackupRoot)) {
-    $BackupRoot = Join-Path $DestinationDirectory "vSMR_Backups"
-}
+$manageBackups = [string]::IsNullOrWhiteSpace($BackupRoot)
+if ($manageBackups) { $BackupRoot = Join-Path $DestinationDirectory "Backups" }
 $BackupRoot = Resolve-NonRootDirectoryPath $BackupRoot "BackupRoot"
 if (Test-PathEqualOrChild $BackupRoot $destinationData) {
     throw "BackupRoot cannot be inside the vSMR_Data directory being replaced."
@@ -351,6 +422,9 @@ if (-not $PSCmdlet.ShouldProcess($DestinationDirectory, "Install vSMR $($release
 }
 
 [System.IO.Directory]::CreateDirectory($BackupRoot) | Out-Null
+if ($manageBackups -and ((Get-Item -LiteralPath $BackupRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "The automatic backup folder cannot be a link: $BackupRoot"
+}
 [System.IO.Directory]::CreateDirectory($backupDirectory) | Out-Null
 if ($hadDll) { Copy-Item -LiteralPath $destinationDll -Destination $backupDirectory }
 if ($hadData) { Copy-Item -LiteralPath $destinationData -Destination $backupDirectory -Recurse }
@@ -381,6 +455,7 @@ $backupMetadata = [ordered]@{
     $Utf8NoBom)
 
 $operationId = [Guid]::NewGuid().ToString("N")
+$backupFingerprint = $null
 $transactionOutcomePath = Join-Path $backupDirectory "TRANSACTION-OUTCOME.json"
 Write-TransactionOutcome $transactionOutcomePath "prepared" $operationId $backupDirectory $preserveTopLevelLoader
 $stageRoot = Join-Path $DestinationDirectory (".vsmr-install-" + $operationId)
@@ -389,6 +464,12 @@ $oldDllSwap = Join-Path $DestinationDirectory (".vsmr-previous-dll-" + $operatio
 Assert-ChildPath $stageRoot $DestinationDirectory
 Assert-ChildPath $oldDataSwap $DestinationDirectory
 Assert-ChildPath $oldDllSwap $DestinationDirectory
+$dataSwapped = $false
+$dllSwapped = $false
+$transactionCommitted = $false
+# Include all staging operations in the cleanup scope, even when the previous
+# installation contains unreadable files and the swap never starts.
+try {
 [System.IO.Directory]::CreateDirectory($stageRoot) | Out-Null
 $stageData = Join-Path $stageRoot "vSMR_Data"
 Copy-Item -LiteralPath $PackageData -Destination $stageData -Recurse
@@ -396,12 +477,8 @@ $stageDll = Join-Path $stageRoot "vSMR.dll"
 if (-not $preserveTopLevelLoader) { Copy-Item -LiteralPath $PackageDll -Destination $stageDll }
 
 if ($hadData -and -not $ReplaceUserData) {
-    # Let the layered loader import an existing legacy profile file on first
-    # launch when this installation has never had a user config.json.
-    if ((Test-Path -LiteralPath (Join-Path $destinationData 'vSMR_Profiles.json') -PathType Leaf) -and
-        -not (Test-Path -LiteralPath (Join-Path $destinationData 'config.json') -PathType Leaf)) {
-        Remove-Item -LiteralPath (Join-Path $stageData 'config.json') -Force
-    }
+    # Keep any legacy config and UserData available for the runtime's verified
+    # migration. Root-level portable preferences are never part of this swap.
     $immutableNames = @(
         'vSMR_webUI', 'CrashReporter', 'Licenses', 'Runtime', 'Tools',
         'RELEASE-METADATA.json', 'SHA256SUMS.txt', 'INSTALLATION.json',
@@ -423,7 +500,7 @@ if ($hadData -and -not $ReplaceUserData) {
     # The generic copy above preserves custom sounds. Restore incoming WAVs
     # when the installed copy still matches the previous package checksum.
     $oldAudioHashes = @{}
-    $oldChecksums = Join-Path $destinationData 'SHA256SUMS.txt'
+    $oldChecksums = Resolve-InstalledMetadata $destinationData 'SHA256SUMS.txt'
     if (Test-Path -LiteralPath $oldChecksums -PathType Leaf) {
         foreach ($line in @(Get-Content -LiteralPath $oldChecksums)) {
             if ($line -match '^([0-9a-fA-F]{64})  vSMR_Data[\\/]Audio[\\/]([A-Za-z0-9_.-]+\.wav)$') {
@@ -465,7 +542,7 @@ if (Test-Path -LiteralPath $incomingProfiles -PathType Leaf) {
         $profileBaseline = Get-UserDataBaseline $profilesName
         # An old package hash can prove the entire profile file is unmodified.
         $unchangedProfiles = $false
-        $oldChecksums = Join-Path $destinationData 'SHA256SUMS.txt'
+        $oldChecksums = Resolve-InstalledMetadata $destinationData 'SHA256SUMS.txt'
         if ((Test-Path -LiteralPath $installedProfiles -PathType Leaf) -and (Test-Path -LiteralPath $oldChecksums -PathType Leaf)) {
             foreach ($line in Get-Content -LiteralPath $oldChecksums) {
                 if ($line -match '^([0-9a-f]{64})  vSMR_Data[\\/]vSMR_Profiles\.json$') {
@@ -483,25 +560,7 @@ if (Test-Path -LiteralPath $incomingProfiles -PathType Leaf) {
     Save-UserDataBaseline $profilesName $incomingProfiles
 }
 
-$avisoReport = [ordered]@{
-    schema_version = 1
-    release = [string]$releaseMetadata.version
-    operation = if ($ReloadAviso) { 'manual_reload' } else { 'release_update' }
-    policy = if ($ReloadAviso) { 'all' } else { [string]$avisoPolicy.aviso.update }
-    modified_file_policy = if ($ReloadAviso) { 'protect_setting' } else { [string]$avisoPolicy.aviso.modified_files }
-    protected_modified_files = $false
-    baseline_source = 'none'
-    updated = @()
-    added = @()
-    preserved_modified = @()
-    merged = @()
-    merge_conflicts = @()
-    preserved_user_deleted = @()
-    deleted = @()
-    preserved_deleted_modified = @()
-    custom_preserved = @()
-}
-
+$protectModified = $false
 if ($hadData -and -not $ReplaceUserData) {
     $installedAviso = Join-Path $destinationData 'AVISO'
     $stageAviso = Join-Path $stageData 'AVISO'
@@ -514,7 +573,7 @@ if ($hadData -and -not $ReplaceUserData) {
     }
 
     $oldBaseline = @{}
-    $oldInventoryPath = Join-Path $destinationData 'AVISO-INVENTORY.json'
+    $oldInventoryPath = Resolve-InstalledMetadata $destinationData 'AVISO-INVENTORY.json'
     if (Test-Path -LiteralPath $oldInventoryPath -PathType Leaf) {
         try {
             $candidateInventory = Get-Content -LiteralPath $oldInventoryPath -Raw | ConvertFrom-Json
@@ -526,7 +585,6 @@ if ($hadData -and -not $ReplaceUserData) {
                     }
                 }
                 $oldBaseline = ConvertTo-AvisoHashTable $candidateInventory
-                $avisoReport.baseline_source = 'inventory'
             }
         }
         catch {
@@ -534,8 +592,7 @@ if ($hadData -and -not $ReplaceUserData) {
         }
     }
     if ($oldBaseline.Count -eq 0) {
-        $oldBaseline = Read-LegacyAvisoHashTable (Join-Path $destinationData 'SHA256SUMS.txt')
-        if ($oldBaseline.Count -gt 0) { $avisoReport.baseline_source = 'legacy_sha256sums' }
+        $oldBaseline = Read-LegacyAvisoHashTable (Resolve-InstalledMetadata $destinationData 'SHA256SUMS.txt')
     }
     $effectiveBaseline = @{}
     foreach ($name in @($oldBaseline.Keys)) {
@@ -556,8 +613,6 @@ if ($hadData -and -not $ReplaceUserData) {
     $modifiedPolicy = if ($ReloadAviso) { 'protect_setting' } else { [string]$avisoPolicy.aviso.modified_files }
     $protectModified = $modifiedPolicy -eq 'preserve' -or
         ($modifiedPolicy -eq 'protect_setting' -and -not [bool]$ReplaceModifiedAviso)
-    $avisoReport.protected_modified_files = [bool]$protectModified
-    $incomingDirectory = Join-Path $stageData ("AVISO_Updates\" + [string]$releaseMetadata.version)
 
     foreach ($name in @($replaceNames | Sort-Object -Unique)) {
         Assert-AvisoFileName $name
@@ -570,7 +625,6 @@ if ($hadData -and -not $ReplaceUserData) {
         if (-not $installedExists -and $protectModified -and
             ($oldBaseline.ContainsKey($name) -or (Get-UserDataBaseline $relative))) {
             $null = Merge-UserDataFile $relative $packageFile $false
-            $avisoReport.preserved_user_deleted += $name
             continue
         }
         $modified = $false
@@ -583,14 +637,10 @@ if ($hadData -and -not $ReplaceUserData) {
         }
 
         if ($installedExists -and $modified -and $protectModified) {
-            [System.IO.Directory]::CreateDirectory($incomingDirectory) | Out-Null
-            Copy-Item -LiteralPath $packageFile -Destination (Join-Path $incomingDirectory $name) -Force
             $merge = Merge-UserDataFile $relative $packageFile $false
             if ($merge.status -like 'merged*') {
-                $avisoReport.merged += $name
                 $effectiveBaseline[$name] = [string]$packageInventoryTable[$name]
-                if ($merge.conflicts.Count) { $avisoReport.merge_conflicts += $name }
-            } else { $avisoReport.preserved_modified += $name }
+            }
             continue
         }
 
@@ -598,7 +648,6 @@ if ($hadData -and -not $ReplaceUserData) {
         Copy-Item -LiteralPath $packageFile -Destination $stageFile -Force
         $effectiveBaseline[$name] = [string]$packageInventoryTable[$name]
         Save-UserDataBaseline $relative $packageFile
-        if ($installedExists) { $avisoReport.updated += $name } else { $avisoReport.added += $name }
     }
 
     foreach ($name in @($policyDeleteNames | Sort-Object -Unique)) {
@@ -613,23 +662,16 @@ if ($hadData -and -not $ReplaceUserData) {
             $modified = $installedHash -ne [string]$oldBaseline[$name]
         }
         if ($modified -and $protectModified) {
-            $avisoReport.preserved_deleted_modified += $name
+            $script:mergeReport.files += [pscustomobject]@{
+                file = 'AVISO/' + $name
+                status = 'preserved_deleted_modified'
+                conflicts = @('The map is no longer bundled. Local edits were retained.')
+            }
             continue
         }
         Remove-Item -LiteralPath $stageFile -Force
         $effectiveBaseline.Remove($name)
         $script:mergeNewHashes.Remove('AVISO/' + $name)
-        $avisoReport.deleted += $name
-    }
-
-    $knownNames = @{}
-    foreach ($name in @($packageInventoryTable.Keys) + @($oldBaseline.Keys) + @($policyDeleteNames)) {
-        $knownNames[[string]$name] = $true
-    }
-    if (Test-Path -LiteralPath $installedAviso -PathType Container) {
-        $avisoReport.custom_preserved = @(Get-ChildItem -LiteralPath $installedAviso -Filter '*.geojson' -File |
-            Where-Object { -not $knownNames.ContainsKey($_.Name) } |
-            ForEach-Object { $_.Name } | Sort-Object)
     }
 
     $effectiveInventoryFiles = [ordered]@{}
@@ -648,28 +690,13 @@ if ($hadData -and -not $ReplaceUserData) {
         ((ConvertTo-Json $effectiveInventory -Depth 5) + "`n"),
         $Utf8NoBom)
 }
-else {
-    $avisoReport.protected_modified_files = $false
-    $avisoReport.added = @($avisoInventory.files.PSObject.Properties | ForEach-Object { [string]$_.Name })
-    foreach ($name in $avisoReport.added) {
+elseif ($script:legacyPackage) {
+    foreach ($name in $packageInventoryTable.Keys) {
         Save-UserDataBaseline ('AVISO/' + $name) (Join-Path $PackageData ('AVISO/' + $name))
     }
 }
 
 Complete-UserDataMerge
-
-$avisoNeedsReview = @(
-    $avisoReport.preserved_modified, $avisoReport.merged,
-    $avisoReport.merge_conflicts, $avisoReport.preserved_user_deleted,
-    $avisoReport.deleted, $avisoReport.preserved_deleted_modified,
-    $avisoReport.custom_preserved
-    ) | Where-Object { @($_).Count -gt 0 }
-if ($avisoNeedsReview.Count -gt 0) {
-    [System.IO.File]::WriteAllText(
-        (Join-Path $stageData 'AVISO-UPDATE-REPORT.json'),
-        ((ConvertTo-Json $avisoReport -Depth 8) + "`n"),
-        $Utf8NoBom)
-}
 
 $installationMetadata = [ordered]@{
     schema_version = 1
@@ -679,7 +706,7 @@ $installationMetadata = [ordered]@{
     source_commit = [string]$releaseMetadata.git_commit
     user_data_preserved = -not [bool]$ReplaceUserData
     aviso_reload = [bool]$ReloadAviso
-    aviso_modified_files_protected = [bool]$avisoReport.protected_modified_files
+    aviso_modified_files_protected = [bool]$protectModified
     loader_preserved = $preserveTopLevelLoader
     validation_scope = if ($preserveTopLevelLoader) { "runtime_and_data" } else { "full_package" }
     package_loader_version = $packageLoaderVersion
@@ -697,10 +724,27 @@ $installationMetadata = [ordered]@{
     ((ConvertTo-Json $installationMetadata -Depth 10) + "`n"),
     $Utf8NoBom)
 
-$dataSwapped = $false
-$dllSwapped = $false
-$transactionCommitted = $false
-try {
+    # A two-step rename also works on case-insensitive Windows volumes.
+    $aircraftTypes = Join-Path $stageData 'ICAO_Aircraft.json'
+    if (Test-Path -LiteralPath $aircraftTypes -PathType Leaf) {
+        $temporaryName = Join-Path $stageRoot ([Guid]::NewGuid().ToString('N'))
+        [IO.File]::Move($aircraftTypes, $temporaryName)
+        [IO.File]::Move($temporaryName, (Join-Path $stageData 'icao_aircraft.json'))
+    }
+
+    # Keep the distribution format readable by previous loaders. Relocate
+    # verified manifests only inside the private, staged installation.
+    $stageSystem = Join-Path $stageData 'System'
+    [void][IO.Directory]::CreateDirectory($stageSystem)
+    foreach ($name in @('INSTALLATION.json', 'RELEASE-METADATA.json', 'SHA256SUMS.txt', 'AVISO-INVENTORY.json', 'AVISO-UPDATE-POLICY.json')) {
+        $target = Join-Path $stageSystem $name.ToLowerInvariant().Replace('-', '_')
+        Move-Item -LiteralPath (Join-Path $stageData $name) -Destination $target -Force
+    }
+
+    if ($manageBackups) {
+        try { $backupFingerprint = Get-BackupFingerprint $backupDirectory }
+        catch { Write-Warning "Backup retention skipped: $($_.Exception.Message)" }
+    }
     if ($hadData) { Move-Item -LiteralPath $destinationData -Destination $oldDataSwap }
     Move-Item -LiteralPath $stageData -Destination $destinationData
     $dataSwapped = $true
@@ -751,3 +795,7 @@ foreach ($obsoleteSwap in @($oldDllSwap, $oldDataSwap)) {
 Write-Host "Installed vSMR $($releaseMetadata.version)."
 if ($preserveTopLevelLoader) { Write-Host "Preserved the loaded top-level vSMR.dll loader." }
 Write-Host "Rollback backup: $backupDirectory"
+if ($backupFingerprint) {
+    try { Remove-ObsoleteBackups }
+    catch { Write-Warning "Installation succeeded. Backup retention was skipped: $($_.Exception.Message)" }
+}

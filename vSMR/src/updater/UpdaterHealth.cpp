@@ -144,7 +144,7 @@ namespace vsmr::updater::internal
 		const char* newPhase)
 	{
 		const fs::path storage = update.updaterStoragePath.empty()
-			? GetUpdaterStorageDirectory() : update.updaterStoragePath;
+			? GetUpdaterStorageDirectory(update.installationRoot) : update.updaterStoragePath;
 		if (storage.empty() || update.healthMarkerPath.empty() ||
 			!IsPathBelow(update.healthMarkerPath, storage / L"health"))
 		{

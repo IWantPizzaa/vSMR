@@ -4,6 +4,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // PDC through PINEDE, the French vACC's datalink server. Pilots ask LFXX for
@@ -59,6 +60,40 @@ namespace VsmrPinede
 		// Text shown in the PDC and message dialogs
 		std::map<std::string, std::string> displayedText;
 	};
+
+	// Snapshot of the read-only fields reviewed before sending a clearance.
+	// SDK-owned strings and flight plan handles must not span DoModal().
+	struct FlightPlanSnapshot
+	{
+		std::string callsign, aircraft, origin, destination, runway, sid, squawk;
+		int altitude = 0;
+		bool operator==(const FlightPlanSnapshot& other) const
+		{
+			return std::tie(callsign, aircraft, origin, destination, runway, sid, squawk, altitude) ==
+				std::tie(other.callsign, other.aircraft, other.origin, other.destination,
+					other.runway, other.sid, other.squawk, other.altitude);
+		}
+	};
+
+	// Keep retrying a transient outage, but never silently claim a healthy
+	// session after two successive failed polls (including malformed replies).
+	struct PollHealth
+	{
+		unsigned failures = 0;
+		bool Degraded() const noexcept { return failures >= 2; }
+		bool Observe(bool success) noexcept
+		{
+			const bool previous = Degraded();
+			if (success) failures = 0;
+			else if (!previous) ++failures;
+			return previous != Degraded();
+		}
+	};
+
+	inline bool ShouldLogoff(bool online, bool connecting, bool dman, bool proxy) noexcept
+	{
+		return (online || connecting) && !dman && !proxy;
+	}
 
 	struct ClearanceFields
 	{

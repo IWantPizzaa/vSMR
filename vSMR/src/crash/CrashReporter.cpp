@@ -1,4 +1,5 @@
 #include "platform/windows/PrecompiledHeader.hpp"
+#include "shared/PortableConfig.hpp"
 #include "crash/CrashReporter.hpp"
 #include "crash/CrashReportProtocol.hpp"
 #include "crash/CrashReportSupport.hpp"
@@ -326,7 +327,7 @@ namespace
 
 	void ReadBuildMetadata(const std::filesystem::path& moduleDirectory, SharedState& state)
 	{
-		const std::string json = ReadSmallFile(moduleDirectory / L"vSMR_Data" / L"RELEASE-METADATA.json");
+		const std::string json = ReadSmallFile(VsmrPortableConfig::Technical(moduleDirectory / L"vSMR_Data", L"release_metadata.json", L"RELEASE-METADATA.json"));
 		if (json.empty())
 		{
 			VsmrCrashProtocol::CopyText(state.sourceState, "metadata-unavailable");
@@ -429,6 +430,7 @@ namespace VsmrCrashReporter
 				gRegistrationStatus = "inactive: no writable crash-report directory";
 				return false;
 			}
+			VsmrCrashSupport::ImportLegacyReports(moduleDirectory, selectedDirectory);
 			VsmrCrashSupport::ApplyRetention(selectedDirectory);
 
 			const std::wstring reportDirectoryNative =

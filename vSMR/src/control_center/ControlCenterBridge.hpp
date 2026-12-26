@@ -16,6 +16,16 @@ enum class VsmrBridgeAction
 	StateSave,
 	StateReload,
 	StateReset,
+	ConfigRestore,
+	ConfigExport,
+	ConfigImport,
+	ConfigApply,
+	ConfigDiscard,
+	DiagnosticsExport,
+	PreviewRules,
+	AvisoSource,
+	AudioTest,
+	ConnectionRequest,
 	RuntimeProfileChange,
 	RuntimeModeChange,
 	RuntimeGroupVisibility,
@@ -50,6 +60,7 @@ struct VsmrBridgeHostCallbacks
 {
 	std::function<void(const std::string&)> sendJson;
 	std::function<void()> closeWindow;
+	std::function<bool(const std::string&, std::string&, std::string&)> chooseTransferPath;
 	std::function<void()> beginWindowDrag;
 	std::function<void(const std::string& resource, const std::string& requestId, const std::string& path)> requestComputerLoad;
 	std::function<void(const std::string& requestId)> requestResetDefaults;

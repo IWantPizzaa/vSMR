@@ -1,7 +1,10 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "aviso/AvisoSharedConfig.hpp"
+#include "shared/PortableConfig.hpp"
 #include "config/LayeredConfig.hpp"
 #include "shared/JsonDocument.hpp"
+#include "rapidjson/stringbuffer.h"
+#include "rapidjson/writer.h"
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +40,7 @@ namespace VsmrAvisoSharedConfig
 			Snapshot snapshot;
 			Stamp defaults;
 			Stamp user;
+			Stamp state;
 			Clock::time_point checked{};
 			std::uint64_t used = 0;
 			bool initialized = false;
@@ -126,7 +130,12 @@ namespace VsmrAvisoSharedConfig
 				}
 				VsmrLayeredConfig::Put(relevant, key, *section, relevant.GetAllocator());
 			}
-			revision = Revision(bytes);
+			// A menu click also updates config.json. Only map inputs should
+			// trigger a full radar reload via the shared AVISO revision.
+			rapidjson::StringBuffer buffer;
+			rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+			relevant.Accept(writer);
+			revision = Revision(std::string(buffer.GetString(), buffer.GetSize()));
 			return true;
 		}
 	}
@@ -156,20 +165,25 @@ namespace VsmrAvisoSharedConfig
 				return cached.snapshot;
 			cached.checked = now;
 			Stamp defaultsStamp;
-			Stamp userStamp;
+			Stamp userStamp, stateStamp;
 			std::string error;
 			const auto defaultPath = directory / "default.json";
-			const auto userPath = directory / "config.json";
-			if (!Stat(defaultPath, defaultsStamp, error) || !Stat(userPath, userStamp, error))
+			auto userPath = VsmrPortableConfig::UserFile(directory);
+			std::error_code ec;
+			if (!std::filesystem::exists(userPath, ec) && !ec)
+				userPath = VsmrPortableConfig::OldFile(directory);
+			const auto state = VsmrPortableConfig::StateFile(directory);
+			if ((VsmrPortableConfig::Installed(directory) && !Stat(state, stateStamp, error)) || !Stat(defaultPath, defaultsStamp, error) || !Stat(userPath, userStamp, error))
 			{
 				cached.snapshot = { nullptr, {}, error };
 				cached.initialized = true;
 				return cached.snapshot;
 			}
 			if (!forceRefresh && cached.initialized && cached.snapshot.error.empty() &&
-				cached.defaults == defaultsStamp && cached.user == userStamp) return cached.snapshot;
+				cached.defaults == defaultsStamp && cached.user == userStamp && cached.state == stateStamp) return cached.snapshot;
 			cached.defaults = defaultsStamp;
 			cached.user = userStamp;
+			cached.state = stateStamp;
 			cached.initialized = true;
 			if (userStamp.exists && !defaultsStamp.exists)
 			{
@@ -179,11 +193,21 @@ namespace VsmrAvisoSharedConfig
 			auto effective = std::make_shared<rapidjson::Document>();
 			effective->SetObject();
 			std::string defaultsRevision = "missing";
-			std::string userRevision = "missing";
+			// A first manual preference creates config.json but supplies no map inputs.
+			std::string userRevision = Revision("{}");
 			if (defaultsStamp.exists && !Load(defaultPath, true, *effective, defaultsRevision, error))
 			{
 				cached.snapshot = { nullptr, {}, error };
 				return cached.snapshot;
+			}
+			if (stateStamp.exists)
+			{
+				rapidjson::Document flags;
+				std::string revision;
+				if (!Load(state, false, flags, revision, error)) return cached.snapshot = { nullptr, {}, error };
+				if (flags.HasMember("_migration"))
+					VsmrLayeredConfig::Put(*effective, "_migration", flags["_migration"], effective->GetAllocator());
+				defaultsRevision += ":" + revision;
 			}
 			if (userStamp.exists)
 			{

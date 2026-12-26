@@ -85,10 +85,13 @@ BOOL CVsmrControlCenterDialog::OnInitDialog()
 		// Close on the next UI message so OnDestroy can release it safely.
 		const HWND window = GetSafeHwnd();
 		if (::IsWindow(window))
-			::PostMessage(window, WM_CLOSE, 0, 0);
+			CloseAcknowledged = ::PostMessage(window, WM_CLOSE, 0, 0) != FALSE;
 	};
 	callbacks.beginWindowDrag = [this]() {
 		BeginNativeWindowDrag();
+	};
+	callbacks.chooseTransferPath = [this](const std::string& action, std::string& path, std::string& error) {
+		return ChooseTransferPath(GetSafeHwnd(), action, path, error);
 	};
 	callbacks.requestComputerLoad =
 		[this](const std::string& resource, const std::string& requestId, const std::string& path) {

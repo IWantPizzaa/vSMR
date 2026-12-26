@@ -6,6 +6,7 @@ function Initialize-UserDataMerge([string]$InstalledData, [string]$StagedData, [
     }
     $script:mergeInstalledData = $InstalledData
     $script:mergeStageData = $StagedData
+    $script:legacyPackage = Test-Path -LiteralPath (Join-Path $PackageData 'vSMR_Profiles.json') -PathType Leaf
     $script:mergeOldHashes = @{}
     $script:mergeNewHashes = @{}
     $script:mergeReport = [ordered]@{ schema_version = 1; release = $Release; files = @() }
@@ -25,7 +26,7 @@ function Initialize-UserDataMerge([string]$InstalledData, [string]$StagedData, [
     }
     foreach ($name in @($script:mergeOldHashes.Keys)) {
         $baseline = Get-UserDataBaseline $name
-        if ($baseline) { Save-UserDataBaseline $name $baseline }
+        if ($baseline) { Save-UserDataBaseline $name $baseline -FromInstalled }
     }
 }
 
@@ -38,19 +39,24 @@ function Get-UserDataBaseline([string]$RelativePath) {
     return $null
 }
 
-function Save-UserDataBaseline([string]$RelativePath, [string]$Source) {
+function Save-UserDataBaseline([string]$RelativePath, [string]$Source, [switch]$FromInstalled) {
     $target = Join-Path $script:mergeStageData ('UpdateBaselines/' + $RelativePath)
     Assert-ChildPath $target (Join-Path $script:mergeStageData 'UpdateBaselines')
+    # Layered AVISO edits are stored in config.json. The installed map is
+    # already its own reference until a legacy file edit or deletion is found.
+    # Older packages still need full copies for their three-way merge.
+    if (-not $script:legacyPackage -and $RelativePath.StartsWith('AVISO/')) {
+        $mapRoot = if ($FromInstalled) { $script:mergeInstalledData } else { $script:mergeStageData }
+        $map = Join-Path $mapRoot $RelativePath
+        if ((Test-Path -LiteralPath $map -PathType Leaf) -and (Get-FileSha256 $map) -eq (Get-FileSha256 $Source)) {
+            if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force }
+            $script:mergeNewHashes.Remove($RelativePath)
+            return
+        }
+    }
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
     Copy-Item -LiteralPath $Source -Destination $target -Force
     $script:mergeNewHashes[$RelativePath] = Get-FileSha256 $target
-}
-
-function Save-IncomingUserData([string]$RelativePath, [string]$Incoming) {
-    $target = Join-Path $script:mergeStageData ('Data_Updates/' + $script:mergeReport.release + '/' + $RelativePath)
-    Assert-ChildPath $target (Join-Path $script:mergeStageData 'Data_Updates')
-    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
-    Copy-Item -LiteralPath $Incoming -Destination $target -Force
 }
 
 function Merge-UserDataFile([string]$RelativePath, [string]$Incoming, [bool]$Profiles) {
@@ -60,7 +66,7 @@ function Merge-UserDataFile([string]$RelativePath, [string]$Incoming, [bool]$Pro
     $report = [ordered]@{ file = $RelativePath; status = 'preserved_no_baseline'; conflicts = @() }
     if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
         $report.status = 'preserved_user_deletion'
-        $report.conflicts = @('File was deleted locally; incoming defaults saved separately.')
+        $report.conflicts = @('File was deleted locally. Incoming defaults retained as a merge baseline.')
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
     } elseif ($baseline) {
         try {
@@ -82,9 +88,9 @@ function Merge-UserDataFile([string]$RelativePath, [string]$Incoming, [bool]$Pro
             $report.conflicts = @($_.Exception.Message)
         }
     }
-    # Retain incoming files for conflict review and for first-upgrade migration.
-    if ($report.status -ne 'merged') { Save-IncomingUserData $RelativePath $Incoming }
+    # The same reference serves both migration and conflict review.
     Save-UserDataBaseline $RelativePath $Incoming
+    if ($script:mergeNewHashes.ContainsKey($RelativePath)) { $report.reference = 'UpdateBaselines/' + $RelativePath }
     $script:mergeReport.files += [pscustomobject]$report
     return [pscustomobject]$report
 }
@@ -96,16 +102,16 @@ function Complete-UserDataMerge {
         if (Test-Path -LiteralPath $legacyBaseline -PathType Leaf) { Remove-Item -LiteralPath $legacyBaseline -Force }
         $null = $script:mergeNewHashes.Remove('vSMR_Profiles.json')
     }
-    [IO.Directory]::CreateDirectory($baselineRoot) | Out-Null
-    $index = [ordered]@{ schema_version = 1; files = $script:mergeNewHashes }
-    [IO.File]::WriteAllText((Join-Path $baselineRoot 'BASELINE-HASHES.json'),
-        ($index | ConvertTo-Json -Depth 5), $Utf8NoBom)
-    if (@($script:mergeReport.files).Count -gt 0) {
-        [IO.File]::WriteAllText((Join-Path $script:mergeStageData 'DATA-UPDATE-REPORT.json'),
-            ($script:mergeReport | ConvertTo-Json -Depth 8), $Utf8NoBom)
+    if ($script:mergeNewHashes.Count) {
+        [IO.Directory]::CreateDirectory($baselineRoot) | Out-Null
+        $index = [ordered]@{ schema_version = 1; files = $script:mergeNewHashes }
+        [IO.File]::WriteAllText((Join-Path $baselineRoot 'BASELINE-HASHES.json'),
+            ($index | ConvertTo-Json -Depth 5), $Utf8NoBom)
     }
     $review = @($script:mergeReport.files | Where-Object { $_.status -ne 'merged' })
     if ($review.Count) {
-        Write-Warning "$($review.Count) user data file(s) need review; user edits were retained. See vSMR_Data/DATA-UPDATE-REPORT.json and Data_Updates."
+        $reportPath = Join-Path $backupDirectory 'DATA-UPDATE-REPORT.json'
+        [IO.File]::WriteAllText($reportPath, ($script:mergeReport | ConvertTo-Json -Depth 8), $Utf8NoBom)
+        Write-Warning "$($review.Count) user data file(s) need review; user edits were retained. See $reportPath."
     }
 }

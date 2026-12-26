@@ -6,9 +6,14 @@
 #include "config/LayeredConfig.hpp"
 #include "config/RuntimeConfig.hpp"
 #include "shared/JsonDocument.hpp"
+#include "shared/PortableAssets.hpp"
+#include "shared/PortableConfig.hpp"
 #include "shared/logging/Logger.hpp"
 #include "updater/UpdaterVerification.hpp"
 #include "rapidjson/pointer.h"
+#include "rapidjson/stringbuffer.h"
+#include "rapidjson/writer.h"
+#include <map>
 
 #include <algorithm>
 #include <cctype>
@@ -26,6 +31,29 @@ namespace VsmrAvisoOverrides
         using Allocator = Document::AllocatorType;
         using VsmrLayeredConfig::Member;
         using VsmrLayeredConfig::Put;
+
+        // Only migrate known user-owned directories after the canonical migration
+        // has succeeded. Rename on the same volume, without overwriting existing
+        // files. A conflict or a sharing violation leaves the original accessible.
+        void AdoptUserDirectories(const std::filesystem::path& dataRoot)
+        {
+            namespace fs = std::filesystem;
+            const auto previous = dataRoot / L"UserData";
+            const auto portable = VsmrPortableAssets::UserDirectory(dataRoot);
+            const auto plainDirectory = [](const fs::path& path) { return VsmrPortableConfig::IsPlain(path, true); };
+            if (previous == portable || !plainDirectory(dataRoot) || !plainDirectory(previous)) return;
+            for (const auto* name : { L"Maps", L"Profiles", L"Baselines", L"StandZones" })
+            {
+                const auto source = previous / name;
+                if (!plainDirectory(source)) continue;
+                std::error_code ec;
+                fs::create_directory(portable, ec);
+                if (ec || !plainDirectory(portable) ||
+                    !::MoveFileExW(source.c_str(), (portable / name).c_str(), MOVEFILE_WRITE_THROUGH))
+                    Logger::info("Retained original AVISO user directory: " + source.u8string());
+            }
+            ::RemoveDirectoryW(previous.c_str()); // succeeds only when empty
+        }
 
         std::string Upper(std::string text)
         {
@@ -82,6 +110,53 @@ namespace VsmrAvisoOverrides
                 Put(target, targetKey, keyed, allocator);
             }
             return true;
+        }
+
+        // The editor expands absent opacity and accent fields and changes
+        // hex casing on load. These are display defaults, not user edits.
+        void TrimEditorDefaults(Value& patch, const Value& source)
+        {
+            const auto trimEmpty = [](Value& parent, const char* key) {
+                auto* child = Member(parent, key);
+                if (child && child->IsObject() && child->ObjectEmpty()) parent.RemoveMember(key);
+            };
+            auto* groups = Member(patch, "groups");
+            const auto* defaults = Member(source, "vsmr_groups");
+            if (groups && groups->IsObject() && defaults && defaults->IsArray())
+            {
+                for (const auto& group : defaults->GetArray())
+                {
+                    const auto id = Identity(group, false);
+                    auto* entry = Member(*groups, id.c_str());
+                    auto* accent = entry ? Member(*entry, "accent") : nullptr;
+                    const auto* base = Member(group, "accent");
+                    if (!accent || !accent->IsString() || (base && !base->IsString())) continue;
+                    if (Upper(accent->GetString()) == (base ? Upper(base->GetString()) : "#84B7D5"))
+                    {
+                        entry->RemoveMember("accent");
+                        trimEmpty(*groups, id.c_str());
+                    }
+                }
+                trimEmpty(patch, "groups");
+            }
+            auto* document = Member(patch, "document");
+            auto* metadata = document ? Member(*document, "metadata") : nullptr;
+            auto* opacity = metadata ? Member(*metadata, "background_opacities") : nullptr;
+            const auto* original = Member(source, "metadata");
+            const auto* baseline = original ? Member(*original, "background_opacities") : nullptr;
+            if (!opacity || !opacity->IsObject() || (baseline && !baseline->IsObject())) return;
+            for (const char* key : { "dark", "light", "real" })
+            {
+                const auto* value = Member(*opacity, key);
+                const auto* base = baseline ? Member(*baseline, key) : nullptr;
+                if (!base && baseline && std::string(key) != "real")
+                    base = Member(*baseline, std::string(key) == "dark" ? "night" : "day");
+                if (value && value->IsNumber() && (base ? *value == *base : value->GetDouble() == 1.0))
+                    opacity->RemoveMember(key);
+            }
+            trimEmpty(*metadata, "background_opacities");
+            trimEmpty(*document, "metadata");
+            trimEmpty(patch, "document");
         }
 
         std::string EscapePointer(const std::string& key)
@@ -174,17 +249,22 @@ namespace VsmrAvisoOverrides
         {
             if (AirportKey(source).empty() || Upper(source.extension().u8string()) != ".GEOJSON") return false;
             const auto parent = std::filesystem::weakly_canonical(source.parent_path());
-            const auto bundled = std::filesystem::weakly_canonical(dataRoot / "AVISO");
-            if (_wcsicmp(bundled.c_str(), parent.c_str()) == 0) return true;
-            const auto remoteRoot = std::filesystem::weakly_canonical(
-                dataRoot / "UserData" / "France-Ground-Layouts");
+            // Either cache tree can be absent while the other one is active.
+            // A missing directory must not make an immutable map editable.
+            const auto sameDirectory = [](const auto& actual, const auto& expected) {
+                std::error_code ec;
+                const auto resolved = std::filesystem::weakly_canonical(expected, ec);
+                return !ec && _wcsicmp(actual.c_str(), resolved.c_str()) == 0;
+            };
+            if (sameDirectory(parent, dataRoot / "AVISO")) return true;
             const std::string commit = parent.parent_path().filename().u8string();
             return _wcsicmp(parent.filename().c_str(), L"GeoJSON") == 0 &&
                 commit.size() == 40 &&
                 std::all_of(commit.begin(), commit.end(), [](char c) {
                     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
                 }) &&
-                _wcsicmp(parent.parent_path().parent_path().c_str(), remoteRoot.c_str()) == 0;
+                (sameDirectory(parent.parent_path().parent_path(), VsmrPortableAssets::CacheDirectory(dataRoot)) ||
+                 sameDirectory(parent.parent_path().parent_path(), VsmrPortableAssets::LegacyCacheDirectory(dataRoot)));
         }
         catch (...) { return false; }
     }
@@ -206,7 +286,135 @@ namespace VsmrAvisoOverrides
         const Value* source = settings != nullptr ? Member(*settings, "custom_file") : nullptr;
         if (source == nullptr || !source->IsString() || source->GetStringLength() == 0) return {};
         const auto path = std::filesystem::u8path(source->GetString());
-        return (path.is_absolute() ? path : dataRoot / path).lexically_normal().u8string();
+        return VsmrPortableAssets::ResolveUserPath(dataRoot, path).u8string();
+    }
+
+    namespace
+    {
+        // The supplier can regenerate label IDs during an AIRAC. Require an
+        // exact match, including the text and palette, on both sides. A name
+        // alone cannot identify repeated signs on different taxiways.
+        std::string LabelKey(const Value& feature)
+        {
+            const auto* geometry = Member(feature, "geometry");
+            const auto* properties = Member(feature, "properties");
+            if (!geometry || !properties) return {};
+            const auto* type = Member(*geometry, "type");
+            const auto* coordinates = Member(*geometry, "coordinates");
+            if (!type || *type != "Point" || !coordinates || !coordinates->IsArray() ||
+                coordinates->Size() != 2 || !(*coordinates)[0].IsNumber() || !(*coordinates)[1].IsNumber()) return {};
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+            writer.StartArray();
+            coordinates->Accept(writer);
+            for (const char* key : { "name", "style_id", "text-field" })
+            {
+                const auto* item = Member(*properties, key);
+                if (!item || !item->IsString() || !item->GetStringLength()) return {};
+                item->Accept(writer);
+            }
+            if (const auto* palettes = Member(*properties, "geometry_palettes"))
+            {
+                if (!palettes->IsArray()) return {};
+                palettes->Accept(writer);
+            }
+            writer.EndArray();
+            return std::string(buffer.GetString(), buffer.GetSize());
+        }
+
+        std::map<std::string, std::string> UniqueLabels(const Value& features)
+        {
+            std::map<std::string, std::string> labels;
+            for (const auto& feature : features.GetArray())
+            {
+                auto key = LabelKey(feature);
+                if (key.empty()) continue;
+                auto pair = labels.emplace(std::move(key), Identity(feature, true));
+                if (!pair.second) pair.first->second.clear();
+            }
+            return labels;
+        }
+    }
+
+    bool ReassociateLabels(const Value& source, const Value* existing,
+        const std::filesystem::path& dataRoot, const std::filesystem::path& activePath, Document& remapped)
+    {
+        const auto* patch = existing ? Member(*existing, "patch") : nullptr;
+        const auto* edits = patch ? Member(*patch, "features") : nullptr;
+        const auto* current = Member(source, "features");
+        if (!edits || !edits->IsObject() || !current || !current->IsArray() ||
+            dataRoot.empty() || !IsManagedSource(dataRoot, activePath)) return false;
+        std::set<std::string> present, unmatched;
+        for (const auto& feature : current->GetArray()) present.insert(Identity(feature, true));
+        const auto* removed = Member(*existing, "removed");
+        const auto hasRemoval = [&](const std::string& id) {
+            if (!removed || !removed->IsObject()) return false;
+            const auto prefix = "/features/" + EscapePointer(id);
+            for (auto item = removed->MemberBegin(); item != removed->MemberEnd(); ++item)
+            {
+                const std::string key = item->name.GetString();
+                if (key == prefix || key.rfind(prefix + "/", 0) == 0) return true;
+            }
+            return false;
+        };
+        for (auto it = edits->MemberBegin(); it != edits->MemberEnd(); ++it)
+        {
+            const std::string id = it->name.GetString();
+            if (!present.count(id) && it->value.IsObject() && it->value.MemberCount() == 1 &&
+                it->value.HasMember("properties") && it->value["properties"].IsObject() && !hasRemoval(id))
+                unmatched.insert(id);
+        }
+        if (unmatched.empty()) return false;
+        namespace fs = std::filesystem;
+        const auto filename = activePath.filename();
+        std::vector<fs::path> candidates{ dataRoot / "AVISO" / filename };
+        const auto cache = VsmrPortableAssets::CacheDirectory(dataRoot);
+        std::error_code ec;
+        for (fs::directory_iterator it(cache, ec), end; !ec && it != end; it.increment(ec))
+        {
+            const auto dir = it->path();
+            if (!VsmrPortableConfig::IsPlain(dir, true) ||
+                !VsmrPortableConfig::IsPlain(dir / "snapshot-ready.txt", false)) continue;
+            const auto candidate = dir / "GeoJSON" / filename;
+            if (IsManagedSource(dataRoot, candidate)) candidates.push_back(candidate);
+            if (candidates.size() > 5) return false;
+        }
+        const auto latest = UniqueLabels(*current);
+        std::map<std::string, std::string> matches;
+        for (const auto& candidate : candidates)
+        {
+            if (candidate == activePath || !VsmrPortableConfig::IsPlain(candidate, false)) continue;
+            Document older;
+            std::string ignored;
+            if (!ReadJson(candidate, older, ignored)) continue;
+            const auto* features = Member(older, "features");
+            if (!features || !features->IsArray()) continue;
+            const auto previous = UniqueLabels(*features);
+            for (const auto& feature : features->GetArray())
+            {
+                const auto id = Identity(feature, true);
+                if (!unmatched.count(id)) continue;
+                const auto key = LabelKey(feature);
+                const auto prior = previous.find(key);
+                const auto next = latest.find(key);
+                const std::string target = prior != previous.end() && prior->second == id && next != latest.end()
+                    ? next->second : std::string();
+                const auto pair = matches.emplace(id, target);
+                if (!pair.second && pair.first->second != target) pair.first->second.clear();
+            }
+        }
+        std::map<std::string, size_t> counts;
+        for (const auto& pair : matches) ++counts[pair.second];
+        bool changed = false;
+        for (const auto& [id, target] : matches)
+        {
+            if (target.empty() || counts[target] != 1 || edits->HasMember(target.c_str()) || hasRemoval(target)) continue;
+            if (!changed) remapped.CopyFrom(*existing, remapped.GetAllocator());
+            changed = true;
+            auto& features = remapped["patch"]["features"];
+            features.FindMember(id.c_str())->name.SetString(target.c_str(), remapped.GetAllocator());
+        }
+        return changed;
     }
 
     bool Apply(Document& source, const Value* overrides, std::string& error)
@@ -224,6 +432,10 @@ namespace VsmrAvisoOverrides
         Document keyed;
         if (!Normalize(source, keyed, error)) return false;
         if (patch != nullptr) VsmrLayeredConfig::Merge(keyed, *patch, keyed.GetAllocator());
+        // A malformed local override can replace an entire keyed collection.
+        // Check before iterating it or looking up the built-in groups.
+        if (!keyed["features"].IsObject() || !keyed["groups"].IsObject() || !keyed["document"].IsObject())
+        { error = "Invalid AVISO override collections."; return false; }
         // Legacy local snapshots stored empty folders and raw IDs for bundled
         // base groups. Keep the current map's presentation for those groups.
         if (const Value* bundledGroups = Member(source, "vsmr_groups"); bundledGroups != nullptr && bundledGroups->IsArray())
@@ -360,19 +572,57 @@ namespace VsmrAvisoOverrides
         { error = "Invalid legacy AVISO baseline hash."; return {}; }
         // Derive the only allowed backup filename instead of trusting a path
         // embedded in user JSON. It is immutable and outside updater ownership.
-        const auto path = dataRoot / "UserData" / "Baselines" / (airport + "-" + expected + ".geojson");
+        const auto path = VsmrPortableAssets::ResolveUserPath(dataRoot,
+            std::filesystem::path("UserData") / "Baselines" / (airport + "-" + expected + ".geojson"));
         std::string hash;
         if (!vsmr::updater::verification::Sha256File(path, hash) || hash != expected)
         { error = "The preserved AVISO baseline is missing or changed. Restore its backup before editing."; return {}; }
         return path.u8string();
     }
 
+    void RemoveEditorDefaults(Value& airports, const std::filesystem::path& dataRoot)
+    {
+        if (!airports.IsObject()) return;
+        for (auto it = airports.MemberBegin(); it != airports.MemberEnd();)
+        {
+            const std::string id(it->name.GetString(), it->name.GetStringLength());
+            auto* patch = Member(it->value, "patch");
+            Document source;
+            std::string ignored;
+            if (patch && patch->IsObject() && !it->value.HasMember("custom_file") &&
+                id.size() == 4 && id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == std::string::npos &&
+                ReadJson(dataRoot / "AVISO" / (id + ".geojson"), source, ignored) && source.IsObject())
+            {
+                TrimEditorDefaults(*patch, source);
+                if (patch->ObjectEmpty()) it->value.RemoveMember("patch");
+                if (it->value.ObjectEmpty()) { it = airports.EraseMember(it); continue; }
+            }
+            ++it;
+        }
+    }
+
     bool Build(const Value& defaults, const Value& previous, const Value& edited,
-        const Value* existing, Document& result, std::string& error)
+        const Value* existing, Document& result, std::string& error,
+        const std::filesystem::path& dataRoot, const std::filesystem::path& activePath)
     {
         Document base, before, after;
         if (!Normalize(defaults, base, error) || !Normalize(previous, before, error) ||
             !Normalize(edited, after, error)) return false;
+        // Editor snapshots include live runway activity and manual switches.
+        // Keep these out of the GeoJSON patch. New groups still own their
+        // initial visibility. Legacy imports retain their literal definition.
+        if (!dataRoot.empty())
+        {
+            for (auto it = after["groups"].MemberBegin(); it != after["groups"].MemberEnd(); ++it)
+            {
+                const auto* group = Member(before["groups"], it->name.GetString());
+                if (!group || !group->IsObject() || !it->value.IsObject()) continue;
+                if (const auto* value = Member(*group, "visible")) Put(it->value, "visible", *value, after.GetAllocator());
+                else it->value.RemoveMember("visible");
+            }
+        }
+        Document remapped;
+        if (ReassociateLabels(defaults, existing, dataRoot, activePath, remapped)) existing = &remapped;
         result.SetObject();
         if (existing != nullptr)
         {
@@ -386,6 +636,7 @@ namespace VsmrAvisoOverrides
         if (!patch.IsObject() || !removed.IsObject()) { error = "Invalid existing AVISO patch."; return false; }
         VsmrLayeredConfig::ApplyEdits(&base, &before, after, patch, allocator);
         TrackRemovals(&base, &before, after, removed, allocator);
+        TrimEditorDefaults(patch, defaults);
         result.RemoveMember("patch");
         result.RemoveMember("removed");
         if (patch.MemberCount() != 0) Put(result, "patch", patch, allocator);
@@ -715,6 +966,17 @@ namespace VsmrAvisoOverrides
         return true;
     }
 
+    void ClearAirportPalettes(Value& airports)
+    {
+        if (!airports.IsObject()) return;
+        for (auto it = airports.MemberBegin(); it != airports.MemberEnd();)
+        {
+            if (it->value.IsObject() && it->value.RemoveMember("palette") && it->value.ObjectEmpty())
+                it = airports.EraseMember(it);
+            else ++it;
+        }
+    }
+
     void ClearAppearanceOverrides(Value& record, const Value& appearance, const Value& baseline)
     {
         auto* patch = Member(record, "patch");
@@ -762,9 +1024,13 @@ namespace VsmrAvisoOverrides
         std::lock_guard<std::mutex> guard(migrationMutex);
         const Value* marker = config.getUserConfigSection("_migration");
         const Value* ready = marker != nullptr ? Member(*marker, "legacy_aviso") : nullptr;
-        if (ready != nullptr && ready->IsBool() && ready->GetBool()) return true;
         try
         {
+            if (ready != nullptr && ready->IsBool() && ready->GetBool())
+            {
+                AdoptUserDirectories(dataRoot);
+                return true;
+            }
             Document sections(rapidjson::kObjectType);
             Value migration(rapidjson::kObjectType);
             if (marker != nullptr && marker->IsObject()) migration.CopyFrom(*marker, sections.GetAllocator());
@@ -818,7 +1084,8 @@ namespace VsmrAvisoOverrides
                             if (!vsmr::updater::verification::Sha256File(oldBase, baseHash) ||
                                 !vsmr::updater::verification::Sha256File(file.path(), sourceHash))
                             { error = "Cannot preserve legacy AVISO baseline hashes."; return false; }
-                            const auto backup = dataRoot / "UserData" / "Baselines" / (airport + "-" + baseHash + ".geojson");
+                            const auto backup = VsmrPortableAssets::UserDirectory(dataRoot) / "Baselines" /
+                                (airport + "-" + baseHash + ".geojson");
                             std::filesystem::create_directories(backup.parent_path());
                             if (!std::filesystem::exists(backup))
                                 std::filesystem::copy_file(oldBase, backup, std::filesystem::copy_options::none);
@@ -842,7 +1109,7 @@ namespace VsmrAvisoOverrides
                     { error = "Cannot hash legacy AVISO " + airport; return false; }
                     const auto relative = std::filesystem::path("UserData") / "Maps" /
                         (airport + "-legacy-" + hash + ".geojson");
-                    const auto copy = dataRoot / relative;
+                    const auto copy = VsmrPortableAssets::PluginRoot(dataRoot) / relative;
                     std::filesystem::create_directories(copy.parent_path());
                     if (!std::filesystem::exists(copy))
                         std::filesystem::copy_file(file.path(), copy, std::filesystem::copy_options::none);
@@ -860,10 +1127,12 @@ namespace VsmrAvisoOverrides
             if (!baselineRecords.ObjectEmpty()) Put(migration, "aviso_baselines", baselineRecords, sections.GetAllocator());
             Value yes(true);
             Put(migration, "legacy_aviso", yes, sections.GetAllocator());
-            Put(sections, "aviso", airports, sections.GetAllocator());
+            if (!airports.ObjectEmpty()) Put(sections, "aviso", airports, sections.GetAllocator());
             Put(sections, "_migration", migration, sections.GetAllocator());
             error.clear();
-            return config.saveConfig({}, config.getConfigRevision(), &error, false, &sections);
+            if (!config.saveConfig({}, config.getConfigRevision(), &error, false, &sections)) return false;
+            AdoptUserDirectories(dataRoot);
+            return true;
         }
         catch (const std::exception& exception)
         { error = std::string("Legacy AVISO migration failed: ") + exception.what(); return false; }

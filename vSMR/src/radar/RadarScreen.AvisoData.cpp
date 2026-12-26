@@ -12,6 +12,7 @@
 #include "aviso/AvisoOverrides.hpp"
 #include "aviso/AvisoPaletteGeometry.hpp"
 #include "aircraft/StandArrival.hpp"
+#include "updater/GroundLayoutAviso.hpp"
 
 #include <cctype>
 #include <fstream>
@@ -110,16 +111,7 @@ namespace
 			? PluginDataDirectory(dllPath)
 			: fs::u8path(dataPath);
 
-		const fs::path remoteRoot = resolvedDataDirectory / "UserData" / "France-Ground-Layouts";
-		std::ifstream pointer(remoteRoot / "current.txt", std::ios::binary);
-		std::string commit;
-		if (pointer && std::getline(pointer, commit) && commit.size() == 40 &&
-			std::all_of(commit.begin(), commit.end(), [](char c) {
-				return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-			}))
-		{
-			PushUniquePath(directories, remoteRoot / fs::u8path(commit) / "GeoJSON");
-		}
+		PushUniquePath(directories, vsmr::updater::ground_layout_aviso::ActiveDirectory(resolvedDataDirectory));
 		PushUniquePath(directories, resolvedDataDirectory / "AVISO");
 		PushUniquePath(directories, resolvedDataDirectory);
 		PushUniquePath(directories, pluginDirectory / "AVISO");
@@ -134,9 +126,7 @@ namespace
 		const fs::path source = fs::u8path(path);
 		return ToUpperAscii(source.filename().u8string()) == "LFPG.GEOJSON" &&
 			ToUpperAscii(source.parent_path().filename().u8string()) == "GEOJSON" &&
-			VsmrAvisoOverrides::IsManagedSource(fs::u8path(dataPath), source) &&
-			ToUpperAscii(source.parent_path().parent_path().parent_path().lexically_normal().u8string()) ==
-				ToUpperAscii((fs::u8path(dataPath) / "UserData" / "France-Ground-Layouts").lexically_normal().u8string());
+			VsmrAvisoOverrides::IsManagedSource(fs::u8path(dataPath), source);
 	}
 
 	std::shared_ptr<const Document> BundledLfpgForOverlay(const fs::path& path, std::string& error)
@@ -643,6 +633,20 @@ std::string CSMRRadar::DetectDefaultAirportFromAviso() const
 	return "";
 }
 
+std::string CSMRRadar::ManualAvisoSource(const std::string& airport) const
+{
+	const auto found = AvisoGeoJsonOverridePaths.find(airport);
+	if (found != AvisoGeoJsonOverridePaths.end()) return found->second;
+	return CurrentConfig ? VsmrAvisoOverrides::CustomSource(*CurrentConfig, airport, fs::u8path(DataPath)) : "";
+}
+
+std::string CSMRRadar::AvisoSourceMode(const std::string& airport) const
+{
+	const auto found = AvisoGeoJsonSourceModes.find(airport);
+	if (found != AvisoGeoJsonSourceModes.end()) return found->second;
+	return ManualAvisoSource(airport).empty() ? "auto" : "manual";
+}
+
 std::string CSMRRadar::ResolveAvisoGeoJsonPathForAirport(const std::string& airport) const
 {
 	const std::string airportUpper = ToUpperAscii(TrimAirportCode(airport));
@@ -653,19 +657,17 @@ std::string CSMRRadar::ResolveAvisoGeoJsonPathForAirport(const std::string& airp
 			[](unsigned char character) { return std::isalnum(character) != 0; }))
 		return "";
 
-	const auto overridePath = AvisoGeoJsonOverridePaths.find(airportUpper);
-	if (overridePath != AvisoGeoJsonOverridePaths.end() &&
-		IsRegularFileNoThrow(overridePath->second))
+	const auto mode = AvisoGeoJsonSourceModes.find(airportUpper);
+	if (mode != AvisoGeoJsonSourceModes.end())
 	{
-		return overridePath->second;
+		if (mode->second == "bundled")
+			return (fs::u8path(DataPath) / "AVISO" / (airportUpper + ".geojson")).u8string();
 	}
-	if (CurrentConfig != nullptr)
+	else
 	{
-		const std::string customPath = VsmrAvisoOverrides::CustomSource(
-			*CurrentConfig, airportUpper, fs::u8path(DataPath));
-		// A missing custom file is an error, not permission to silently load a
-		// different official map and later overwrite the user's source choice.
-		if (!customPath.empty()) return customPath;
+		// A missing manual source is not permission to overwrite it or switch maps.
+		const auto manual = ManualAvisoSource(airportUpper);
+		if (!manual.empty()) return manual;
 	}
 
 	const std::string resolutionKey = DllPath + "|" + DataPath;
@@ -751,18 +753,52 @@ bool CSMRRadar::MergeAutomaticLfpgLvp(const std::string& path, const std::string
 	rapidjson::Document& document, std::string& error) const
 {
 	error.clear();
-	const auto selected = AvisoGeoJsonOverridePaths.find("LFPG");
-	const bool manualSource =
-		(selected != AvisoGeoJsonOverridePaths.end() && IsRegularFileNoThrow(fs::u8path(selected->second))) ||
-		(CurrentConfig != nullptr && !VsmrAvisoOverrides::CustomSource(
-			*CurrentConfig, "LFPG", fs::u8path(DataPath)).empty());
-	if (manualSource || source != path || !IsAutomaticGroundLayoutLfpg(path, DataPath))
+	if (AvisoSourceMode("LFPG") != "auto" || source != path || !IsAutomaticGroundLayoutLfpg(path, DataPath))
 		return true;
 	const auto bundled = BundledLfpgForOverlay(fs::u8path(DataPath) / "AVISO" / "LFPG.geojson", error);
 	return bundled && VsmrAvisoBundledGroups::MergeLfpgLvp(document, *bundled, error);
 }
 
-bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
+bool CSMRRadar::EnsureAvisoGeoJsonLoaded(const std::string& path, bool retainPreviousOnFailure) try
+{
+	const auto previousFailure = AvisoGeoJsonLastFailedTick;
+	if (LoadAvisoGeoJsonSource(path, retainPreviousOnFailure)) return true;
+	// Never redirect a manual source or an explicit editor validation. Only
+	// try a bundled replacement after an automatic snapshot actually failed.
+	if (!retainPreviousOnFailure || IsShutdownRequested() || !CurrentConfig || path.empty() ||
+		AvisoGeoJsonLastFailedPath != path || previousFailure == AvisoGeoJsonLastFailedTick) return false;
+	const auto data = fs::u8path(DataPath);
+	const auto source = fs::u8path(path);
+	const auto airport = getActiveAirport();
+	if (_wcsicmp(source.parent_path().filename().c_str(), L"GeoJSON") != 0 ||
+		!VsmrAvisoOverrides::IsManagedSource(data, source) || VsmrAvisoOverrides::AirportKey(source) != airport ||
+		AvisoSourceMode(airport) != "auto") return false;
+	const auto fallback = data / "AVISO" / source.filename();
+	if (!IsRegularFileNoThrow(fallback)) return false;
+	const auto failedTick = AvisoGeoJsonLastFailedTick;
+	const auto failedTime = AvisoGeoJsonLastFailedWriteTime;
+	const auto failedValid = AvisoGeoJsonLastFailedWriteTimeValid;
+	if (!LoadAvisoGeoJsonSource(fallback.u8string(), false))
+	{
+		AvisoGeoJsonLastFailedPath = path;
+		AvisoGeoJsonLastFailedTick = failedTick;
+		AvisoGeoJsonLastFailedWriteTime = failedTime;
+		AvisoGeoJsonLastFailedWriteTimeValid = failedValid;
+		return false;
+	}
+	AvisoGeoJsonResolvedAirport = airport;
+	AvisoGeoJsonResolvedDllPath = DllPath + "|" + DataPath;
+	AvisoGeoJsonResolvedPath = fallback.u8string();
+	EnsureAvisoColorPaletteAvailable(false);
+	const auto message = airport + " automatic map failed to load. Using the bundled AVISO for this session.";
+	Logger::info(message);
+	if (auto* plugin = GetPlugIn())
+		plugin->DisplayUserMessage("vSMR", "AVISO", message.c_str(), true, true, false, false, false);
+	return true;
+}
+catch (...) { return false; }
+
+bool CSMRRadar::LoadAvisoGeoJsonSource(
 	const std::string& path,
 	bool retainPreviousOnFailure) try
 {
@@ -774,6 +810,9 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 	const std::string configRevision = GetAvisoOverridesRevision();
 	if (AvisoGeoJsonLoadedConfigRevision != configRevision)
 	{
+		// Invalidate once per edit, including when a bad file has never loaded.
+		// Otherwise every frame discards the rejection timestamp and retries.
+		AvisoGeoJsonLoadedConfigRevision = configRevision;
 		AvisoGeoJsonLoadAttempted = false;
 		AvisoGeoJsonLastFailedWriteTimeValid = false;
 		AvisoGeoJsonLastFailedTick = 0;
@@ -1273,7 +1312,19 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 	// Keep all manual group choices across same-map reloads and airport
 	// switches. Changed runway/rule inputs still take precedence for the
 	// automatically managed groups.
-	VsmrAviso::RestoreRunwayVisibilityChoices(parsedGroups, RunwayVisibilityByAirport[getActiveAirport()]);
+	const auto groupAirport = getActiveAirport();
+	auto& choices = RunwayVisibilityByAirport[groupAirport];
+	if (auto* plugin = GetPlugIn(); plugin && ActiveAirportChosen && groupAirport.size() == 4)
+		VsmrAviso::ReadGroupSettings(parsedGroups, choices, [&](const std::string& id) -> std::string {
+			if (CurrentConfig)
+			{
+				const auto stored = CurrentConfig->airportChoice(groupAirport, "groups", id);
+				if (!stored.empty()) return stored;
+			}
+			const char* value = plugin->GetDataFromSettings(VsmrAviso::GroupSettingKey(groupAirport, id).c_str());
+			return value ? value : "";
+		});
+	VsmrAviso::RestoreRunwayVisibilityChoices(parsedGroups, choices);
 	// Apply live runway rules before publishing the first render snapshot.
 	ApplyRunwayGroupVisibility(parsedGroups);
 	auto featureSnapshot =
@@ -1289,13 +1340,17 @@ bool CSMRRadar::EnsureAvisoGeoJsonLoaded(
 
 	// Commit only after the replacement document has been fully read and parsed.
 	// A malformed on-disk update must never clear the last known-good overlay.
+	const auto palettes = VsmrAviso::DeclaredPalettes(document);
+	if (defaultSource == path) AvisoPalettes.Remember(path, configRevision, writeTime, palettes);
+	// The set of supported palettes can change between AIRACs. Resolve the
+	// effective paint from the new map without losing the user's preference.
+	AvisoColorPalette = AvisoDocumentModel::ResolveColorPalette(AvisoPreferredColorPalette, palettes);
 	const bool loadedPathChanged = AvisoGeoJsonLoadedPath != path;
 	AvisoGeoJsonFeatureCount = featureSnapshot->size();
 	AvisoGeoJsonLabelCount = labelSnapshot->size();
 	AvisoGeoJsonLoadedPath = path;
 	AvisoGeoJsonViewInitializedPath.clear();
 	AvisoGeoJsonLoadedWriteTime = writeTime;
-	AvisoGeoJsonLoadedConfigRevision = configRevision;
 	AvisoGeoJsonLastStatTick = nowTick;
 	AvisoGeoJsonLoadAttempted = true;
 	AvisoGeoJsonLoaded = true;

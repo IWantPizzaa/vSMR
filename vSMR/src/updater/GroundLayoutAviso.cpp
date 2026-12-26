@@ -10,6 +10,7 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#include "shared/PortableConfig.hpp"
 
 #include <rapidjson/document.h>
 
@@ -141,17 +142,99 @@ namespace vsmr::updater::ground_layout_aviso
 			return ReadFile(root / fs::u8path(commit) / L"snapshot-ready.txt", 40, marker) &&
 				std::string(marker.begin(), marker.end()) == commit;
 		}
+
+		bool PlainDirectory(const fs::path& path)
+		{
+			return VsmrPortableConfig::IsPlain(path, true);
+		}
+
+		bool PlainFile(const fs::path& path)
+		{
+			return VsmrPortableConfig::IsPlain(path, false);
+		}
+
+		// Never recursively delete a directory: unexpected files, newer manual
+		// edits, links or incomplete snapshots must survive automatic maintenance.
+		void RemoveOldSnapshot(const fs::path& path)
+		{
+			const auto directory = path / L"GeoJSON";
+			const auto marker = path / L"snapshot-ready.txt";
+			if (!PlainDirectory(path) || !PlainDirectory(directory) || !PlainFile(marker)) return;
+			for (const auto& entry : fs::directory_iterator(path))
+				if (entry.path() != marker && entry.path() != directory) return;
+			const auto published = fs::last_write_time(marker);
+			std::vector<fs::path> files;
+			for (const auto& entry : fs::directory_iterator(directory))
+			{
+				if (!PlainFile(entry.path()) || !AirportFile("GeoJSON/" + entry.path().filename().u8string()) ||
+					entry.last_write_time() > published || files.size() >= 512) return;
+				files.push_back(entry.path());
+			}
+			for (const auto& file : files)
+				if (!::DeleteFileW(file.c_str())) return;
+			if (::RemoveDirectoryW(directory.c_str()) && ::DeleteFileW(marker.c_str()))
+				::RemoveDirectoryW(path.c_str());
+		}
+
+		// Caller holds sync.lock. Keep the actual outgoing snapshot on promotion,
+		// otherwise retain the most recently completed backup.
+		void Prune(const fs::path& root, const fs::path& active, fs::path previous = {}) noexcept
+		{
+			try
+			{
+				if (!PlainDirectory(root.parent_path()) || !PlainDirectory(root) ||
+					active.parent_path() != root || !PlainDirectory(active) ||
+					!ReadySnapshot(root, active.filename().u8string())) return;
+				std::vector<fs::path> candidates;
+				for (const auto& entry : fs::directory_iterator(root))
+				{
+					const auto& path = entry.path();
+					const auto id = path.filename().u8string();
+					if (path == active || !Hex40(id) || !PlainDirectory(path) ||
+						!PlainDirectory(path / L"GeoJSON") || !PlainFile(path / L"snapshot-ready.txt") ||
+						!ReadySnapshot(root, id)) continue;
+					candidates.push_back(path);
+				}
+				if (candidates.size() <= 1) return;
+				if (std::find(candidates.begin(), candidates.end(), previous) == candidates.end())
+					previous = *std::max_element(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+						return fs::last_write_time(a / L"snapshot-ready.txt") < fs::last_write_time(b / L"snapshot-ready.txt");
+					});
+				for (const auto& path : candidates)
+					if (path != previous) RemoveOldSnapshot(path);
+			}
+			catch (...) {} // never fail startup or activation for a maintenance error
+		}
+
+		struct Lock
+		{
+			HANDLE handle = INVALID_HANDLE_VALUE;
+			~Lock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+		};
 	}
 
-	fs::path ActiveDirectory(const fs::path& dataRoot)
+	void PrepareCache(const fs::path& dataRoot) noexcept
 	{
-		const fs::path root = dataRoot / L"UserData" / L"France-Ground-Layouts";
-		std::ifstream input(root / L"current.txt", std::ios::binary);
-		std::string commit;
-		if (!input || !std::getline(input, commit) || !Hex40(commit)) return {};
-		const fs::path directory = root / fs::u8path(commit) / L"GeoJSON";
-		std::error_code error;
-		return fs::is_directory(directory, error) && !error ? directory : fs::path{};
+		try
+		{
+			const auto root = VsmrPortableAssets::CacheDirectory(dataRoot);
+			const auto legacy = VsmrPortableAssets::LegacyCacheDirectory(dataRoot);
+			if (!fs::exists(root) && PlainDirectory(dataRoot) && PlainDirectory(legacy.parent_path()) &&
+				PlainDirectory(legacy) && !ActiveDirectory(dataRoot).empty())
+			{
+				fs::create_directories(root.parent_path());
+				if (PlainDirectory(root.parent_path()) &&
+					::MoveFileExW(legacy.c_str(), root.c_str(), MOVEFILE_WRITE_THROUGH))
+					::RemoveDirectoryW(legacy.parent_path().c_str()); // only when empty
+			}
+			if (!PlainDirectory(root.parent_path()) || !PlainDirectory(root)) return;
+			Lock lock;
+			lock.handle = ::CreateFileW((root / L"sync.lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+				0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (lock.handle != INVALID_HANDLE_VALUE)
+				Prune(root, ActiveDirectory(dataRoot).parent_path());
+		}
+		catch (...) {} // fall back to the original cache if relocation is unavailable
 	}
 
 	bool Sync(const fs::path& dataRoot, std::wstring& message) noexcept
@@ -159,15 +242,12 @@ namespace vsmr::updater::ground_layout_aviso
 		try
 		{
 			const ULONGLONG started = GetTickCount64();
-			const fs::path root = dataRoot / L"UserData" / L"France-Ground-Layouts";
+			PrepareCache(dataRoot);
+			const fs::path root = VsmrPortableAssets::CacheDirectory(dataRoot);
 			std::error_code filesystemError;
 			fs::create_directories(root, filesystemError);
 			if (filesystemError) { message = L"Ground-layout cache is not writable."; return false; }
-			struct Lock
-			{
-				HANDLE handle = INVALID_HANDLE_VALUE;
-				~Lock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
-			} lock;
+			Lock lock;
 			const bool hasCachedSnapshot = !ActiveDirectory(dataRoot).empty();
 			while (GetTickCount64() - started < StartupBudgetMs)
 			{
@@ -207,7 +287,7 @@ namespace vsmr::updater::ground_layout_aviso
 			// commit has been validated and saved. When master still points to it, avoid
 			// fetching the full Git tree and rehashing every GeoJSON on every launch.
 			const fs::path active = ActiveDirectory(dataRoot);
-			if (!active.empty() && active.parent_path().filename() == fs::u8path(commit) &&
+			if (active.parent_path() == root / fs::u8path(commit) &&
 				ReadySnapshot(root, commit))
 			{
 				message = L"France-Ground-Layouts AVISO already current at commit " +
@@ -283,6 +363,7 @@ namespace vsmr::updater::ground_layout_aviso
 				return false;
 			}
 			if (!WriteAtomic(root / L"current.txt", pointer)) { message = L"Could not activate ground-layout AVISO cache."; return false; }
+			Prune(root, destination.parent_path(), previous.parent_path());
 			message = L"France-Ground-Layouts AVISO ready at commit " + std::wstring(commit.begin(), commit.end()) + L".";
 			return true;
 		}

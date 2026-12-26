@@ -41,13 +41,13 @@ foreach ($path in @('vSMR/resources/PluginResources.rc', 'vSMR/src/crash/handler
 $loader = Read-Source 'vSMR/src/bootstrap/loader/LoaderResources.rc'
 Assert-Contains $loader "PRODUCTVERSION $numericVersion" 'Loader product version'
 Assert-Contains $loader ('VALUE "ProductVersion", "' + $Version + '"') 'Loader product version'
-# Loader 1.3 supports per-file update feeds; runtime ABI is still 1.
-Assert-Contains $loader 'FILEVERSION 1,3,0,0' 'Loader file version'
-Assert-Contains $loader 'VALUE "FileVersion", "1.3.0.0"' 'Loader file version'
+# Loader 1.4 supports portable preferences with runtime ABI 1.
+Assert-Contains $loader 'FILEVERSION 1,4,0,0' 'Loader file version'
+Assert-Contains $loader 'VALUE "FileVersion", "1.4.0.0"' 'Loader file version'
 $packager = Read-Source 'vSMR/tools/create_release_package.ps1'
 Assert-Contains $packager ('[string]$Version = "' + $Version + '"') 'Packager default'
-Assert-Contains $packager '[string]$LoaderVersion = "1.3.0"' 'Packager loader version'
-Assert-Contains $packager '[string]$MinimumLoaderVersion = "1.3.0"' 'Packager minimum loader version'
+Assert-Contains $packager '[string]$LoaderVersion = "1.4.0"' 'Packager loader version'
+Assert-Contains $packager '[string]$MinimumLoaderVersion = "1.4.0"' 'Packager minimum loader version'
 $ci = Read-Source 'appveyor.yml'
 Assert-Contains $ci "version: $Version.{build}" 'CI version'
 Assert-Contains $ci "VSMR_RELEASE_VERSION: $Version" 'CI release version'

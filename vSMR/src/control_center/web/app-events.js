@@ -34,7 +34,7 @@
     if (control.matches(
       '[type="search"], [type="file"], ' +
       '#tagTokenSelect, #ruleTemplate, #settingsAvisoFile'
-    ) || control.closest(".updater-general-group, #runtimeMenu, .page-rail, dialog")) return "";
+    ) || control.closest(".updater-general-group, #ruleSimulator, #runtimeMenu, .page-rail, dialog")) return "";
 
     const profilePanel = control.closest("[data-profile-panel]")?.dataset.profilePanel;
     if (["colors", "icons", "tags", "rules"].includes(profilePanel)) return profilePanel;
@@ -77,7 +77,7 @@
       if (scope === "aviso-text") return applyAvisoTextStyles({ render: false, feedback: false });
       if (scope === "groups") return applyAvisoGroup({ render: false, feedback: false });
       if (scope === "alerts") return applyAlerts({ render: false, feedback: false });
-      if (scope === "settings") return applySettings({ render: false });
+      if (scope === "settings") return applySettings({ render: false, control });
     })();
     if (result === false) return false;
     refreshEditorDerivedVisuals(scope, control);
@@ -826,9 +826,21 @@
       renderPersistentStatus();
     }
     else if (action === "restore-bundled-defaults") restoreBundledDefaults();
-    else if (action === "update-retry") requestUpdateAction("retry_update");
-    else if (action === "update-reload-aviso") {
-      requestUpdateAction("reload_aviso");
+    else if (action === "retry-save") {
+      if (!pending.save && stageFocusedEditorValue()) {
+        cancelAutosave();
+        saveAll();
+      }
+    }
+    else if (action === "discard-save") requestReload();
+    else if (action === "choose-config-snapshot") chooseConfigSnapshot();
+    else if (action === "restore-config-snapshot") restoreConfigSnapshot();
+    else if (action === "test-timer-audio" || action === "test-pdc-audio") {
+      postBridge("audio.test", { sound: action === "test-timer-audio" ? "timer" : "pdc" });
+    }
+    else if (action === "update-retry" || action === "update-reload-aviso") {
+      if (window.confirm("At next startup vSMR will repair files and install the latest compatible version on this channel, even if updates are disabled or skipped. Continue?"))
+        requestUpdateAction(action === "update-retry" ? "retry_update" : "reload_aviso");
     }
     else if (action === "update-release-open") openUpdateRelease();
     else if (action === "update-skip") {

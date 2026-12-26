@@ -5,6 +5,7 @@
 #include "integrations/RampAgentBridgeClient.hpp"
 #include "integrations/PluginBridgeClient.hpp"
 #include "radar/RadarScreen.Registry.hpp"
+#include "shared/PortableAssets.hpp"
 #include <filesystem>
 #include <fstream>
 
@@ -72,13 +73,18 @@ void CSMRPlugin::QueueStandCatalog(const std::string& airport, const std::string
         entry.inFlight = true;
         entry.nextAttempt = now + 60000U;
     }
-    const auto cachePath = std::filesystem::u8path(dataPath) / "UserData" / "StandZones" / (airport + ".json");
-    if (QueueNetworkJob([this, airport, cachePath] {
+    const auto dataRoot = std::filesystem::u8path(dataPath);
+    const auto name = std::filesystem::path("StandZones") / (airport + ".json");
+    const auto cachePath = VsmrPortableAssets::UserDirectory(dataRoot) / name;
+    const auto legacyPath = dataRoot / "UserData" / name;
+    if (QueueNetworkJob([this, airport, cachePath, legacyPath] {
         bool success = false;
         try
         {
             std::vector<VsmrStand::Zone> cached;
-            if (VsmrStand::ParseZones(ReadCache(cachePath), cached))
+            auto bytes = ReadCache(cachePath);
+            if (bytes.empty() && legacyPath != cachePath) bytes = ReadCache(legacyPath);
+            if (VsmrStand::ParseZones(bytes, cached))
             {
                 std::lock_guard<std::mutex> lock(StandCatalogMutex);
                 auto& entry = StandCatalogs[airport];

@@ -5,6 +5,9 @@
 
 #include "AuditRegressionTests.hpp"
 #include "shared/JsonDocument.hpp"
+#include "shared/PortableRuntimeStorage.hpp"
+#include "crash/CrashReportSupport.hpp"
+#include "updater/UpdaterCore.Internal.hpp"
 #include "tags/CompiledTagDefinition.hpp"
 #include "rendering/TagRenderer.hpp"
 #include "safety/RunwayTraffic.hpp"
@@ -24,6 +27,115 @@
 
 namespace
 {
+void TestPortableRuntimeStorage(std::vector<std::string>& failures)
+{
+	namespace fs = std::filesystem;
+	using namespace VsmrPortable;
+	auto check = [&](bool condition, const char* message)
+	{ if (!condition) failures.emplace_back(message); };
+	const auto fixture = fs::temp_directory_path() /
+		(L"vSMR-portable-" + std::to_wstring(::GetCurrentProcessId()) + L"-" + std::to_wstring(::GetTickCount64()));
+	if (!fs::create_directory(fixture))
+	{
+		failures.emplace_back("portable test directory must be unique");
+		return;
+	}
+	struct Cleanup
+	{
+		fs::path directory;
+		~Cleanup() { std::error_code ec; fs::remove_all(directory, ec); }
+	} cleanup{fixture};
+	const auto root = fixture / L"EuroScope \u00e0 tester" / L"vSMR";
+	const auto legacy = fixture / L"Legacy";
+	const auto config = root / L"UserData" / L"updater.json";
+	const auto old = legacy / L"Updater" / L"config.json";
+	auto put = [](const fs::path& path, const std::string& value)
+	{
+		fs::create_directories(path.parent_path());
+		std::ofstream(path, std::ios::binary) << value;
+	};
+	auto get = [](const fs::path& path)
+	{
+		std::ifstream input(path, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+	};
+	auto load = [](const fs::path& path)
+	{ return vsmr::updater::internal::LoadConfig(path, vsmr::updater::UpdateChannel::Stable); };
+	check(UpdaterSettings(root, legacy) == config && !fs::exists(config) && load(config).autoCheck,
+		"fresh installs do not generate empty preferences");
+	const std::string original = R"({"auto_check":false,"channel":"beta","future":42})";
+	put(old, original);
+	check(UpdaterSettings(root, legacy) == config && get(config) == original &&
+		!load(config).autoCheck && load(config).channel == vsmr::updater::UpdateChannel::Beta,
+		"legacy updater opt-out, channel and unknown fields survive migration");
+	put(config, R"({"auto_check":true})");
+	check(load(UpdaterSettings(root, legacy)).autoCheck && get(old) == original,
+		"repeated migration never overwrites portable edits or shared legacy settings");
+	const auto other = fixture / L"second";
+	check(get(UpdaterSettings(other, legacy)) == original && UpdaterCache(other) != UpdaterCache(root),
+		"another installation has independent preferences and updater state");
+	const auto blocked = fixture / L"blocked";
+	put(blocked / L"UserData", "keep");
+	check(UpdaterSettings(blocked, legacy) == old && get(blocked / L"UserData") == "keep",
+		"read-only fallback does not overwrite unrelated files");
+	put(config, R"({"auto_install":"false"})");
+	check(!load(UpdaterSettings(root, legacy)).autoCheck, "malformed opt-out never silently enables an update");
+	put(config, "{");
+	check(!load(UpdaterSettings(root, legacy)).autoCheck && get(config) == "{",
+		"damaged updater settings are left untouched and inhibit automatic updates");
+	const auto placement = root / L"UserData" / L"control-center-window.json";
+	const auto oldPlacement = legacy / placement.filename();
+	put(oldPlacement, "old position");
+	check(get(ImportPreference(oldPlacement, placement)) == "old position", "placement migration");
+	put(placement, "new position");
+	check(get(ImportPreference(oldPlacement, placement)) == "new position", "portable placement wins");
+
+	const auto logs = root / L"Logs";
+	const auto expired = fs::file_time_type::clock::now() - std::chrono::hours(8 * 24);
+	put(root / L"vsmr.log", "previous");
+	put(logs / L"notes.log", "unrelated");
+	put(logs / L"bootstrap.log", "expired");
+	fs::last_write_time(logs / L"notes.log", expired);
+	fs::last_write_time(logs / L"bootstrap.log", expired);
+	PruneLogs(root);
+	check(get(logs / L"vsmr.log") == "previous" && !fs::exists(root / L"vsmr.log") &&
+		get(logs / L"notes.log") == "unrelated" && !fs::exists(logs / L"bootstrap.log"),
+		"only expired vSMR logs are deleted");
+	// Simulate an active log that has been appended to today.
+	const auto current = logs / L"vsmr.log";
+	const HANDLE log = ::CreateFileW(current.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (log != INVALID_HANDLE_VALUE)
+	{
+		const SYSTEMTIME date{2024, 1, 0, 1};
+		FILETIME created{};
+		const bool changed = ::SystemTimeToFileTime(&date, &created) && ::SetFileTime(log, &created, nullptr, nullptr);
+		::CloseHandle(log);
+		if (changed)
+		{
+			PruneLogs(root);
+			check(!fs::exists(current) && get(logs / L"vsmr.log.day1") == "previous",
+				"continuously updated files rotate by creation day");
+		}
+	}
+	const auto reports = logs / L"CrashReports";
+	fs::create_directory(reports);
+	const auto oldReports = root / L"vSMR_Data" / L"CrashReports";
+	put(oldReports / L"personal.txt", "keep");
+	for (int index = 0; index != 4; ++index)
+		for (const wchar_t* extension : { L".txt", L".dmp" })
+		{
+			const auto path = oldReports / (L"vSMR-crash-" + std::to_wstring(index) + extension);
+			put(path, "diagnostic");
+			fs::last_write_time(path, expired + std::chrono::hours(index));
+		}
+	VsmrCrashSupport::ImportLegacyReports(root, reports);
+	auto result = VsmrCrashSupport::ApplyRetention(reports);
+	check(result.groupsRetained == 3 && result.filesRemoved == 2 &&
+		!fs::exists(reports / L"vSMR-crash-0.txt") && fs::exists(reports / L"vSMR-crash-3.dmp") &&
+		get(oldReports / L"personal.txt") == "keep", "preserve three latest complete crash reports and unrelated files");
+}
+
 void TestRuntimeAudioFallback(std::vector<std::string>& failures)
 {
 	using namespace VsmrPluginRuntimeAudio;
@@ -273,6 +385,7 @@ void TestTargetProjection(std::vector<std::string>& failures)
 std::vector<std::string> RunAuditRegressionTests()
 {
 	std::vector<std::string> failures;
+	TestPortableRuntimeStorage(failures);
 	auto check = [&](bool condition, const char* message)
 	{ if (!condition) failures.emplace_back(message); };
 

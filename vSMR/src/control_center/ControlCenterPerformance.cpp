@@ -45,25 +45,6 @@ namespace
 		return formatted;
 	}
 
-	std::filesystem::path EnvironmentDirectory(const wchar_t* variable)
-	{
-		if (variable == nullptr || variable[0] == L'\0')
-			return {};
-		std::vector<wchar_t> buffer(512U);
-		for (;;)
-		{
-			const DWORD required = ::GetEnvironmentVariableW(
-				variable,
-				buffer.data(),
-				static_cast<DWORD>(buffer.size()));
-			if (required == 0 || required > 32768U)
-				return {};
-			if (required < buffer.size())
-				return std::filesystem::path(buffer.data());
-			buffer.resize(static_cast<std::size_t>(required) + 1U);
-		}
-	}
-
 	std::filesystem::path TemporaryDirectory()
 	{
 		std::vector<wchar_t> buffer(512U);
@@ -284,13 +265,11 @@ namespace VsmrControlCenterPerformance
 			return false;
 		}
 
-		const std::filesystem::path localAppData = EnvironmentDirectory(L"LOCALAPPDATA");
 		const std::filesystem::path temporaryBase = TemporaryDirectory();
-		const std::array<std::filesystem::path, 3> candidates = {
-			dataDirectory.empty() ? std::filesystem::path{} : dataDirectory / L"Diagnostics",
-			localAppData.empty()
-				? std::filesystem::path{}
-				: localAppData / L"vSMR" / L"Diagnostics",
+		const auto dataRoot = dataDirectory.has_filename() ? dataDirectory : dataDirectory.parent_path();
+		const auto root = dataRoot.filename() == L"vSMR_Data" ? dataRoot.parent_path() : dataRoot;
+		const std::array<std::filesystem::path, 2> candidates = {
+			root.is_absolute() ? root / L"Logs" / L"Diagnostics" : std::filesystem::path{},
 			temporaryBase.empty()
 				? std::filesystem::path{}
 				: temporaryBase / L"vSMR" / L"Diagnostics"

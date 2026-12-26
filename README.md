@@ -1,8 +1,8 @@
-# vSMR 2.0 for EuroScope
+# vSMR 2.1 for EuroScope
 
 vSMR is a configurable surface-movement radar plug-in for 32-bit EuroScope. It provides airport surface displays, aircraft tags and symbols, AVISO maps, RIMCAS alerts, native inset windows, CDM data, and PDC (departure clearance) and message workflows through the French vACC's PINEDE datalink server.
 
-Current source version: **2.0.8**. Release artifacts are prepared from clean committed source. Bundled third-party assets retain the licenses and attributions in `vSMR/data/Licenses/`.
+Current source version: **2.1.0**. Release artifacts are prepared from clean committed source. Bundled third-party assets retain the licenses and attributions in `vSMR/data/Licenses/`.
 
 > Verify the active airport, profile, AVISO map, runway configuration, and alerts before controlling. Development and validation-only packages are not official releases.
 
@@ -29,6 +29,15 @@ Current source version: **2.0.8**. Release artifacts are prepared from clean com
 
 PDC **NEXT FREQ** is selected from connected positions at the flight plan's departure airport, independently of the issuing station or selected AVISO airport. For example, a clearance issued by LFPG approach for a flight departing LFPO selects the lowest staffed LFPO position. The field remains editable; if no departure frequency can be identified, enter it before sending. An unrelated issuing/coordinated station is never substituted automatically.
 
+## Control Center tools in 2.1
+
+- Press **Ctrl+F** to find a setting. Use the arrow keys and **Enter** to open a result. Opening a result never runs an action.
+- Use the sidebar arrows or **Ctrl+Z** and **Ctrl+Y** to undo and redo edits in the current workspace. Text fields retain their own editing shortcuts. Reloading or switching sources starts a new history.
+- **Display > Tags** previews normal and detailed labels using sample values. **Display > Rules > Test rules** evaluates the current rules against a simulated flight. The preview approximates the radar font and layout. The simulator does not send commands to EuroScope.
+- **Settings > Data files > Sources** shows the map in use for the active airport. Choose automatic updates with a bundled fallback, the bundled map, or a personal map loaded from the computer or GitHub.
+- **Import settings** and **Export settings** work with managed personal settings. Review the sections before merging. Imported values take precedence, including entire lists. Unrelated settings and local map files stay in place. To reverse a merge, use **Restore backup**. A settings export may contain personal profile names and custom text.
+- **Export diagnostics** writes a local JSON report with version, airport, connection status, settings health and rendering statistics. It excludes paths, credentials, flight data and message contents. Review it before sharing.
+
 ## 2.0.0 behavior and compatibility
 
 - **Resolution:** Settings offers 1080p (100%), 2K (133%), and 4K (200%). These scale AVISO labels/lines and aircraft icons, trails, tag spacing, and hit-area padding in the main view and radar insets. The configured tag font size is always its literal screen-pixel size, including at 4K. These presets do not resize the Control Center, Runtime Menu, inset controls, or weather/timer panels, and do not change geographic positions or radar zoom.
@@ -37,7 +46,8 @@ PDC **NEXT FREQ** is selected from connected positions at the flight plan's depa
 - **ASR profiles:** Each radar screen keeps its own active profile. Profile definitions and the profiles-file source remain shared; save the ASR to retain its selection.
 - **CDM:** The Runtime Menu's CDM button, below vSID/PDC, shows each configured airport's Master status: red for unassigned, purple for another controller, green for you and yellow while awaiting confirmation. Click an airport for Master/Slave; right-click for its floating capacity/BMI panel. ATFCM and capacity/BMI buttons open the CDM plugin's draggable panels, with their existing filters and capacity actions. Original panel toggles the separate CDM airport grid. Airport-panel support requires the companion CDM build with bridge schema 1.2; older CDM builds still supply aircraft timing tags. Floating CDM panels open in the primary EuroScope instance; Master/Slave actions also work through Proxy. The retired vACDM Auto/reminder workflow remains removed.
 - **Stand data:** `uk_stand` and `remark` come from Ramp Agent through EuroScope Plugin Bridge, not flight strip annotations 3 and 4. Missing providers leave their related values unavailable without disabling the rest of vSMR.
-- **Configuration recovery:** The Control Center has Revert and Bundled defaults. The old Undo/Redo controls and legacy profile `.bak` restoration are no longer available. Keep your own configuration backups.
+- **Configuration recovery** ? In Control Center Settings, use Restore backup to select a dated snapshot of managed settings. Revert discards pending edits. Bundled defaults resets profiles and the active airport map. External files are excluded from full resets and snapshot restores.
+- **Sound and status** ? Settings lets you play the timer alarm and PDC notification independently. The same panel shows current PDC, vSID and CDM status. A successful playback request still depends on the selected Windows audio device and volume.
 
 The current converter-supplied AVISO set contains **160 maps** in [`vSMR/data/AVISO/`](vSMR/data/AVISO/), replacing the previous 192-map set. Maps absent from the replacement set are no longer bundled. LFPG includes restored **East Arrows** and **West Arrows** groups. Those map groups are separate from the vSID configuration controls below.
 
@@ -82,15 +92,23 @@ Detailed procedures are maintained in the Wiki:
 
 The development updater uses a per-file `version.json` feed on the repository's `update-feed` branch: `stable/version.json`, or `beta/version.json` when Beta mode is enabled. File downloads use `raw.githubusercontent.com` URLs pinned to the manifest's immutable Git commit. Only missing or changed managed files are downloaded, with size and SHA-256 validation before installation. A push to `dev` or `main` does **not** publish an update feed.
 
-At every EuroScope plug-in startup, the loader also checks `vaccfr/France-Ground-Layouts` on GitHub for the latest `master/GeoJSON` snapshot. The commit and file list are checked through GitHub's API; changed ICAO GeoJSON files are fetched from URLs pinned to that commit and verified against their Git blob hashes before a new snapshot becomes active. Snapshots live under `vSMR_Data/UserData/France-Ground-Layouts`, separately from the vSMR release feed. A network or validation failure retains the last complete snapshot, then falls back to bundled AVISO files when no snapshot exists. Manual local or GitHub AVISO selections take priority and are never replaced by this check. Active sessions keep their loaded map; another session can publish a new immutable snapshot without changing it. The release feed no longer publishes AVISO GeoJSON files; the installer retains bundled offline fallbacks.
+At every EuroScope plug-in startup, the loader also checks `vaccfr/France-Ground-Layouts` on GitHub for the latest `master/GeoJSON` snapshot. The commit and file list are checked through GitHub's API; changed ICAO GeoJSON files are fetched from URLs pinned to that commit and verified against their Git blob hashes before a new snapshot becomes active. Snapshots live under `Cache/AVISO`, separately from the vSMR release feed. A network or validation failure retains the last complete snapshot, then falls back to bundled AVISO files when no snapshot exists. Manual local or GitHub AVISO selections take priority and are never replaced by this check. Active sessions keep their loaded map; another session can publish a new immutable snapshot without changing it. The release feed no longer publishes AVISO GeoJSON files; the installer retains bundled offline fallbacks.
 
 Updates are staged separately from the working installation and applied before the runtime is loaded. A transaction journal and backups support recovery after a failed or interrupted installation; the local `vSMR_Data/version.json` is committed last. Loader DLL changes use a small external apply helper after EuroScope releases the installation. Do not delete `.update` staging/recovery data while an update is pending; complete-package installation and manual backup restoration refuse an unfinished transaction. SHA-256 checks integrity against the manifest; HTTPS and control of the fixed GitHub repository remain the trust boundary, not independent publisher authentication.
 
-Configuration has two layers under `vSMR_Data`: `default.json` contains replaceable application defaults; `config.json` contains user overrides and is **never** included in the managed update manifest. Objects merge recursively, override arrays replace complete default arrays, and a supported explicit `null` is different from a missing key. Resetting a setting to its default removes that override. Profiles use stable internal IDs, independently of editable display names. New default keys become available without rewriting user settings; only structural schema changes need a runtime migration.
+The portable build reads official defaults from `vSMR_Data/default.json` and creates `UserData/config.json` on first use. A clean installation starts with `{}`. This file contains personal overrides only. Neither the ZIP nor the update feed includes a user configuration file. Objects merge recursively, override arrays replace complete default arrays, and a supported explicit `null` is different from a missing key. Resetting a setting to its default removes that override. Profiles use stable internal IDs, independently of editable display names. New default keys become available without rewriting user settings; only structural schema changes need a runtime migration.
+
+Keep the plug-in directory writable. Copy the whole folder when moving a portable installation. Back up `UserData`, your ASRs and any external profiles or maps before upgrading. Existing EuroScope settings remain available as a fallback. Manual group visibility, the selected palette and the active profile ID are recorded per airport under `airports` when you change them in the managed configuration. Automatic runway visibility follows live runway activity.
+
+The first successful migration imports existing settings from the previous root `config.json` or the legacy `vSMR_Data/config.json`. A verified snapshot protects the imported preferences before the old file is archived. Updater and Control Center preferences move into `UserData` when available. Shared legacy preferences remain available to other installations. Generated data lives under `Cache` and diagnostics under `Logs`. Leave pending update files in place. The installer retains two verified rollback backups and preserves unrecognized or edited archives.
+
+The installer keeps the release manifest, checksums, AVISO inventory, update policy and installation record under `vSMR_Data/System`. The runtime keeps migration flags in `System/migration.json` there. Keep these files for verification, map protection and rollback. Backup records belong inside their backup directories. Stray records from older installations move to `Backups/Legacy`.
+
+The runtime keeps up to five verified snapshots in `Backups/Config`, including the current version. The restore list excludes duplicates and the current file. A missing or empty configuration can be restored automatically. If a configuration is malformed, normal saves are disabled. An explicit restore preserves the damaged file separately and checks that no other process has edited it. This restores managed preferences, including profiles and AVISO overrides. The updater, EuroScope ASRs, external maps and plug-in binaries are independent.
 
 Existing profile files are imported conservatively, preserving customized profiles and using matching old defaults when available. Official AVISO geometry is replaceable; user styles/group properties are stored separately, keyed by stable object IDs. When a legacy map cannot be safely compared with a trusted baseline, a user-owned copy is preserved instead of guessing which geometry was customized. External profile/map paths remain user-owned. Keep backups and review migrated profiles/maps before operational use.
 
-Older loaders still use the full ZIP and `.update.json` package mechanism; that remains available for the one-time bridge installation. Existing installations must receive loader **1.3.0**, runtime, `default.json`, and the apply helper together before the per-file feed is used. Runtime ABI remains 1. Never replace only a DLL for this transition.
+**Moving from 2.0.8 to 2.0.9 or 2.1.0** requires loader 1.4.0 for the new settings locations. Loader 1.3.0 stages the change during startup. Close all EuroScope sessions using the installation so the helper can replace the loader and runtime together, then reopen EuroScope. If the helper cannot run, use the full package installer with EuroScope closed. Later compatible runtime updates can activate at startup with the same loader. The runtime ABI remains 1.
 
 ### Initial configuration
 
@@ -107,7 +125,7 @@ Bundled operational data is a starting point and must be checked for the local a
 
 ### Runway-driven AVISO group visibility
 
-Add `runway_group_visibility` to your existing `vSMR_Data/config.json` root, alongside `profiles` or `aviso`; do not replace the rest of your file. Bundled rules live in replaceable `default.json`, so put customizations in `config.json` to preserve them across updates. Close the Control Center before editing externally.
+Add `runway_group_visibility` to your existing `UserData/config.json`, keeping existing sections such as `profiles` and `aviso`. Bundled rules live in replaceable `default.json`, so put customizations in `config.json` to preserve them across updates. Close the Control Center before editing externally.
 
 For example, show LFPG's West Arrows based on **LFPO departure runways 06 or 07**:
 
@@ -161,7 +179,7 @@ This only controls map-group visibility; it does not select vSID rules or config
 
 ## AVISO appearance
 
-In the shared AVISO toolbar, **Apply to all terrains** explicitly stores only geometry/text/background settings differing from the current airport's defaults in one `config.json` entry, `aviso_display_defaults`. It applies to open and future airports without copying coordinates, airport labels, features or groups. Ordinary local edits and palette switches do not change this shared entry or other views. For matching fields, the last action wins: a global application supersedes older local edits, and a later local edit overrides the shared value until that field is applied globally again. Other local customizations are preserved. Imported custom files receive matching shared styles without being rewritten; subsequent local saves retain their own appearance until the next global application. Applying **Real** selects each airport's own Real theme, or Light when unavailable, without copying another airport's Real colors; edited non-color geometry/text settings still apply. The requested palette survives temporary ICAO switches and is saved in the ASR: Real → an airport without Real displays Light → returning to a supported airport displays Real again. Returning shared settings to defaults removes stale overrides for that palette.
+In the shared AVISO toolbar, **Apply to all terrains** explicitly stores only geometry/text/background settings differing from the current airport's defaults in one `config.json` entry, `aviso_display_defaults`. It applies to open and future airports without copying coordinates, airport labels, features or groups. Ordinary local edits and palette switches do not change this shared entry or other views. For matching fields, the last action wins: a global application supersedes older local edits, and a later local edit overrides the shared value until that field is applied globally again. Other local customizations are preserved. Imported custom files receive matching shared styles without being rewritten; subsequent local saves retain their own appearance until the next global application. Applying **Real** selects each airport's own Real theme, or Light when unavailable, without copying another airport's Real colors; edited non-color geometry/text settings still apply. When Real is unavailable, the map displays Light and remembers the requested palette for that airport. Returning shared settings to defaults removes stale overrides for that palette.
 
 The Geometry **Background** entry provides an opacity slider per Dark/Light/Real palette. Existing maps remain fully opaque unless configured otherwise; Reset restores the bundled opacity (100% when omitted). Map-surface geometry has its own opacity controls.
 
@@ -267,9 +285,9 @@ After building the native test executable, run the regression suite independentl
 powershell -NoProfile -ExecutionPolicy Bypass -File .\vSMR\tests\run_tests.ps1
 ```
 
-Release-input checks enforce matching 2.0.8 versions, the reviewed hashes of all 161 AVISO files (including the separate LFPO_Work variant), and an update policy that never deletes a bundled airport. The hash manifest records the committed geometries, including LFPG's Real palette and its independently controlled groups.
+Release-input checks enforce matching 2.1.0 versions, the reviewed hashes of all 161 AVISO files (including the separate LFPO_Work variant), and an update policy that never deletes a bundled airport. The hash manifest records the committed geometries, including LFPG's Real palette and its independently controlled groups.
 
-Publishable artifacts require a clean source commit and passing release checks. Signing is optional; configuring a signing certificate/pin or `-RequireSignature` enforces signed binaries and the matching detached update signature. The packager, binary product versions, and AppVeyor settings target 2.0.8; loader version remains 1.3.0 and runtime ABI remains 1. Local validation packages are not distributable releases. Publication of the GitHub release and update feed remains an explicit maintainer action.
+Publishable artifacts require a clean source commit and passing release checks. Signing is optional; configuring a signing certificate/pin or `-RequireSignature` enforces signed binaries and the matching detached update signature. The packager, binary product versions, and AppVeyor settings target 2.1.0. The loader remains at 1.4.0 and the runtime ABI remains 1. Local validation packages are not distributable releases. Publication of the GitHub release and update feed remains an explicit maintainer action.
 
 ### Per-file update feed
 
@@ -297,9 +315,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\vSMR\tools\create_update_f
 
 Commit/publish the payload before the channel manifest. The manifest contains `schema`, `version`, `content_commit`, `minimum_loader_version`, `runtime_abi`, and a `files` object mapping install-relative paths to `{ "sha256": "...", "size": 123 }`. No file URLs or user paths are supplied by the manifest. `config.json`, legacy editable profile files, custom maps, user data, symbols and local updater state are excluded. The generator checks real Win32 binary headers, exact hashes/sizes, and immutable Git blob contents. `-ValidationOnly -SkipBuild` stages an existing build for local tests; its manifest is deliberately named `version.validation-only.json` and cannot be promoted silently to the public feed.
 
-### Generated files and cleanup
+### File naming
 
-Project-owned C++/C#/resource files use PascalCase (`Owner.Feature.cpp` for split units); JavaScript/CSS use kebab-case; scripts, source JSON, sounds and cursors use descriptive snake_case. ICAO identifiers, third-party files, license notices and public binary names retain their established names. `vSMR/DistributionAssets.props` maps renamed source assets to stable installed filenames, preserving updater and migration compatibility. Update includes, project files, generators and tests together when renaming files; `test_file_naming.ps1` checks these conventions.
+Use descriptive **English** names for every new project file. Use ASCII letters and digits, lowercase extensions and the separators shown below. Avoid spaces, personal names, and suffixes such as `final`, `copy` or `v2`. Git records revisions. Keep established aviation identifiers and the spelling of `vSMR`.
+
+| File family | Convention | Examples |
+| --- | --- | --- |
+| C++, C#, resources, shaders and MSBuild properties | PascalCase, with dots between an owner and its components | `RadarScreen.AvisoGroups.cpp`, `ResourceIds.h`, `AvisoGlyph.hlsl` |
+| Visual Studio projects, solutions and exports | vSMR prefix and PascalCase component | `vSMR.sln`, `vSMR.Tests.vcxproj`, `vSMRLoader.vcxproj.filters` |
+| JavaScript, CSS and HTML | lowercase kebab-case | `app-bundle.js`, `index.html` |
+| Scripts, source JSON, audio, cursors and other project files | lowercase snake_case | `install_vsmr.ps1`, `holding_points.json`, `timer_alarm.wav` |
+| AVISO maps | uppercase ICAO code with an optional English variant | `LFPG.geojson`, `LFPO_Work.geojson` |
+| Aircraft icons | lowercase aircraft identifier | `a320.png` |
+| Benchmark output | snake_case, optional uppercase ICAO prefix for images, ISO dates for dated reports | `hardware_measurements.csv`, `LFPG_whole_dark_native.png`, `2026-10-12.csv` |
+| Repository metadata | standard tool and document names | `.gitignore`, `README.md`, `CHANGELOG.md`, `LICENSE` |
+
+Use lowercase snake_case for new settings and installed metadata, including `aviso_inventory.json` and `release_metadata.json`. Keep existing public DLL names, ZIP manifests, update journals and installed asset names compatible with older loaders. [DistributionAssets.props](vSMR/DistributionAssets.props) maps source names to the installed names required by older loaders. A change to a public path requires a migration and a compatibility test. Preserve third-party names, legal notices and user-selected filenames.
+
+Run `vSMR/tests/test_file_naming.ps1` before committing. It checks tracked and untracked project files, including new extensions. Review English wording manually. When renaming a file, update its references, project entries, generators and tests together.
+
+### Generated files and cleanup
 
 Build outputs (`Release/`, `Debug/`, `bin/`, `obj/`), `.vs/`, `.tmp/`, `artifacts/` and Python caches are not source files. Retain any release packages or private symbols you still need outside the checkout before removing generated outputs. Close Visual Studio and EuroScope first, and remove temporary Git worktrees with `git worktree remove` rather than deleting their directories directly. Keep `vSMR/data/`, generated web bundles and `default.json`: these are tracked application inputs validated by the build.
 

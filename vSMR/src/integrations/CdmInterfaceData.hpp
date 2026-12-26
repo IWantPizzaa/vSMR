@@ -3,6 +3,7 @@
 #include "integrations/CdmBridgeData.hpp"
 #include "shared/JsonDocument.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <utility>
@@ -12,6 +13,64 @@ namespace VsmrCdm
 {
 	inline constexpr std::size_t MaximumPanelBytes = 65536U;
 	inline constexpr int ProxyActionBase = 100;
+
+	// CDM publishes one global panel and accepts only a toggle command.
+	struct PanelPreference
+	{
+		enum class Action { None, Toggle, SaveOn, SaveOff, Unconfirmed };
+		bool initialized = false;
+		std::optional<bool> restore;
+		std::optional<bool> pending;
+		std::uint64_t started = 0;
+
+		void Load(const char* setting)
+		{
+			initialized = true;
+			if (setting && (setting[0] == '0' || setting[0] == '1') && !setting[1])
+				restore = setting[0] == '1';
+		}
+
+		void Submitted(bool target, std::uint64_t now)
+		{
+			initialized = true;
+			restore.reset();
+			pending = target;
+			started = now;
+		}
+
+		Action Observe(std::optional<bool> visible, bool busy, std::uint64_t now)
+		{
+			if (pending)
+			{
+				if (visible == pending)
+				{
+					pending.reset();
+					return *visible ? Action::SaveOn : Action::SaveOff;
+				}
+				if (now - started >= 15000)
+				{
+					pending.reset();
+					return Action::Unconfirmed;
+				}
+			}
+			if (!visible || !restore || busy) return Action::None;
+			if (visible != restore) return Action::Toggle;
+			restore.reset();
+			return Action::None;
+		}
+	};
+
+	struct MasterChange
+	{
+		bool master;
+		std::uint64_t started;
+		enum class Result { Waiting, Applied, TimedOut };
+		Result Observe(std::optional<bool> local, std::uint64_t now) const noexcept
+		{
+			if (local == master) return Result::Applied;
+			return now - started >= 15000 ? Result::TimedOut : Result::Waiting;
+		}
+	};
 
 	struct AirportStatus
 	{

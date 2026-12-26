@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include "shared/PortableAssets.hpp"
 
 #include <filesystem>
 #include <limits>
@@ -49,7 +50,8 @@ namespace VsmrWindowsPath
 
 	inline bool TryResolveExistingFile(
 		const std::string& storedPath,
-		std::filesystem::path& result) noexcept
+		std::filesystem::path& result,
+		const std::filesystem::path& dataRoot = {}) noexcept
 	{
 		result.clear();
 		try
@@ -64,7 +66,11 @@ namespace VsmrWindowsPath
 					continue;
 
 				std::error_code error;
+				if (!dataRoot.empty() && VsmrPortableAssets::IsRelativeSelection(candidate.lexically_normal()))
+					candidate = VsmrPortableAssets::PluginRoot(dataRoot) / candidate.lexically_normal();
 				candidate = std::filesystem::absolute(candidate, error).lexically_normal();
+				if (!error && !dataRoot.empty())
+					candidate = VsmrPortableAssets::ResolveUserPath(dataRoot, candidate);
 				if (!error && !candidate.empty() &&
 					std::filesystem::is_regular_file(candidate, error) && !error)
 				{

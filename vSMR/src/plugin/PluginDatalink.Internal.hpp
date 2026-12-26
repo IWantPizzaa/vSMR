@@ -97,6 +97,7 @@ extern std::atomic<unsigned long long> DatalinkStateRevision;
 extern std::atomic<bool> ConnectionMessage;
 extern std::atomic<bool> FailedToConnectMessage;
 extern std::string DatalinkStatusMessage;
+extern VsmrPinede::PollHealth DatalinkPollHealth; // guarded by DatalinkControlMutex
 extern std::string DatalinkBaseUrl;
 extern std::string DatalinkStationFrequency;
 extern std::set<std::string> AircraftDatalinkClearedCallsigns;
@@ -152,6 +153,7 @@ bool QueueDatalinkAction(
 	const std::string& text = "");
 bool StartDatalinkPoll(bool reportStatus, std::string& error);
 void datalinkLogin(DatalinkLoginRequest request);
-void datalinkLogoff(DatalinkCredentialsSnapshot credentials);
+void ScheduleDatalinkLogoff(DatalinkCredentialsSnapshot credentials);
+void FlushDatalinkLogoff(bool exiting);
 void pollMessages(DatalinkPollRequest request);
 void sendDatalinkClearance(DatalinkClearanceRequest request);

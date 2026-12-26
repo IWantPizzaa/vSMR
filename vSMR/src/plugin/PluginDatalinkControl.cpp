@@ -93,6 +93,7 @@ void CSMRPlugin::SynchronizeProxyDatalink(const ESB_Api_v1* bridgeApi)
 {
 	using namespace VsmrDatalinkBridge;
 	const auto previous = ProxyDatalink.flags;
+	const bool previousHealth = ProxyDatalink.degraded, previousDman = ProxyDatalink.dman;
 	const bool previousOnline = ProxyDatalink.connected, previousConnecting = ProxyDatalink.connecting, previousRemote = ProxyDatalink.remote;
 	if (GetConnectionType() == CONNECTION_TYPE_DIRECT) {
 		std::map<std::string, unsigned> flags;
@@ -103,8 +104,14 @@ void CSMRPlugin::SynchronizeProxyDatalink(const ESB_Api_v1* bridgeApi)
 			add(AircraftWilco, FlagWilco); add(AircraftMessageSent, FlagSent);
 		}
 		std::string login;
-		{ std::lock_guard<std::mutex> guard(DatalinkControlMutex); login = logonCallsign; }
-		ProxyDatalink.Publish(DatalinkConnected.load(), DatalinkConnecting.load(), DatalinkPollInProgress.load(), login, flags);
+		bool degraded;
+		{
+			std::lock_guard<std::mutex> guard(DatalinkControlMutex);
+			login = logonCallsign;
+			degraded = DatalinkPollHealth.Degraded();
+		}
+		ProxyDatalink.Publish(DatalinkConnected.load(), DatalinkConnecting.load(), DatalinkPollInProgress.load(), login, flags,
+			degraded, DatalinkYieldedToDman.load());
 		VsmrDatalinkBridge::Publish(bridgeApi, flags);
 	} else {
 		ProxyDatalink.Poll();
@@ -112,7 +119,8 @@ void CSMRPlugin::SynchronizeProxyDatalink(const ESB_Api_v1* bridgeApi)
 		// same way, from this process's bridge.
 		VsmrDatalinkBridge::Publish(bridgeApi, ProxyDatalink.flags);
 	}
-	if (previous != ProxyDatalink.flags || previousOnline != ProxyDatalink.connected ||
+	if (previousHealth != ProxyDatalink.degraded || previousDman != ProxyDatalink.dman ||
+		previous != ProxyDatalink.flags || previousOnline != ProxyDatalink.connected ||
 		previousConnecting != ProxyDatalink.connecting || previousRemote != ProxyDatalink.remote)
 		RefreshControllerDependentOverlays();
 }
@@ -130,14 +138,17 @@ DatalinkControlState CSMRPlugin::GetDatalinkControlState() const
 		state.logonCallsign = logonCallsign;
 		state.hasKey = !TrimAsciiWhitespaceCopy(logonCode).empty();
 		state.serverUrl = DatalinkBaseUrl;
+		state.degraded = state.connected && !state.yieldedToDman && DatalinkPollHealth.Degraded();
 		state.statusMessage = state.yieldedToDman ? kHandledByDmanMessage : DatalinkStatusMessage;
 	}
 	state.remoteSession = GetConnectionType() == CONNECTION_TYPE_VIA_PROXY;
 	if (state.remoteSession) {
 		state.connected = ProxyDatalink.connected; state.connecting = ProxyDatalink.connecting;
-		state.pollInProgress = ProxyDatalink.polling; state.hasKey = false; state.yieldedToDman = false;
+		state.pollInProgress = ProxyDatalink.polling; state.hasKey = false; state.yieldedToDman = ProxyDatalink.dman;
+		state.degraded = state.connected && !state.yieldedToDman && ProxyDatalink.degraded;
 		if (ProxyDatalink.remote) state.logonCallsign = ProxyDatalink.logon;
-		state.statusMessage = "PDC is managed in the primary EuroScope instance.";
+		state.statusMessage = state.yieldedToDman ? kHandledByDmanMessage : state.degraded ?
+			"Primary PDC connection degraded. Requests may be stale." : "PDC is managed in the primary EuroScope instance.";
 	}
 	const VsmrCdm::InterfaceState cdmState = VsmrCdm::GetInterfaceState();
 	state.cdmBridgeLoaded = cdmState.bridgeLoaded;
@@ -172,6 +183,11 @@ bool CSMRPlugin::UpdateDatalinkKey(const std::string& key, std::string& error)
 	if (GetConnectionType() == CONNECTION_TYPE_VIA_PROXY) {
 		error = "Edit the PDC key in the primary EuroScope instance."; return false;
 	}
+	if (DatalinkConnected.load() || DatalinkConnecting.load())
+	{
+		error = "Disconnect PDC before changing the key.";
+		return false;
+	}
 	const std::string normalizedKey = TrimAsciiWhitespaceCopy(key);
 	if (normalizedKey.empty())
 	{
@@ -192,20 +208,7 @@ bool CSMRPlugin::UpdateDatalinkKey(const std::string& key, std::string& error)
 		keyChanged = logonCode != normalizedKey;
 		logonCode = normalizedKey;
 	}
-	if (keyChanged &&
-		(DatalinkConnected.load(std::memory_order_acquire) ||
-			DatalinkConnecting.load(std::memory_order_acquire)))
-	{
-		DatalinkConnectionGeneration.fetch_add(1, std::memory_order_acq_rel);
-		DatalinkPollGeneration.fetch_add(1, std::memory_order_acq_rel);
-		DatalinkConnected.store(false, std::memory_order_release);
-		DatalinkConnecting.store(false, std::memory_order_release);
-		DatalinkPollInProgress.store(false, std::memory_order_release);
-		ConnectionMessage.store(false, std::memory_order_relaxed);
-		FailedToConnectMessage.store(false, std::memory_order_relaxed);
-		SetDatalinkStatusMessage("Key changed. Reconnect PDC to apply it.");
-	}
-	else if (keyChanged)
+	if (keyChanged)
 	{
 		SetDatalinkStatusMessage("Key updated. Ready to connect.");
 	}
@@ -279,7 +282,11 @@ bool CSMRPlugin::ConnectDatalink(std::string& error)
 		DatalinkConnectionGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
 	ConnectionMessage.store(false, std::memory_order_relaxed);
 	FailedToConnectMessage.store(false, std::memory_order_relaxed);
-	SetDatalinkStatusMessage("Connecting...");
+	{
+		std::lock_guard<std::mutex> guard(DatalinkControlMutex);
+		DatalinkPollHealth = {};
+		DatalinkStatusMessage = "Connecting...";
+	}
 
 	DatalinkLoginRequest request;
 	request.credentials = credentials;
@@ -299,22 +306,30 @@ bool CSMRPlugin::DisconnectDatalink(std::string& error)
 {
 	error.clear();
 	if (GetConnectionType() == CONNECTION_TYPE_VIA_PROXY) { error = "Disconnect PDC in the primary EuroScope instance."; return false; }
-	const bool wasOnline = DatalinkConnected.load(std::memory_order_acquire) ||
-		DatalinkConnecting.load(std::memory_order_acquire);
 	const DatalinkCredentialsSnapshot credentials = SnapshotDatalinkCredentials();
-	DatalinkConnectionGeneration.fetch_add(1, std::memory_order_acq_rel);
-	DatalinkPollGeneration.fetch_add(1, std::memory_order_acq_rel);
-	DatalinkConnected.store(false, std::memory_order_release);
-	DatalinkConnecting.store(false, std::memory_order_release);
-	DatalinkPollInProgress.store(false, std::memory_order_release);
-	ConnectionMessage.store(false, std::memory_order_relaxed);
-	FailedToConnectMessage.store(false, std::memory_order_relaxed);
-	SetDatalinkStatusMessage("Disconnected.");
+	bool wasOnline;
+	{
+		std::lock_guard<std::mutex> guard(DatalinkControlMutex);
+		wasOnline = DatalinkConnected.load() || DatalinkConnecting.load();
+		DatalinkConnectionGeneration.fetch_add(1, std::memory_order_acq_rel);
+		DatalinkPollGeneration.fetch_add(1, std::memory_order_acq_rel);
+		DatalinkConnected.store(false, std::memory_order_release);
+		DatalinkConnecting.store(false, std::memory_order_release);
+		DatalinkPollInProgress.store(false, std::memory_order_release);
+		ConnectionMessage.store(false, std::memory_order_relaxed);
+		FailedToConnectMessage.store(false, std::memory_order_relaxed);
+		DatalinkPollHealth = {};
+		DatalinkStatusMessage = "Disconnected.";
+	}
 	// a logoff names the station: while DMAN polls it, it would disconnect DMAN
 	if (wasOnline && DatalinkYieldedToDman.load(std::memory_order_acquire))
 		Logger::info("PDC logoff not sent: DMAN handles the station");
-	else if (wasOnline && !QueueNetworkJob([credentials]() { datalinkLogoff(credentials); }))
-		Logger::info("PDC logoff could not be queued; PINEDE will time the station out");
+	else if (wasOnline && !DatalinkProxyClient)
+	{
+		ScheduleDatalinkLogoff(credentials);
+		if (!QueueNetworkJob([] { FlushDatalinkLogoff(false); }))
+			QueueDatalinkNotice("Disconnected locally. PINEDE logoff could not be queued.");
+	}
 	// what this station showed is no longer its to act on
 	ClearDatalinkTagState();
 	return true;
@@ -386,6 +401,7 @@ void CSMRPlugin::ResetDatalinkRuntime()
 		logonCode.clear();
 		DatalinkBaseUrl = VsmrPinede::kDefaultBaseUrl;
 		DatalinkStationFrequency.clear();
+		DatalinkPollHealth = {};
 		DatalinkStatusMessage = "Disconnected.";
 	}
 	ResetDatalinkClearanceState();
@@ -465,6 +481,10 @@ void CSMRPlugin::ResetDatalinkProfileSource()
 
 void CSMRPlugin::PrepareDatalinkRuntimeForExit()
 {
+	if (VsmrPinede::ShouldLogoff(DatalinkConnected.load(), DatalinkConnecting.load(),
+		DatalinkYieldedToDman.load(), DatalinkProxyClient))
+		ScheduleDatalinkLogoff(SnapshotDatalinkCredentials());
+	std::lock_guard<std::mutex> guard(DatalinkControlMutex);
 	DatalinkConnectionGeneration.fetch_add(1, std::memory_order_acq_rel);
 	DatalinkPollGeneration.fetch_add(1, std::memory_order_acq_rel);
 	DatalinkConnected.store(false, std::memory_order_relaxed);

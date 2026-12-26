@@ -1,7 +1,29 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.0] - Unreleased
 
+- Remember the confirmed CDM Original panel setting across EuroScope sessions. Restore it only when the primary CDM instance reports a different state.
+- Search Control Center settings with Ctrl+F and jump directly to a matching field or section.
+- Undo and redo editor changes across autosaves with Ctrl+Z and Ctrl+Y. Keep text editing shortcuts local to the focused field.
+- Preview normal and detailed tags side by side. Test draft rules on a sample flight with the runtime rule evaluator and inspect the results without changing live traffic.
+- Choose the automatic, bundled or personal AVISO source for each airport and keep personal files when switching.
+- Export personal settings to JSON or review and merge an import. Check for concurrent edits and preserve existing settings in a recovery snapshot.
+- Export a local diagnostics report with version, airport, connection, configuration health and performance information. Exclude credentials, local paths and message contents.
+
+## [2.0.9] - Unreleased
+
+- Upgrade the loader to 1.4.0 for portable settings. Stage loader and runtime changes together and finish the transition when EuroScope releases the files.
+- Keep the Control Center open until edits are saved. Show save failures, allow retries, and prevent incidental profile changes when editing display settings.
+- Restore a previous configuration from Settings. Check its integrity and revision before writing and preserve damaged files for recovery.
+- Add timer and PDC sound checks and show PDC, vSID and CDM availability in Settings.
+- Keep automatic runway groups separate from manual visibility choices. Apply global palettes to closed airports, preserve later local choices and synchronize other EuroScope sessions.
+- Avoid serializing an unchanged map during autosave. Reuse valid cached layouts when offline and recover unambiguous label changes after an AIRAC update.
+- Discard stale PDC responses, serialize requests through disconnect, indicate degraded polling and report unconfirmed vSID and CDM commands.
+- Evaluate RIMCAS runway occupancy and predicted positions in geographic coordinates at every zoom level.
+
+- Keep only personal overrides in `UserData/config.json`. Store installation and migration records in `vSMR_Data/System` and archive loose backup records.
+- Migrate legacy profiles and maps and keep user data out of release packages. Add verified configuration snapshots and automatic cleanup of old caches, logs and installer backups.
+- Remember manual AVISO group visibility by airport and group ID across map updates. Keep runway rules automatic and restore airport-specific palettes and profiles.
 - Prefer EuroScope's own command field and check LFPG taxi changes against live vSID areas. Warn when the switch cannot be confirmed (vaccfr/Sector-Files#302).
 - Allow Wine folder mappings above the installation while retaining path checks on the vSMR directory and its contents (#59).
 - Group METARs opened for different airports on FIR screens without requiring a separate AVISO screen (#61).

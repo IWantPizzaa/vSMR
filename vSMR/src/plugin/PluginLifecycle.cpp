@@ -1,6 +1,7 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "plugin/Plugin.hpp"
 #include "plugin/Plugin.RuntimeState.hpp"
+#include "plugin/PluginDatalink.Internal.hpp"
 #include "plugin/PluginRuntimeAudio.hpp"
 
 #include "aircraft/GroundState.hpp"
@@ -197,6 +198,7 @@ CSMRPlugin::~CSMRPlugin()
 	PrepareDatalinkRuntimeForExit();
 	StopWeatherFetchWorker();
 	StopNetworkWorkers();
+	FlushDatalinkLogoff(true);
 	CSMRPlugin* expectedActivePlugin = this;
 	ActivePluginInstance.compare_exchange_strong(
 		expectedActivePlugin,
@@ -221,12 +223,13 @@ bool VsmrShutdownPlugin()
 	VsmrVsid::Shutdown();
 	VsmrDatalinkBridge::Shutdown();
 	VsmrPluginBridge::Shutdown();
-	CSMRPlugin::PrepareDatalinkRuntimeForExit();
+	if (pluginInstance != nullptr) pluginInstance->PrepareDatalinkRuntimeForExit();
 	VsmrRdf::Stop();
 	if (pluginInstance != nullptr)
 	{
 		pluginInstance->StopWeatherFetchWorker();
 		pluginInstance->StopNetworkWorkers();
+		FlushDatalinkLogoff(true);
 	}
 
 	const std::vector<CSMRRadar*> radarScreens = RadarScreensOpened;

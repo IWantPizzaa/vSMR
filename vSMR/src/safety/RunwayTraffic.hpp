@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -8,6 +9,39 @@
 
 namespace VsmrRimcasLogic
 {
+	// Evaluate occupancy in geographic coordinates. Rounding to display pixels
+	// can move a target across the boundary when the view changes. Runway
+	// polygons are local, so unwrap longitudes about the first vertex.
+	template<typename Position>
+	bool ContainsRunwayPoint(const std::vector<Position>& ring, double latitude, double longitude)
+	{
+		if (ring.size() < 3 || !std::isfinite(latitude) || !std::isfinite(longitude)) return false;
+		const double origin = ring.front().m_Longitude;
+		const auto unwrap = [origin](double value) {
+			const double delta = value - origin;
+			return delta > 180.0 ? delta - 360.0 : (delta < -180.0 ? delta + 360.0 : delta);
+		};
+		const double x = unwrap(longitude);
+		double ax = unwrap(ring.back().m_Longitude) - x, ay = ring.back().m_Latitude - latitude;
+		bool inside = false, boundary = false;
+		double area = 0.0;
+		for (const auto& vertex : ring)
+		{
+			const double bx = unwrap(vertex.m_Longitude) - x, by = vertex.m_Latitude - latitude;
+			if (!std::isfinite(bx) || !std::isfinite(by)) return false;
+			const double cross = ax * by - ay * bx;
+			area += cross;
+			if (ax != bx || ay != by)
+			{
+				if (cross == 0.0 && ax * bx <= 0.0 && ay * by <= 0.0) boundary = true;
+				if ((ay > 0) != (by > 0) && (cross > 0) == (by > ay)) inside = !inside;
+			}
+			ax = bx;
+			ay = by;
+		}
+		return area != 0.0 && (inside || boundary);
+	}
+
 	// Retain records and their string storage between refreshes. Only [0, size_)
 	// belongs to the current refresh; stale records must never participate.
 	class RunwayTraffic

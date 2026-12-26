@@ -2,9 +2,12 @@
 #include "control_center/ControlCenterBridge.Internal.hpp"
 
 #include "radar/RadarScreen.hpp"
+#include "plugin/PluginRuntimeAudio.hpp"
 #include "radar/RadarScreen.Registry.hpp"
 #include "control_center/ControlCenterDialog.hpp"
 #include "control_center/ControlCenterMessageProtocol.hpp"
+#include "control_center/ControlCenterPreview.hpp"
+#include "control_center/ControlCenterSources.hpp"
 #include "control_center/ControlCenterPerformance.hpp"
 #include "shared/logging/Logger.hpp"
 
@@ -65,6 +68,65 @@ bool VsmrControlCenterBridgeImpl::Dispatch(
 		// this save was in flight. Initial load, explicit reload and external saves
 		// remain authoritative synchronization boundaries.
 		return true;
+	case VsmrBridgeAction::AudioTest:
+	{
+		const auto sound = envelope.payload && envelope.payload->IsObject() ? ReadString(*envelope.payload, "sound") : "";
+		if (sound != "timer" && sound != "pdc")
+		{ error = "Unknown sound test."; return false; }
+		const bool played = sound == "timer" ? VsmrPluginRuntimeAudio::Play(L"Alarm.wav", "Timer alarm test")
+			: VsmrPluginRuntimeAudio::Play(L"Ding.wav", "PDC notification test");
+		if (!played) { error = "Could not start playback. Check the audio files and Windows output device."; return false; }
+		SendAck(envelope.id, envelope.type, "Playback started");
+		return true;
+	}
+	case VsmrBridgeAction::ConnectionRequest:
+	{
+		rapidjson::Document message;
+		MakeEnvelope(message, "connection.state", envelope.id);
+		rapidjson::Value payload(rapidjson::kObjectType);
+		AddString(payload, "connectionStatus", ConnectionStatus(), message.GetAllocator());
+		message.AddMember("payload", payload, message.GetAllocator());
+		Send(message);
+		return true;
+	}
+	case VsmrBridgeAction::ConfigRestore:
+	{
+		if (!Owner || !Owner->CurrentConfig || !envelope.payload || !envelope.payload->IsObject())
+		{ error = "Settings are unavailable."; return false; }
+		if (!Owner->CurrentConfig->restoreConfigSnapshot(ReadString(*envelope.payload, "id"),
+			ReadString(*envelope.payload, "configRevision"), error)) return false;
+		return RefreshAfterRestore(envelope.id, envelope.type, error);
+	}
+	case VsmrBridgeAction::ConfigImport:
+	case VsmrBridgeAction::ConfigApply:
+	case VsmrBridgeAction::ConfigDiscard:
+	case VsmrBridgeAction::ConfigExport:
+	case VsmrBridgeAction::DiagnosticsExport:
+		return TransferFile(envelope, error);
+	case VsmrBridgeAction::AvisoSource:
+	{
+		if (!Owner || !envelope.payload || !envelope.payload->IsObject() ||
+			ReadString(*envelope.payload, "avisoRevision") != AvisoRevision(Owner->GetAvisoGeoJsonEditorPathForAirport(Owner->getActiveAirport())))
+		{ error = "AVISO changed. Reload before switching sources."; return false; }
+		if (!VsmrControlCenterSources::Select(Owner, envelope.payload, error)) return false;
+		SendAuthoritativeState("reload", envelope.id);
+		return true;
+	}
+	case VsmrBridgeAction::PreviewRules:
+	{
+		rapidjson::Document result, message;
+		std::string problem;
+		if (!envelope.payload || !VsmrControlCenterPreview::Evaluate(*envelope.payload, result, problem))
+		{
+			result.SetObject();
+			AddString(result, "error", problem.empty() ? "Invalid sample." : problem, result.GetAllocator());
+		}
+		MakeEnvelope(message, "preview.result", envelope.id);
+		rapidjson::Value payload(result, message.GetAllocator());
+		message.AddMember("payload", payload, message.GetAllocator());
+		Send(message);
+		return true;
+	}
 	case VsmrBridgeAction::StateReload:
 	{
 		if (Owner == nullptr)
@@ -75,7 +137,6 @@ bool VsmrControlCenterBridgeImpl::Dispatch(
 		if (Callbacks.cancelPendingResources)
 			Callbacks.cancelPendingResources();
 		const bool configReloaded = Owner->ReloadConfig();
-		Owner->ClearAvisoGroupVisibilityChoices();
 		const bool avisoReloaded = Owner->ForceReloadAvisoGeoJson();
 		if (!configReloaded || !avisoReloaded)
 		{
@@ -243,8 +304,8 @@ bool VsmrControlCenterBridgeImpl::Dispatch(
 			envelope.id,
 			envelope.type,
 			requestedAction == "retry_update"
-				? "Update retry queued for the next startup"
-				: "AVISO reload queued for the next startup");
+				? "Update retry and file repair queued for the next startup"
+				: "File repair and channel update queued for the next startup");
 		SendUpdateState(envelope.id);
 		return true;
 	}

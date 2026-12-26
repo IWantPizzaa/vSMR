@@ -1,13 +1,25 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "config/RuntimeConfig.hpp"
+#include "aviso/AvisoOverrides.hpp"
 #include "config/RuntimeConfig.Internal.hpp"
 #include "config/LayeredConfig.hpp"
+#include "config/ProfileNormalization.hpp"
 #include "shared/JsonDocument.hpp"
 #include "shared/ProcessSync.hpp"
+#include "shared/PortableConfig.hpp"
+#include "config/ConfigHistory.hpp"
+#include "config/SettingsTransfer.hpp"
+#include "plugin/PluginMetadata.hpp"
+#include "rapidjson/pointer.h"
 #include "updater/UpdaterVerification.hpp"
 
 #include <filesystem>
 #include <set>
+
+// Windows maps GetObject to a GDI function, shadowing RapidJSON.
+#ifdef GetObject
+#undef GetObject
+#endif
 
 using namespace VsmrRuntimeConfigInternal;
 namespace layers = VsmrLayeredConfig;
@@ -136,6 +148,42 @@ namespace
 		return commonId.empty() ? nullptr : layers::Member(*profiles, commonId.c_str());
 	}
 
+	// The runtime supplies fields absent from older built-in profiles. Compare
+	// against that same normalization without touching explicitly declared
+	// defaults, custom profiles, unknown extensions or partial lists.
+	void TrimImplicitProfileFields(rapidjson::Document& overrides, const rapidjson::Document& defaults)
+	{
+		auto* profiles = layers::Member(overrides, "profiles");
+		if (!profiles || !profiles->IsObject() || !layers::Member(defaults, "profiles")) return;
+		for (auto it = profiles->MemberBegin(); it != profiles->MemberEnd();)
+		{
+			const auto* original = layers::Member(defaults["profiles"], it->name.GetString());
+			if (!original || !it->value.IsObject()) { ++it; continue; }
+			rapidjson::Document normalized;
+			normalized.CopyFrom(*original, normalized.GetAllocator());
+			VsmrProfile::Normalize(normalized, normalized.GetAllocator());
+			for (const char* section : { "targets", "labels", "filters" })
+			{
+				auto* values = layers::Member(it->value, section);
+				const auto* declared = layers::Member(*original, section);
+				const auto* implicit = layers::Member(normalized, section);
+				if (!values || !values->IsObject() || !implicit) continue;
+				for (auto field = values->MemberBegin(); field != values->MemberEnd();)
+				{
+					const char* key = field->name.GetString();
+					const auto* fallback = layers::Member(*implicit, key);
+					if (fallback && *fallback == field->value && (!declared || !layers::Member(*declared, key)))
+						field = values->EraseMember(field);
+					else ++field;
+				}
+				if (values->ObjectEmpty()) it->value.RemoveMember(section);
+			}
+			if (it->value.ObjectEmpty()) it = profiles->EraseMember(it);
+			else ++it;
+		}
+		if (profiles->ObjectEmpty()) overrides.RemoveMember("profiles");
+	}
+
 	void RuntimeToKeyed(const rapidjson::Value& runtime, const rapidjson::Value* referenceProfiles,
 		const std::vector<CConfig::ProfileSaveIdentity>& identities, rapidjson::Document& output)
 	{
@@ -258,6 +306,52 @@ namespace
 		return success;
 	}
 
+	// Keep migration bookkeeping out of the editable overrides. A portable
+	// settings file is valid on its own, including an empty object.
+	bool ReadSettings(const std::string& path, const std::string& defaultsPath,
+		rapidjson::Document& settings, std::string& error, std::string* revision = nullptr)
+	{
+		if (!ReadObject(path, settings, error, revision)) return false;
+		const auto data = std::filesystem::u8path(defaultsPath).parent_path();
+		if (!VsmrPortableConfig::Installed(data)) return true;
+		const auto state = VsmrPortableConfig::StateFile(data);
+		std::error_code ec;
+		if (!std::filesystem::exists(state, ec))
+		{
+			if (ec) error = "Cannot check migration state.";
+			return !ec;
+		}
+		rapidjson::Document saved;
+		if (!ReadObject(state.u8string(), saved, error) || !ValidateLayer(saved, false, error)) return false;
+		for (const char* key : { "schema_version", "_migration" })
+			if (!settings.HasMember(key) && saved.HasMember(key))
+				layers::Put(settings, key, saved[key], settings.GetAllocator());
+		return true;
+	}
+
+	bool WriteSettings(const std::string& path, const std::string& defaultsPath,
+		const rapidjson::Document& candidate, std::string& error, std::string* revision)
+	{
+		const auto data = std::filesystem::u8path(defaultsPath).parent_path();
+		if (!VsmrPortableConfig::Installed(data)) return PersistObject(path, candidate, error, revision);
+		const auto statePath = VsmrPortableConfig::StateFile(data);
+		if (!VsmrPortableConfig::EnsureDirectory(statePath.parent_path()))
+		{ error = "Cannot prepare migration state directory."; return false; }
+		rapidjson::Document settings(rapidjson::kObjectType), state(rapidjson::kObjectType), previous;
+		for (auto it = candidate.MemberBegin(); it != candidate.MemberEnd(); ++it)
+		{
+			const std::string key = it->name.GetString();
+			auto& output = key == "_migration" || key == "schema_version" ? state : settings;
+			layers::Put(output, key.c_str(), it->value, output.GetAllocator());
+		}
+		const bool exists = HasFile(statePath.u8string());
+		if (exists && !ReadObject(statePath.u8string(), previous, error)) return false;
+		// Commit user data first. On interruption the previous flags cause
+		// the importers to retry without overwriting existing airport edits.
+		if (!PersistObject(path, settings, error, revision)) return false;
+		return (exists && previous == state) || PersistObject(statePath.u8string(), state, error);
+	}
+
 	bool ReadVerifiedLegacyBaseline(const std::filesystem::path& directory, rapidjson::Document& baseline)
 	{
 		std::string error;
@@ -282,7 +376,7 @@ void CConfig::configureLayeredPaths(const std::string& requestedPath)
 {
 	const auto path = std::filesystem::u8path(requestedPath);
 	const std::string filename = path.filename().u8string();
-	const auto defaults = path.parent_path() / "default.json";
+	const auto defaults = VsmrPortableConfig::DefaultsFor(path);
 	// An arbitrary external JSON file remains an independent user-owned legacy
 	// source. Only canonical filenames opt into the managed layer contract.
 	if ((EqualsNoCaseAscii(filename, "config.json") || EqualsNoCaseAscii(filename, "default.json") ||
@@ -290,8 +384,8 @@ void CConfig::configureLayeredPaths(const std::string& requestedPath)
 	{
 		layered_config = true;
 		defaults_path = defaults.u8string();
-		config_path = (path.parent_path() / "config.json").u8string();
-		legacy_config_path = (path.parent_path() / "vSMR_Profiles.json").u8string();
+		config_path = VsmrPortableConfig::UserFile(defaults.parent_path()).u8string();
+		legacy_config_path = (defaults.parent_path() / "vSMR_Profiles.json").u8string();
 	}
 }
 
@@ -321,12 +415,62 @@ bool CConfig::loadLayeredConfig()
 	// flow even when the user JSON is malformed. Ordinary saves stay disabled.
 	layered_defaults.CopyFrom(defaults, layered_defaults.GetAllocator());
 	defaults_revision = loadedDefaultsRevision;
-	const bool initialImport = !HasFile(config_path);
+	const auto directory = std::filesystem::u8path(defaults_path).parent_path();
+	const bool portable = VsmrPortableConfig::Installed(directory);
+	std::string sourcePath = config_path;
+	std::string sourceRevision;
+	VsmrProcessSync::Mutex legacyLock;
+	bool initialImport = !HasFile(config_path);
+	if (portable)
+	{
+		// A read failure is not a fresh installation. Never replace a locked or
+		// malformed user file with defaults, even when a backup is available.
+		const auto rootFile = std::filesystem::u8path(config_path);
+		if (!VsmrPortableConfig::EnsureDirectory(rootFile.parent_path()))
+		{ last_load_message = "Cannot prepare UserData. Original settings were preserved."; return false; }
+		std::error_code ec;
+		const bool exists = std::filesystem::exists(rootFile, ec);
+		if (ec || (exists && !VsmrPortableConfig::IsPlain(rootFile, false)))
+		{ last_load_message = "Cannot safely open portable settings."; return false; }
+		if (exists && (!ReadSettings(config_path, defaults_path, overrides, error, &sourceRevision) ||
+			sourceRevision != config_revision))
+		{ last_load_message = "Cannot read stable portable settings. " + error; return false; }
+		const bool empty = !exists || overrides.MemberCount() ==
+			static_cast<unsigned>(overrides.HasMember("_migration")) + static_cast<unsigned>(overrides.HasMember("schema_version"));
+		if (empty)
+		{
+			// A verified snapshot is newer than the residual 2.0.8 config.
+			const auto backup = VsmrConfigHistory::Latest(directory.parent_path());
+			const auto old = VsmrPortableConfig::OldFile(directory);
+			if ((old.parent_path() == directory || exists) && !backup.empty() && (!exists || sourceRevision != FileRevision(backup.u8string())))
+			{
+				sourcePath = backup.u8string();
+				last_load_message = "Restored missing or empty settings from " + sourcePath;
+			}
+			else if (!overrides.IsObject() || !overrides.HasMember("_migration"))
+			{
+				if (std::filesystem::exists(old, ec))
+				{
+					if (!VsmrPortableConfig::IsPlain(old, false) ||
+						!legacyLock.Open(L"Config", VsmrProcessSync::PathIdentity(old)) || !legacyLock.Lock(1000))
+					{ last_load_message = "Legacy configuration unavailable. Migration postponed."; return false; }
+					sourcePath = old.u8string();
+				}
+				else if (ec)
+				{ last_load_message = "Cannot check legacy configuration. Migration postponed."; return false; }
+			}
+			if (sourcePath != config_path && !ReadSettings(sourcePath, defaults_path, overrides, error, &sourceRevision))
+			{ last_load_message = "Cannot import existing settings. " + error; return false; }
+			// An empty pack file must not suppress legacy profile import.
+			initialImport = overrides.IsNull() || overrides.ObjectEmpty();
+		}
+	}
 	bool needsInitialMarker = initialImport;
 	std::string legacyImportRevision;
 	if (!initialImport)
 	{
-		if (!ReadObject(config_path, overrides, error, &loadedUserRevision) || !ValidateLayer(overrides, false, error))
+		if ((!portable && !ReadObject(sourcePath, overrides, error, &loadedUserRevision)) ||
+			!ValidateLayer(overrides, false, error))
 		{
 			last_load_message = error + " Existing user configuration was preserved; saving is disabled.";
 			config_revision = FileRevision(config_path);
@@ -363,7 +507,7 @@ bool CConfig::loadLayeredConfig()
 			rapidjson::Document oldBaseline;
 			rapidjson::Document keyedBaseline;
 			rapidjson::Document keyedLegacy;
-			const bool hasBaseline = ReadVerifiedLegacyBaseline(std::filesystem::u8path(config_path).parent_path(), oldBaseline);
+			const bool hasBaseline = ReadVerifiedLegacyBaseline(directory, oldBaseline);
 			const auto* reference = layers::Member(defaults, "profiles");
 			if (hasBaseline)
 			{
@@ -397,19 +541,28 @@ bool CConfig::loadLayeredConfig()
 		rapidjson::Value imported(true);
 		layers::Put(migration, "legacy_profiles", imported, overrides.GetAllocator());
 	}
+	if (portable && sourcePath != config_path) TrimImplicitProfileFields(overrides, defaults);
+	if (portable && sourcePath != config_path && overrides.HasMember("aviso"))
+	{
+		auto& airports = overrides["aviso"];
+		VsmrAvisoOverrides::RemoveEditorDefaults(airports, directory);
+		if (airports.IsObject() && airports.ObjectEmpty()) overrides.RemoveMember("aviso");
+	}
 	if (!Compose(defaults, overrides, effective, runtime, error))
 	{
 		last_load_message = error + " Configuration was not changed.";
 		return false;
 	}
-	if (needsInitialMarker &&
+	const bool importing = needsInitialMarker || sourcePath != config_path;
+	if (importing &&
 		(FileRevision(config_path) != loadedUserRevision || FileRevision(defaults_path) != loadedDefaultsRevision ||
+			(sourcePath != config_path && FileRevision(sourcePath) != sourceRevision) ||
 			(!legacyImportRevision.empty() && FileRevision(legacy_config_path) != legacyImportRevision)))
 	{
 		last_load_message = "Configuration changed during migration; reload before continuing. No files were written.";
 		return false;
 	}
-	if (needsInitialMarker && !PersistObject(config_path, overrides, error, &loadedUserRevision))
+	if (importing && !WriteSettings(config_path, defaults_path, overrides, error, &loadedUserRevision))
 	{
 		last_load_message = error;
 		return false;
@@ -426,7 +579,123 @@ bool CConfig::loadLayeredConfig()
 	layered_runtime_snapshot.CopyFrom(document, layered_runtime_snapshot.GetAllocator());
 	defaults_revision = loadedDefaultsRevision;
 	config_revision = loadedUserRevision;
+	preferenceOnlyRevisions.clear();
 	config_healthy = true;
+	if (portable && importing) VsmrConfigHistory::Snapshot(std::filesystem::u8path(config_path));
+	return true;
+}
+
+std::string CConfig::airportChoice(const std::string& airport, const char* field, const std::string& group) const
+{
+	const auto* airports = getUserConfigSection("airports");
+	const auto* record = airports ? layers::Member(*airports, airport.c_str()) : nullptr;
+	const auto* value = record ? layers::Member(*record, field) : nullptr;
+	if (!value) return {};
+	if (!group.empty())
+	{
+		const auto* visible = layers::Member(*value, group.c_str());
+		return visible && visible->IsBool() ? (visible->GetBool() ? "1" : "0") : "";
+	}
+	if (!value->IsString()) return {};
+	if (std::strcmp(field, "profile") == 0)
+	{
+		if (!document.IsArray()) return {};
+		for (const auto& entry : document.GetArray())
+			if (ReadStringMember(entry, ProfileIdKey) == value->GetString())
+				return ReadStringMember(entry, "name");
+		return {};
+	}
+	return value->GetString();
+}
+
+bool CConfig::saveAirportChoices(const std::string& airport, const std::string& palette,
+	bool rememberProfile, const std::map<std::string, bool>& groups, std::string& error)
+{
+	if (!layered_config || !config_healthy || airport.size() != 4 ||
+		airport.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos ||
+		(!palette.empty() && palette != "light" && palette != "dark" && palette != "real"))
+	{ error = "No writable airport configuration."; return false; }
+	VsmrProcessSync::PathMutex lock(config_path);
+	if (!lock) { error = "Configuration is busy."; return false; }
+	std::lock_guard<std::mutex> guard(ConfigSaveMutex());
+	rapidjson::Document candidate;
+	std::string previous;
+	if (!ReadSettings(config_path, defaults_path, candidate, error, &previous) || previous != config_revision ||
+		FileRevision(defaults_path) != defaults_revision)
+	{ error = "Settings changed in another instance. Reload before saving."; return false; }
+	auto& allocator = candidate.GetAllocator();
+	auto* existing = layers::Member(candidate, "airports");
+	auto* selected = existing ? layers::Member(*existing, airport.c_str()) : nullptr;
+	auto* visibility = selected ? layers::Member(*selected, "groups") : nullptr;
+	if ((existing && !existing->IsObject()) || (selected && !selected->IsObject()) ||
+		(visibility && !visibility->IsObject()))
+	{ error = "Unrecognized airport preferences preserved."; return false; }
+	auto& airports = EnsureObjectMember(candidate, "airports", allocator);
+	auto& record = EnsureObjectMember(airports, airport.c_str(), allocator);
+	if (rememberProfile)
+	{
+		const auto id = ReadStringMember(getActiveProfile(), ProfileIdKey);
+		if (!id.empty()) SetStringMember(record, "profile", id, allocator);
+	}
+	if (!palette.empty()) SetStringMember(record, "palette", palette, allocator);
+	if (!groups.empty())
+	{
+		auto& values = EnsureObjectMember(record, "groups", allocator);
+		for (const auto& [id, visible] : groups)
+			layers::Put(values, id.c_str(), rapidjson::Value(visible), allocator);
+	}
+	if (candidate == layered_overrides) return true;
+	if (!ValidateLayer(candidate, false, error)) return false;
+	const bool portable = VsmrPortableConfig::Installed(std::filesystem::u8path(defaults_path).parent_path());
+	if (portable && !VsmrConfigHistory::Snapshot(std::filesystem::u8path(config_path)))
+	{ error = "Could not back up airport preferences."; return false; }
+	std::string written;
+	if (!WriteSettings(config_path, defaults_path, candidate, error, &written)) return false;
+	if (portable) VsmrConfigHistory::Snapshot(std::filesystem::u8path(config_path));
+	// A menu click must not reparse profiles or invalidate a pending Control
+	// Center edit. Advance only windows still based on this exact revision.
+	for (auto* live : LiveConfigs())
+	{
+		if (!live || !live->config_healthy || live->config_revision != previous || !sharesConfigFileWith(*live)) continue;
+		if (live->preferenceOnlyRevisions.size() >= 128) live->preferenceOnlyRevisions.clear();
+		live->preferenceOnlyRevisions.insert(previous);
+		live->config_revision = written;
+		// Swap complete documents to release the previous RapidJSON pools.
+		// A legacy AVISO override can occupy several MB per menu click.
+		rapidjson::Document updated, effective;
+		updated.CopyFrom(candidate, updated.GetAllocator());
+		effective.CopyFrom(live->layered_effective, effective.GetAllocator());
+		layers::Put(effective, "airports", airports, effective.GetAllocator());
+		live->layered_overrides.Swap(updated);
+		live->layered_effective.Swap(effective);
+	}
+	return true;
+}
+
+bool CConfig::finishPortableMigration(std::string& error)
+{
+	const auto data = std::filesystem::u8path(defaults_path).parent_path();
+	if (!layered_config || !VsmrPortableConfig::Installed(data)) return true;
+	VsmrProcessSync::PathMutex lock(config_path);
+	const auto* migration = getUserConfigSection("_migration");
+	if (!lock || !config_healthy || !migration || !migration->IsObject() ||
+		FileRevision(config_path) != config_revision || FileRevision(defaults_path) != defaults_revision)
+	{ error = "Portable migration deferred until settings are stable."; return false; }
+	for (const auto* key : { "legacy_profiles", "legacy_aviso" })
+		if (!migration->HasMember(key) || !(*migration)[key].IsTrue())
+		{ error = "Profile or AVISO migration remains incomplete."; return false; }
+	if (!migration->HasMember("portable") || !(*migration)["portable"].IsTrue())
+	{
+		rapidjson::Document marker;
+		marker.CopyFrom(*migration, marker.GetAllocator());
+		layers::Put(marker, "portable", rapidjson::Value(true), marker.GetAllocator());
+		if (!saveUserConfigSection("_migration", &marker, config_revision, error)) return false;
+	}
+	std::error_code ec;
+	if (std::filesystem::exists(data / L".update" / L"journal.json", ec) || ec) return true;
+	if (!VsmrConfigHistory::Snapshot(std::filesystem::u8path(config_path)))
+	{ error = "Could not verify a portable settings backup. Cleanup postponed."; return false; }
+	VsmrConfigHistory::ArchiveLegacy(data);
 	return true;
 }
 
@@ -451,13 +720,19 @@ bool CConfig::commitLayeredOverrides(rapidjson::Document& candidate, const std::
 	rapidjson::Document effective;
 	rapidjson::Document runtime;
 	std::string writtenRevision;
-	if (!Compose(layered_defaults, candidate, effective, runtime, error) || !PersistObject(config_path, candidate, error, &writtenRevision)) return false;
+	if (!Compose(layered_defaults, candidate, effective, runtime, error)) return false;
+	const bool portable = VsmrPortableConfig::Installed(std::filesystem::u8path(defaults_path).parent_path());
+	if (portable && config_healthy && !VsmrConfigHistory::Snapshot(std::filesystem::u8path(config_path)))
+	{ error = "Cannot back up the current settings. No changes were written."; return false; }
+	if (!WriteSettings(config_path, defaults_path, candidate, error, &writtenRevision)) return false;
+	if (portable) VsmrConfigHistory::Snapshot(std::filesystem::u8path(config_path));
 	const std::string active = getActiveProfileName();
 	layered_overrides.CopyFrom(candidate, layered_overrides.GetAllocator());
 	layered_effective.CopyFrom(effective, layered_effective.GetAllocator());
 	if (!replaceInMemoryConfig(runtime, active, error)) return false;
 	layered_runtime_snapshot.CopyFrom(document, layered_runtime_snapshot.GetAllocator());
 	config_revision = writtenRevision;
+	preferenceOnlyRevisions.clear();
 	config_healthy = true;
 	return true;
 }
@@ -542,7 +817,8 @@ bool CConfig::saveLayeredConfig(const std::vector<ProfileSaveIdentity>& identiti
 			else layers::Put(candidate, key.c_str(), section->value, allocator);
 		}
 	}
-	return commitLayeredOverrides(candidate, expectedRevision, error, recovery);
+	TrimImplicitProfileFields(candidate, layered_defaults);
+	return commitLayeredOverrides(candidate, preferenceOnlyRevisions.count(expectedRevision) ? config_revision : expectedRevision, error, recovery);
 }
 
 const rapidjson::Value* CConfig::getUserConfigSection(const char* key) const
@@ -593,6 +869,300 @@ bool CConfig::saveUserConfigSections(const rapidjson::Value& sections,
 		else layers::Put(candidate, key.c_str(), it->value, candidate.GetAllocator());
 	}
 	return commitLayeredOverrides(candidate, expectedRevision, error);
+}
+
+namespace VsmrSettingsTransfer
+{
+	namespace
+	{
+		constexpr const char* Sections[] = {"profiles", "hidden_profiles", "metadata", "airports", "aviso",
+			"aviso_display_defaults", "aviso_airport_palette_defaults", "runway_group_visibility", "pdc"};
+
+		bool ValidNames(const rapidjson::Value& value)
+		{
+			if (value.IsArray())
+				for (const auto& item : value.GetArray()) if (!ValidNames(item)) return false;
+			if (value.IsObject())
+			{
+				std::unordered_set<std::string> seen;
+				for (const auto& field : value.GetObject())
+				{
+					const std::string name(field.name.GetString(), field.name.GetStringLength());
+					if (name.find('\0') != std::string::npos || name == "__proto__" || name == "prototype" ||
+						name == "constructor" || !seen.insert(name).second || !ValidNames(field.value)) return false;
+				}
+			}
+			return !value.IsString() || std::strlen(value.GetString()) == value.GetStringLength();
+		}
+
+		bool ValidPatch(const rapidjson::Value& patch)
+		{
+			for (const auto& field : patch.GetObject())
+			{
+				const std::string key = field.name.GetString();
+				// Earlier versions stored individual visual values alongside
+				// the keyed collections. Preserve these opaque legacy values.
+				if (key != "groups" && key != "features" && key != "document") continue;
+				if (!field.value.IsObject()) return false;
+				if (key == "document")
+				{
+					for (const auto* name : {"metadata", "styles"})
+						if (field.value.HasMember(name) && !field.value[name].IsObject()) return false;
+					continue;
+				}
+				for (const auto& entry : field.value.GetObject())
+					if (entry.name.GetStringLength() == 0 || !entry.value.IsObject()) return false;
+			}
+			return true;
+		}
+
+		// Deletions are stored separately and applied after map overrides.
+		// A reintroduced group (or property) must win over an older deletion
+		// on this computer, without reviving unrelated deleted properties.
+		void ReconcileRemovals(rapidjson::Value& local, const rapidjson::Value& incoming)
+		{
+			auto* maps = layers::Member(local, "aviso");
+			const auto* edits = layers::Member(incoming, "aviso");
+			if (!maps || !edits) return;
+			for (const auto& map : edits->GetObject())
+			{
+				const auto* patch = layers::Member(map.value, "patch");
+				auto* record = layers::Member(*maps, map.name.GetString());
+				auto* removed = record ? layers::Member(*record, "removed") : nullptr;
+				if (!patch || !removed || !removed->IsObject()) continue;
+				for (auto it = removed->MemberBegin(); it != removed->MemberEnd(); )
+				{
+					const rapidjson::Pointer path(it->name.GetString(), it->name.GetStringLength());
+					if (path.IsValid() && path.Get(*patch)) it = removed->EraseMember(it);
+					else ++it;
+				}
+				if (removed->ObjectEmpty()) record->RemoveMember("removed");
+			}
+		}
+
+		bool CheckSections(rapidjson::Document& settings, std::string& error)
+		{
+			if (!settings.IsObject() || !ValidateLayer(settings, false, error) || !ValidNames(settings))
+			{ error = "Invalid settings, duplicate names or unsupported types."; return false; }
+			for (const auto& field : settings.GetObject())
+			{
+				const std::string key = field.name.GetString();
+				if (std::find(std::begin(Sections), std::end(Sections), key) == std::end(Sections) ||
+					!field.value.IsObject())
+				{ error = "Unsupported settings section."; return false; }
+			}
+			if (settings.HasMember("pdc"))
+			{
+				rapidjson::Value pdc(rapidjson::kObjectType);
+				if (const auto* stations = layers::Member(settings["pdc"], "tsat_prefill_airports"))
+					layers::Put(pdc, "tsat_prefill_airports", *stations, settings.GetAllocator());
+				if (pdc.ObjectEmpty()) settings.RemoveMember("pdc");
+				else settings["pdc"].Swap(pdc);
+			}
+			if (settings.HasMember("aviso_display_defaults") &&
+				!VsmrAvisoOverrides::ValidateAppearance(settings["aviso_display_defaults"], error)) return false;
+			if (settings.HasMember("aviso_airport_palette_defaults"))
+				for (const auto& entry : settings["aviso_airport_palette_defaults"].GetObject())
+				{
+					const std::string code = entry.name.GetString();
+					if (code.size() != 4 || code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos ||
+						(entry.value != "light" && entry.value != "dark" && entry.value != "real"))
+					{ error = "Invalid airport palette default."; return false; }
+				}
+			for (const char* section : {"airports", "aviso"})
+			{
+				if (!settings.HasMember(section)) continue;
+				auto& airports = settings[section];
+				for (auto it = airports.MemberBegin(); it != airports.MemberEnd(); )
+				{
+					const std::string airport = it->name.GetString();
+					auto& record = it->value;
+					if (airport.size() != 4 || airport.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos ||
+						!record.IsObject())
+					{ error = "Invalid airport preference."; return false; }
+					for (const char* key : {"custom_file", "baseline_sha256"}) record.RemoveMember(key);
+					if (record.ObjectEmpty()) { it = airports.EraseMember(it); continue; }
+					if (record.HasMember("palette"))
+					{
+						const std::string name = ReadStringMember(record, "palette");
+						if (name != "dark" && name != "real" && name != "light")
+						{ error = "Invalid airport palette."; return false; }
+					}
+					if (record.HasMember("profile") && !record["profile"].IsString())
+					{ error = "Invalid airport profile."; return false; }
+					for (const char* key : {"groups","patch","removed"})
+						if (record.HasMember(key) && !record[key].IsObject())
+						{ error = "Invalid AVISO settings."; return false; }
+					if (record.HasMember("patch") && !ValidPatch(record["patch"]))
+					{ error = "Invalid AVISO patch collections."; return false; }
+					if (record.HasMember("groups"))
+						for (const auto& group : record["groups"].GetObject())
+							if (!group.value.IsBool()) { error = "Group visibility must be boolean."; return false; }
+					if (record.HasMember("removed"))
+						for (const auto& item : record["removed"].GetObject())
+						{
+							const std::string key = item.name.GetString();
+							if (!item.value.IsTrue() || !rapidjson::Pointer(key.c_str(), key.size()).IsValid() ||
+								(key.rfind("/features/", 0) && key.rfind("/document/", 0) && key.rfind("/groups/", 0)))
+							{ error = "Invalid AVISO removal."; return false; }
+						}
+					++it;
+				}
+				if (airports.ObjectEmpty()) settings.RemoveMember(section);
+			}
+			return true;
+		}
+	}
+
+	bool Export(const CConfig& source, rapidjson::Document& output, std::string& error)
+	{
+		if (!source.hasManagedSettings() || !source.isConfigHealthy() ||
+			source.getPersistedConfigRevision() != source.getConfigRevision())
+		{ error = "Reload the managed settings before exporting."; return false; }
+		rapidjson::Document settings(rapidjson::kObjectType);
+		for (const char* key : Sections)
+			if (const auto* value = source.getUserConfigSection(key))
+				layers::Put(settings, key, *value, settings.GetAllocator());
+		if (!CheckSections(settings, error)) return false;
+		output.SetObject();
+		auto& allocator = output.GetAllocator();
+		output.AddMember("format", "vSMR.settings", allocator);
+		output.AddMember("schema_version", 1, allocator);
+		SetStringMember(output, "version", VsmrPluginVersion, allocator);
+		layers::Put(output, "settings", settings, allocator);
+		return true;
+	}
+
+	bool Write(const std::string& path, const rapidjson::Document& report, std::string& error)
+	{
+		return PersistObject(path, report, error);
+	}
+
+	bool Read(const std::string& path, rapidjson::Document& settings, std::string& error)
+	{
+		rapidjson::Document file;
+		if (!ReadObject(path, file, error) || !ValidateJsonDocumentLimits(file, &error) || !ValidNames(file))
+		{ error = "Select a valid vSMR settings export or a personal config.json."; return false; }
+		if (file.HasMember("format"))
+		{
+			if (ReadStringMember(file, "format") != "vSMR.settings" || !file.HasMember("schema_version") ||
+				!file["schema_version"].IsInt() || file["schema_version"].GetInt() != 1 || !file.HasMember("settings"))
+			{ error = "Unsupported settings file format or version."; return false; }
+			settings.CopyFrom(file["settings"], settings.GetAllocator());
+		}
+		else settings.Swap(file);
+		return CheckSections(settings, error);
+	}
+}
+
+bool CConfig::transferSettings(const rapidjson::Value& settings, const std::string& expectedRevision,
+	bool commit, std::string& error)
+{
+	error.clear();
+	if (!hasManagedSettings() || !config_healthy || expectedRevision.empty())
+	{ error = "Select healthy managed settings before importing."; return false; }
+	VsmrProcessSync::PathMutex processLock(config_path);
+	if (!processLock) { error = "Settings are busy in another EuroScope session."; return false; }
+	std::lock_guard<std::mutex> lock(ConfigSaveMutex());
+	if (expectedRevision != config_revision || FileRevision(config_path) != expectedRevision ||
+		FileRevision(defaults_path) != defaults_revision)
+	{ error = "Settings changed. Reload before importing."; return false; }
+	rapidjson::Document incoming, candidate;
+	incoming.CopyFrom(settings, incoming.GetAllocator());
+	if (!VsmrSettingsTransfer::CheckSections(incoming, error)) return false;
+	candidate.CopyFrom(layered_overrides, candidate.GetAllocator());
+	VsmrSettingsTransfer::ReconcileRemovals(candidate, incoming);
+	layers::Merge(candidate, incoming, candidate.GetAllocator());
+	if (candidate == layered_overrides) { error = "These settings already match your configuration."; return false; }
+	if (!commit)
+	{
+		rapidjson::Document effective, runtime;
+		return Compose(layered_defaults, candidate, effective, runtime, error);
+	}
+	return commitLayeredOverrides(candidate, expectedRevision, error);
+}
+
+bool CConfig::hasManagedSettings() const
+{
+	const auto data = std::filesystem::u8path(defaults_path).parent_path();
+	return layered_config && VsmrPortableConfig::Installed(data) &&
+		_wcsicmp(VsmrPortableConfig::UserFile(data).c_str(), std::filesystem::u8path(config_path).c_str()) == 0;
+}
+
+std::vector<std::pair<std::string, std::string>> CConfig::configSnapshots() const
+{
+	std::vector<std::pair<std::string, std::string>> result;
+	if (!hasManagedSettings() || !layered_defaults.IsObject() || config_revision == "missing") return result;
+	const auto user = std::filesystem::u8path(config_path);
+	std::string digest;
+	if (!VsmrPortableConfig::IsPlain(user.parent_path(), true) || !VsmrPortableConfig::IsPlain(user, false) ||
+		!VsmrConfigHistory::Sha256File(user, digest)) return result;
+	std::unordered_set<std::string> seen{digest};
+	for (const auto& entry : VsmrConfigHistory::History(user.parent_path().parent_path()))
+	{
+		if (seen.count(entry.hash) || !VsmrConfigHistory::Verified(entry)) continue;
+		seen.insert(entry.hash);
+		WIN32_FILE_ATTRIBUTE_DATA attributes{};
+		FILETIME local{};
+		SYSTEMTIME stamp{};
+		char date[32]{};
+		if (GetFileAttributesExW(entry.path.c_str(), GetFileExInfoStandard, &attributes) &&
+			FileTimeToLocalFileTime(&attributes.ftLastWriteTime, &local) && FileTimeToSystemTime(&local, &stamp))
+			sprintf_s(date, "%04d-%02d-%02d %02d:%02d:%02d ", stamp.wYear, stamp.wMonth, stamp.wDay,
+				stamp.wHour, stamp.wMinute, stamp.wSecond);
+		result.emplace_back(entry.path.stem().string(), date + std::string("#") + std::to_string(entry.sequence));
+		if (result.size() == 5) break;
+	}
+	return result;
+}
+
+bool CConfig::restoreConfigSnapshot(const std::string& id, const std::string& expectedRevision, std::string& error)
+{
+	error.clear();
+	if (!hasManagedSettings() || expectedRevision.empty() || id.empty())
+	{ error = "Only managed settings can be restored. Reload Settings and try again."; return false; }
+	VsmrProcessSync::PathMutex processLock(config_path);
+	if (!processLock) { error = "Configuration is busy in another EuroScope instance."; return false; }
+	std::lock_guard<std::mutex> lock(ConfigSaveMutex());
+	const auto user = std::filesystem::u8path(config_path);
+	if (!layered_defaults.IsObject() || expectedRevision == "missing" || config_revision != expectedRevision ||
+		!VsmrPortableConfig::IsPlain(user.parent_path(), true) || !VsmrPortableConfig::IsPlain(user, false) ||
+		FileRevision(config_path) != expectedRevision || FileRevision(defaults_path) != defaults_revision)
+	{ error = "Settings changed or are unavailable. Reload before restoring."; return false; }
+	const auto root = user.parent_path().parent_path();
+	// The message contains an opaque identifier, never a path. Only read an
+	// independently enumerated, integrity-checked backup of this installation.
+	for (const auto& entry : VsmrConfigHistory::History(root))
+	{
+		if (entry.path.stem().string() != id) continue;
+		rapidjson::Document candidate;
+		if (!VsmrConfigHistory::Verified(entry) || !ReadObject(entry.path.u8string(), candidate, error) ||
+			!ValidateLayer(candidate, false, error) || !VsmrConfigHistory::Verified(entry)) break;
+		// A restore must never roll back migration flags. The in-memory layer
+		// may be stale or missing after a parse error, so read the state file.
+		const auto state = VsmrPortableConfig::StateFile(std::filesystem::u8path(defaults_path).parent_path());
+		rapidjson::Document flags(rapidjson::kObjectType);
+		if (HasFile(state.u8string()) && (!VsmrPortableConfig::IsPlain(state, false) ||
+			!ReadObject(state.u8string(), flags, error) || !ValidateLayer(flags, false, error))) break;
+		for (const char* key : { "schema_version", "_migration" })
+		{
+			candidate.RemoveMember(key);
+			if (const auto* current = layers::Member(flags, key))
+				layers::Put(candidate, key, *current, candidate.GetAllocator());
+		}
+		if (!config_healthy)
+		{
+			// Only an explicit recovery may replace unreadable JSON. Preserve its
+			// exact bytes separately so automatic recovery never selects it.
+			const auto damaged = entry.path.parent_path() / ("damaged-" + expectedRevision + ".json");
+			if ((!::CopyFileW(user.c_str(), damaged.c_str(), TRUE) && GetLastError() != ERROR_FILE_EXISTS) ||
+				!VsmrPortableConfig::IsPlain(damaged, false) || FileRevision(damaged.u8string()) != expectedRevision)
+			{ error = "Cannot preserve the damaged settings. No changes were written."; return false; }
+		}
+		return commitLayeredOverrides(candidate, expectedRevision, error, !config_healthy);
+	}
+	error = "The selected backup is missing or invalid. Your settings were not changed.";
+	return false;
 }
 
 bool CConfig::resetProfileOverrides(const std::string& expectedRevision, std::string& error)
@@ -670,7 +1240,7 @@ bool CConfig::readRuntimeConfigForTransaction(rapidjson::Document& output, std::
 	{ error = "Defaults changed; reload configuration first."; return false; }
 	rapidjson::Document overrides;
 	rapidjson::Document effective;
-	if (!ReadObject(config_path, overrides, error, &revision) || !Compose(layered_defaults, overrides, effective, output, error)) return false;
+	if (!ReadSettings(config_path, defaults_path, overrides, error, &revision) || !Compose(layered_defaults, overrides, effective, output, error)) return false;
 	return true;
 }
 
@@ -690,7 +1260,7 @@ bool CConfig::persistRuntimeConfigTransaction(const rapidjson::Document& output,
 	rapidjson::Document latestOverrides;
 	rapidjson::Document latestEffective;
 	rapidjson::Document latestRuntime;
-	if (!ReadObject(config_path, latestOverrides, error) ||
+	if (!ReadSettings(config_path, defaults_path, latestOverrides, error) ||
 		!Compose(layered_defaults, latestOverrides, latestEffective, latestRuntime, error) ||
 		FileRevision(config_path) != expectedRevision) return false;
 	savedRuntime.CopyFrom(document, savedRuntime.GetAllocator());
@@ -715,10 +1285,11 @@ void CConfig::refreshLayeredSnapshotsAfterPresetTransaction(const rapidjson::Doc
 	std::string error;
 	rapidjson::Document saved;
 	std::string actualRevision;
-	if (!ReadObject(config_path, saved, error, &actualRevision) || actualRevision != revision) return;
+	if (!ReadSettings(config_path, defaults_path, saved, error, &actualRevision) || actualRevision != revision) return;
 	layered_overrides.CopyFrom(saved, layered_overrides.GetAllocator());
 	layered_effective.CopyFrom(layered_defaults, layered_effective.GetAllocator());
 	layers::Merge(layered_effective, saved, layered_effective.GetAllocator());
 	MergeLatestAvisoPresetRoots(layered_runtime_snapshot, authoritative, {});
 	config_revision = revision;
+	preferenceOnlyRevisions.clear();
 }

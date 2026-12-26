@@ -1,0 +1,41 @@
+/* Search uses the same modal surface and controls as file selection. */
+#settingSearchDialog .panel { display: block; }
+#settingSearchDialog .compact-dialog-body { grid-template-columns: minmax(0, 1fr); }
+
+#settingMatches {
+  height: min(250px, 55vh);
+  overflow-y: auto;
+  background: var(--ui-list-bg);
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-control-radius);
+}
+
+#settingMatches [role="option"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  min-height: var(--ui-list-row-height);
+  padding: var(--ui-list-row-padding);
+  cursor: pointer;
+}
+
+#settingMatches [role="option"] span,
+#settingSearchHint {
+  color: var(--ui-muted-text);
+}
+
+#settingMatches [role="option"]:hover { background: var(--ui-list-hover); }
+#settingMatches [aria-selected="true"],
+#settingMatches [aria-selected="true"]:hover {
+  color: var(--ui-accent-text);
+  background: var(--ui-accent);
+}
+
+#settingMatches [aria-selected="true"] span { color: inherit; }
+
+.setting-found {
+  outline: 2px solid var(--ui-control-border-focus);
+  outline-offset: -1px;
+  border-radius: var(--ui-control-radius);
+}

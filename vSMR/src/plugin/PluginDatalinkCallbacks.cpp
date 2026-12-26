@@ -27,6 +27,23 @@ using VsmrDatalinkProtocol::ResolvePdcNextFrequency;
 
 namespace
 {
+	VsmrPinede::FlightPlanSnapshot ReviewFlight(CFlightPlan flight)
+	{
+		const auto copy = [](const char* value) { return std::string(value ? value : ""); };
+		VsmrPinede::FlightPlanSnapshot result;
+		result.callsign = copy(flight.GetCallsign());
+		auto data = flight.GetFlightPlanData();
+		result.aircraft = copy(data.GetAircraftFPType());
+		result.origin = copy(data.GetOrigin());
+		result.destination = copy(data.GetDestination());
+		result.runway = copy(data.GetDepartureRwy());
+		result.sid = copy(data.GetSidName());
+		auto assigned = flight.GetControllerAssignedData();
+		result.squawk = copy(assigned.GetSquawk());
+		result.altitude = assigned.GetClearedAltitude();
+		return result;
+	}
+
 	const rapidjson::Value* ActivePdcPolicy()
 	{
 		const std::string selectedPath = CSMRPlugin::GetActiveProfilesConfigPath();
@@ -136,17 +153,18 @@ void CSMRPlugin::HandleDatalinkFunctionCall(
 		CFlightPlan FlightPlan = FlightPlanSelectASEL();
 
 		if (FlightPlan.IsValid()) {
-			const char* fpCallsign = FlightPlan.GetCallsign();
-			if (fpCallsign == nullptr || fpCallsign[0] == '\0')
-				return;
+			const auto generation = DatalinkConnectionGeneration.load();
+			const auto reviewed = ReviewFlight(FlightPlan);
+			const std::string& fpCallsign = reviewed.callsign;
+			if (fpCallsign.empty()) return;
 
 			AFX_MANAGE_STATE(AfxGetStaticModuleState());
 			CDataLinkDialog dia;
 			dia.SetDialogMode(CDataLinkDialog::DialogMode::Message);
-			dia.m_Callsign = fpCallsign;
-			dia.m_Aircraft = FlightPlan.GetFlightPlanData().GetAircraftFPType();
-			dia.m_Dest = FlightPlan.GetFlightPlanData().GetDestination();
-			dia.m_From = FlightPlan.GetFlightPlanData().GetOrigin();
+			dia.m_Callsign = fpCallsign.c_str();
+			dia.m_Aircraft = reviewed.aircraft.c_str();
+			dia.m_Dest = reviewed.destination.c_str();
+			dia.m_From = reviewed.origin.c_str();
 
 			AcarsMessage msg;
 			{
@@ -157,10 +175,13 @@ void CSMRPlugin::HandleDatalinkFunctionCall(
 			}
 			dia.m_Req = msg.message.c_str();
 
-			std::string toReturn = "";
-
 			if (dia.DoModal() != IDOK)
 				return;
+			if (generation != DatalinkConnectionGeneration.load() || !FlightPlanSelect(fpCallsign.c_str()).IsValid())
+			{
+				DisplayUserMessage("PDC", "Server", "Session or flight changed. Message not sent.", true, true, false, true, false);
+				return;
+			}
 
 			const std::string text = static_cast<const char*>(dia.m_Message);
 			if (!VsmrPinede::HasFreeText(text))
@@ -193,9 +214,10 @@ void CSMRPlugin::HandleDatalinkFunctionCall(
 		CFlightPlan FlightPlan = FlightPlanSelectASEL();
 
 		if (FlightPlan.IsValid()) {
-			const char* fpCallsign = FlightPlan.GetCallsign();
-			if (fpCallsign == nullptr || fpCallsign[0] == '\0')
-				return;
+			const auto generation = DatalinkConnectionGeneration.load();
+			const auto reviewed = ReviewFlight(FlightPlan);
+			const std::string& fpCallsign = reviewed.callsign;
+			if (fpCallsign.empty()) return;
 
 			// Reserving the aircraft while the controller composes its clearance
 			AFX_MANAGE_STATE(AfxGetStaticModuleState());
@@ -224,14 +246,14 @@ void CSMRPlugin::HandleDatalinkFunctionCall(
 			// Prefilling the PDC from the flight plan and current CDM bridge data
 			CDataLinkDialog dia;
 			dia.SetDialogMode(CDataLinkDialog::DialogMode::Pdc);
-			dia.m_Callsign = fpCallsign;
-			dia.m_Aircraft = FlightPlan.GetFlightPlanData().GetAircraftFPType();
-			dia.m_Dest = FlightPlan.GetFlightPlanData().GetDestination();
-			dia.m_From = FlightPlan.GetFlightPlanData().GetOrigin();
-			dia.m_Departure = FlightPlan.GetFlightPlanData().GetSidName();
-			dia.m_Rwy = FlightPlan.GetFlightPlanData().GetDepartureRwy();
-			dia.m_SSR = FlightPlan.GetControllerAssignedData().GetSquawk();
-			const char* origin = FlightPlan.GetFlightPlanData().GetOrigin();
+			dia.m_Callsign = fpCallsign.c_str();
+			dia.m_Aircraft = reviewed.aircraft.c_str();
+			dia.m_Dest = reviewed.destination.c_str();
+			dia.m_From = reviewed.origin.c_str();
+			dia.m_Departure = reviewed.sid.c_str();
+			dia.m_Rwy = reviewed.runway.c_str();
+			dia.m_SSR = reviewed.squawk.c_str();
+			const char* origin = reviewed.origin.c_str();
 			const PdcFrequencySelection frequencySelection = ResolvePdcNextFrequency(this, FlightPlan);
 			std::string freq = FormatPdcFrequency(frequencySelection.frequency);
 			Logger::info(
@@ -267,7 +289,7 @@ void CSMRPlugin::HandleDatalinkFunctionCall(
 
 			std::string toReturn = "";
 
-			int ClearedAltitude = FlightPlan.GetControllerAssignedData().GetClearedAltitude();
+			int ClearedAltitude = reviewed.altitude;
 			int Ta = GetTransitionAltitude();
 
 			if (ClearedAltitude != 0) {
@@ -291,21 +313,41 @@ void CSMRPlugin::HandleDatalinkFunctionCall(
 			if (dia.DoModal() != IDOK)
 				return;
 
+			// A modal dialog pumps host events. Re-select by the captured
+			// callsign, never by the latest ASEL or a pre-dialog SDK handle.
+			const auto current = FlightPlanSelect(fpCallsign.c_str());
+			bool requestValid = false;
+			{
+				std::lock_guard<std::mutex> guard(DatalinkStateMutex);
+				const auto pending = PendingMessages.find(fpCallsign);
+				requestValid = HasDatalinkClearanceInFlightUnlocked(fpCallsign) &&
+					!HasDatalinkClearanceSentUnlocked(fpCallsign) &&
+					ContainsCallsignUnlocked(AircraftDemandingClearance, fpCallsign) &&
+					(pending == PendingMessages.end() ? msg.message.empty() : pending->second.message == msg.message);
+			}
+			if (generation != DatalinkConnectionGeneration.load() || !requestValid ||
+				DatalinkYieldedToDman.load() || !current.IsValid() || !(ReviewFlight(current) == reviewed))
+			{
+				DisplayUserMessage("PDC", "Clearance",
+					"Not sent. Flight plan, request or session changed. Reopen the clearance to review it.",
+					true, true, false, true, false);
+				return;
+			}
+
 			// Queuing an immutable clearance snapshot
 			DatalinkClearanceRequest request;
 			request.credentials = SnapshotDatalinkCredentials();
-			request.generation = DatalinkConnectionGeneration.load(
-				std::memory_order_acquire);
+			request.generation = generation;
 			// PINEDE turns these fields into the clearance text
 			request.fields.callsign = NormalizeCallsignForState(fpCallsign);
-			request.fields.destination = FlightPlan.GetFlightPlanData().GetDestination();
-			request.fields.runway = FlightPlan.GetFlightPlanData().GetDepartureRwy();
-			request.fields.sid = FlightPlan.GetFlightPlanData().GetSidName();
+			request.fields.destination = reviewed.destination;
+			request.fields.runway = reviewed.runway;
+			request.fields.sid = reviewed.sid;
 			request.fields.tsat = static_cast<const char*>(dia.m_TSAT);
 			request.fields.ctot = static_cast<const char*>(dia.m_CTOT);
 			request.fields.frequency = static_cast<const char*>(dia.m_Freq);
 			request.fields.message = static_cast<const char*>(dia.m_Message);
-			request.fields.squawk = FlightPlan.GetControllerAssignedData().GetSquawk();
+			request.fields.squawk = reviewed.squawk;
 			request.fields.initialClimb = toReturn;
 			// The dialog has resolved or explicitly supplied the departure frequency.
 			// Never substitute the issuing station when it serves a different airport.
@@ -317,6 +359,7 @@ void CSMRPlugin::HandleDatalinkFunctionCall(
 			else if (!QueueNetworkJob([request]() { sendDatalinkClearance(request); }))
 			{
 				Logger::info("PDC clearance could not be queued");
+				DisplayUserMessage("PDC", "Clearance", "Not sent. Could not queue the clearance.", true, true, false, true, false);
 			}
 			else
 			{
@@ -379,7 +422,9 @@ void CSMRPlugin::RunDatalinkTimerCycle()
 		ConnectionMessage.store(false);
 	}
 
-	for (const std::string& notice : TakeDatalinkNotices())
+	const auto notices = TakeDatalinkNotices();
+	if (!notices.empty()) RefreshControllerDependentOverlays();
+	for (const std::string& notice : notices)
 		DisplayUserMessage("PDC", "Server", notice.c_str(), true, true, false, true, false);
 
 	if (FailedToConnectMessage.load()) {
@@ -396,7 +441,7 @@ void CSMRPlugin::RunDatalinkTimerCycle()
 		std::string disconnectError;
 		DisconnectDatalink(disconnectError);
 		SetDatalinkStatusMessage("Automatically disconnected because EuroScope is offline.");
-		DisplayUserMessage("PDC", "Server", "Automatically logged off!", true, true, false, true, false);
+		DisplayUserMessage("PDC", "Server", "PDC disconnected locally because EuroScope is offline.", true, true, false, true, false);
 	}
 
 	// ----- Polling PINEDE -----

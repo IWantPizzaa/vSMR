@@ -81,8 +81,15 @@ namespace
 	std::unordered_map<std::string, VsmrCdm::AircraftData> AircraftByCallsign;
 	std::atomic<bool> ProviderReady{ false };
 	std::optional<VsmrCdm::AirportPanel> PanelSnapshot;
-	struct MasterChange { bool master; ULONGLONG started; };
-	std::map<std::string, MasterChange> PendingMasters;
+	std::string MasterWarning;
+	// Accessed only from EuroScope's UI thread, shared across all ASRs.
+	VsmrCdm::PanelPreference OriginalPanel;
+	std::map<std::string, VsmrCdm::MasterChange> PendingMasters;
+	void WarnMaster(const std::string& airport, bool master)
+	{
+		if (!MasterWarning.empty()) MasterWarning += " ";
+		MasterWarning += airport + (master ? " Master" : " Slave") + " unconfirmed. Check CDM.";
+	}
 	void (*UiRefreshCallback)() = nullptr;
 	bool CommandRefreshPending = false;
 	VsmrPluginBridge::AttachState LastAttach = VsmrPluginBridge::AttachState::NotLoaded;
@@ -104,6 +111,7 @@ namespace
 			return false;
 		AircraftByCallsign.clear();
 		PanelSnapshot.reset();
+		for (const auto& entry : PendingMasters) WarnMaster(entry.first, entry.second.master);
 		PendingMasters.clear();
 		return true;
 	}
@@ -279,14 +287,26 @@ bool VsmrCdm::Poll(const VsmrPluginBridge::Tick& tick)
 	{
 		const auto found = PanelSnapshot ? std::find_if(PanelSnapshot->airports.begin(), PanelSnapshot->airports.end(),
 			[&](const AirportStatus& airport) { return airport.icao == entry->first; }) : std::vector<AirportStatus>::iterator{};
-		if (::GetTickCount64() - entry->second.started >= 15000 ||
-			(PanelSnapshot && found != PanelSnapshot->airports.end() && found->local == entry->second.master))
+		std::optional<bool> local;
+		if (PanelSnapshot && found != PanelSnapshot->airports.end() && !found->pending)
+			local = found->local;
+		const auto result = entry->second.Observe(local, ::GetTickCount64());
+		if (result != MasterChange::Result::Waiting)
 		{
+			if (result == MasterChange::Result::TimedOut) WarnMaster(entry->first, entry->second.master);
 			entry = PendingMasters.erase(entry); changed = true;
 		}
 		else ++entry;
 	}
 	return changed;
+}
+
+VsmrCdm::PanelPreference& VsmrCdm::OriginalPanelPreference() noexcept { return OriginalPanel; }
+
+std::string VsmrCdm::TakeMasterWarning()
+{
+	std::lock_guard<std::mutex> guard(StateMutex);
+	return std::exchange(MasterWarning, {});
 }
 
 void VsmrCdm::SetUiRefreshCallback(void (*callback)()) noexcept { UiRefreshCallback = callback; }
@@ -302,6 +322,8 @@ bool VsmrCdm::SubmitCommand(CommandAction action, const std::string& airport, st
 	else if (state.proxy && (action == CommandAction::NativePanel || action == CommandAction::Atfcm || action == CommandAction::Capacity))
 		error = "Open CDM floating panels in the primary EuroScope instance.";
 	if (!error.empty()) return false;
+	if (action == CommandAction::NativePanel && OriginalPanel.pending)
+	{ error = "CDM is still confirming the original panel change."; return false; }
 	if (RequiresAirport(action))
 	{
 		const auto found = std::find_if(state.panel->airports.begin(), state.panel->airports.end(),
@@ -315,6 +337,8 @@ bool VsmrCdm::SubmitCommand(CommandAction action, const std::string& airport, st
 	const bool accepted = state.proxy
 		? VsmrPluginBridge::SubmitProxyCdm(static_cast<int>(action), airport, error)
 		: VsmrEuroScopeCommandLine::Begin(VsmrEuroScopeCommandLine::Owner::Cdm, command, &error, PollCommandProgress);
+	if (accepted && action == CommandAction::NativePanel)
+		OriginalPanel.Submitted(!state.panel->nativePanel, ::GetTickCount64());
 	if (accepted && (action == CommandAction::Master || action == CommandAction::Slave))
 	{
 		std::lock_guard<std::mutex> guard(StateMutex);
@@ -360,6 +384,7 @@ VsmrCdm::InterfaceState VsmrCdm::GetInterfaceState()
 
 void VsmrCdm::Shutdown() noexcept
 {
+	OriginalPanel = {};
 	UiRefreshCallback = nullptr;
 	CommandRefreshPending = false;
 	LastAttach = VsmrPluginBridge::AttachState::NotLoaded; LastReady = false;
@@ -369,6 +394,7 @@ void VsmrCdm::Shutdown() noexcept
 		AircraftByCallsign.clear();
 		PanelSnapshot.reset();
 		PendingMasters.clear();
+		MasterWarning.clear();
 	}
 	Provider.Reset();
 	Diagnostics.Reset();

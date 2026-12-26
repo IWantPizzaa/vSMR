@@ -3,6 +3,7 @@
 
 #include "aviso/AvisoDocumentModel.hpp"
 #include "aviso/AvisoOverrides.hpp"
+#include "shared/PortableAssets.hpp"
 #include "config/LayeredConfig.hpp"
 #include "radar/RadarScreen.hpp"
 #include "radar/RadarScreen.Registry.hpp"
@@ -260,8 +261,12 @@ bool VsmrControlCenterBridgeImpl::SaveAll(
 	bool activateCustomAviso = false;
 	const bool resetAvisoOverrides = Owner->CurrentConfig->isLayeredConfig() &&
 		ReadBool(*payload, "resetAvisoOverrides", false);
-	const bool resetProfileOverrides = Owner->CurrentConfig->isLayeredConfig() &&
-		ReadBool(*payload, "resetProfileOverrides", false);
+	const bool resetProfileOverrides = ReadBool(*payload, "resetProfileOverrides", false);
+	if (resetProfileOverrides && !Owner->CurrentConfig->hasManagedSettings())
+	{
+		error = "Bundled defaults cannot replace an external profiles file.";
+		return false;
+	}
 	rapidjson::Document stagedUserSections(rapidjson::kObjectType);
 	if (payload->HasMember("aviso"))
 	{
@@ -344,7 +349,7 @@ bool VsmrControlCenterBridgeImpl::SaveAll(
 			rapidjson::Document airportOverrides;
 			if (!VsmrAvisoOverrides::Build(defaults, previousAviso, avisoModel->GetDocument(),
 				resetAvisoOverrides ? nullptr : VsmrAvisoOverrides::Find(*Owner->CurrentConfig, stagedAirport),
-				airportOverrides, error)) return false;
+				airportOverrides, error, dataRoot, std::filesystem::u8path(sourcePath))) return false;
 			rapidjson::Value airports(rapidjson::kObjectType);
 			if (const rapidjson::Value* current = Owner->CurrentConfig->getUserConfigSection("aviso"))
 			{
@@ -362,7 +367,7 @@ bool VsmrControlCenterBridgeImpl::SaveAll(
 			// workflow usable, but edit a new user-owned map rather than official data.
 			try
 			{
-				const auto directory = dataRoot / "UserData" / "Maps";
+				const auto directory = VsmrPortableAssets::UserDirectory(dataRoot) / "Maps";
 				std::filesystem::create_directories(directory);
 				unsigned int suffix = 0;
 				std::filesystem::path candidate;

@@ -1,5 +1,6 @@
 #include "updater/UpdaterCore.hpp"
 #include "shared/JsonDocument.hpp"
+#include "shared/UpdaterConfigSchema.hpp"
 #include "updater/UpdaterCore.Internal.hpp"
 
 #ifndef NOMINMAX
@@ -175,34 +176,6 @@ namespace vsmr::updater::internal
 		return false;
 	}
 
-	fs::path LocalAppDataUpdaterCandidate() noexcept
-	{
-		try
-		{
-			PWSTR knownFolder = nullptr;
-			if (SUCCEEDED(::SHGetKnownFolderPath(
-				FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &knownFolder)) &&
-				knownFolder != nullptr)
-			{
-				fs::path result = fs::path(knownFolder) / L"vSMR" / L"Updater";
-				::CoTaskMemFree(knownFolder);
-				return result;
-			}
-			if (knownFolder != nullptr)
-				::CoTaskMemFree(knownFolder);
-			std::vector<wchar_t> buffer(32768, L'\0');
-			const DWORD length = ::GetEnvironmentVariableW(
-				L"LOCALAPPDATA", buffer.data(), static_cast<DWORD>(buffer.size()));
-			if (length > 0 && length < buffer.size())
-				return fs::path(std::wstring(buffer.data(), length)) /
-					L"vSMR" / L"Updater";
-		}
-		catch (...)
-		{
-		}
-		return {};
-	}
-
 	fs::path TemporaryUpdaterCandidate() noexcept
 	{
 		try
@@ -222,10 +195,8 @@ namespace vsmr::updater::internal
 
 	fs::path GetProductionSessionLockStorageRoot() noexcept
 	{
-		// Session leases must never switch between LocalAppData and Temp while
-		// another EuroScope process is alive. Keep their deterministic root in
-		// the per-user Temp directory even when persistent updater state uses
-		// LocalAppData.
+		// 2.0.8 loaders and portable loaders must use the same lease while
+		// coexisting in separate EuroScope processes during an upgrade.
 		const fs::path temporary = TemporaryUpdaterCandidate();
 		return ProbeWritableDirectory(temporary) ? temporary : fs::path{};
 	}
@@ -498,12 +469,21 @@ namespace vsmr::updater::internal
 		Config config;
 		config.channel = defaultChannel;
 		std::string json;
-		if (!ReadText(path, json, 64 * 1024))
+		if (!ReadText(path, json, 256 * 1024))
+		{
+			// A missing file means defaults. A file that cannot be read might
+			// explicitly opt out of updates, so avoid installing over it.
+			std::error_code ec;
+			if (fs::exists(path, ec) || ec) config.autoCheck = false;
 			return config;
+		}
 		rapidjson::Document document;
 		VsmrJson::ParseDocument(document, json);
-		if (document.HasParseError() || !document.IsObject())
+		if (document.HasParseError() || !VsmrUpdaterConfig::Supported(document))
+		{
+			config.autoCheck = false;
 			return config;
+		}
 		config.autoCheck = JsonBool(document, "auto_check", true);
 		config.autoDownload = JsonBool(document, "auto_download", true);
 		config.autoInstall = JsonBool(document, "auto_install", true);

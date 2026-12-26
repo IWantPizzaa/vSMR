@@ -30,6 +30,7 @@ namespace VsmrVsid
 		std::optional<ConfigurationStatus> configuration;
 		bool liveLfpgTaxiAvailable = false;
 		bool lfpgTaxiCommandsAvailable = false;
+		bool lfpgTaxiPending = false;
 		std::optional<LfpgTaxiMode> lfpgTaxiMode;
 		// Last completed command sequence, not an authoritative area-state snapshot.
 		std::optional<LfpgTaxiMode> lastSubmittedLfpgTaxiMode;

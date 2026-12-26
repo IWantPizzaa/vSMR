@@ -33,6 +33,7 @@
 #include "rdf/RdfTransmissionState.hpp"
 #include "rdf/ProxyRdfState.hpp"
 #include "safety/RimcasLogic.hpp"
+#include "safety/RunwayTraffic.hpp"
 #include "scene/TargetRoleLogic.hpp"
 #include "shared/JsonInputLimits.hpp"
 #include "shared/RapidJsonUtils.hpp"
@@ -40,6 +41,7 @@
 #include "AvisoOverridesTests.hpp"
 #include "AvisoSharedConfigTests.hpp"
 #include "FileUpdateTests.hpp"
+#include "ControlCenterPreviewTests.hpp"
 #include "LayeredConfigTests.hpp"
 #include "ConfigurationRegressionTests.hpp"
 #include "SharedRenderingTests.hpp"
@@ -869,6 +871,23 @@ namespace
 
 	void TestRimcasRules()
 	{
+		struct Geo { double m_Latitude, m_Longitude; };
+		std::vector<Geo> runway{{49.0, 2.5}, {49.0, 2.54}, {49.0005, 2.54}, {49.0005, 2.5}, {49.0, 2.5}};
+		using VsmrRimcasLogic::ContainsRunwayPoint;
+		for (const double pixelsPerDegree : {500.0, 10000.0, 1000000.0})
+		{
+			const auto pixel = [=](double lat) { return std::lround((lat - 49.0) * pixelsPerDegree + 450); };
+			Expect((pixel(49.000009) == pixel(48.999991)) == (pixelsPerDegree < 100000),
+				"RIMCAS test targets coincide at low zoom and separate at high zoom");
+			Expect(ContainsRunwayPoint(runway, 49.000009, 2.52) && !ContainsRunwayPoint(runway, 48.999991, 2.52),
+				"RIMCAS distinguishes targets a metre either side of the runway edge");
+			Expect(ContainsRunwayPoint(runway, 49.0, 2.52), "RIMCAS includes runway boundary");
+			std::reverse(runway.begin(), runway.end());
+		}
+		Expect(!ContainsRunwayPoint(runway, 49.0, 2.55), "extension of runway edge outside threshold");
+		runway = {{49, 179.99}, {49.001, -179.99}, {49.002, -179.99}, {49.001, 179.99}};
+		Expect(ContainsRunwayPoint(runway, 49.001, 180) && !ContainsRunwayPoint(runway, 49.001, 0),
+			"RIMCAS rotated runway across longitude wrap");
 		const VsmrRimcasLogic::RunwayMonitoring departureOnly =
 			VsmrRimcasLogic::ResolveSelectedRunwayMonitoring(false, true, false, false);
 		Expect(!departureOnly.arrivals && departureOnly.departures,
@@ -1297,6 +1316,17 @@ namespace
 	void TestControlCenterMessageProtocol()
 	{
 		using namespace VsmrControlCenterProtocol;
+		Expect(RunControlCenterPreviewTests(), "Native rule preview uses the same sample and tag rules as live rendering");
+		Expect(ActionFromType("preview.rules") == VsmrBridgeAction::PreviewRules &&
+			ActionFromType("config.import") == VsmrBridgeAction::ConfigImport &&
+			ActionFromType("config.apply") == VsmrBridgeAction::ConfigApply &&
+			ActionFromType("config.export") == VsmrBridgeAction::ConfigExport &&
+			ActionFromType("diagnostics.export") == VsmrBridgeAction::DiagnosticsExport &&
+			ActionFromType("aviso.source") == VsmrBridgeAction::AvisoSource, "Control Center tools route to typed commands");
+		Expect(ActionFromType("audio.test") == VsmrBridgeAction::AudioTest &&
+			ActionFromType("config.restore") == VsmrBridgeAction::ConfigRestore &&
+			ActionFromType("connection.request") == VsmrBridgeAction::ConnectionRequest,
+			"Control Center routes sound checks, backup recovery and lightweight connection updates");
 		Expect(
 			ActionFromType("  STATE.SAVE ") == VsmrBridgeAction::StateSave,
 			"Control Center protocol normalizes action names");
@@ -1337,7 +1367,7 @@ namespace
 	{
 		const std::filesystem::path webRoot =
 			repositoryRoot / "vSMR" / "src" / "control_center" / "web";
-		const std::array<const char*, 13> sources = {
+		const std::array<const char*, 19> sources = {
 			"app-model.js",
 			"app-workflow.js",
 			"app-runtime.js",
@@ -1347,9 +1377,11 @@ namespace
 			"app-aviso-clipboard.js",
 			"app-settings.js",
 			"app-persistence.js",
+			"app-editor-actions.js",
 			"app-interaction-help.js",
 			"app-events.js",
 			"app-actions.js",
+			"app-preview.js", "app-sources.js", "app-history.js", "app-search.js", "app-tools.js",
 			"app.js"
 		};
 		std::vector<std::string> styleSources;
@@ -1791,6 +1823,33 @@ void TestRunwayVisibilityRules(const std::filesystem::path& repositoryRoot)
 	Expect(reloadedGroups[0].visible && !reloadedGroups[1].visible,
 		"Reloaded map groups restore remembered manual choices rather than their file defaults");
 	RunwayVisibilityMemory ordinaryGroupMemory;
+	{
+		std::map<std::string, std::string> settings;
+		RunwayVisibilityMemory original = memory;
+		original.manualVisibility["custom"] = false;
+		original.manualVisibility[groups[0].id] = true;
+		auto write = [&](const std::string& id, bool visible) {
+			settings[GroupSettingKey("LFPG", id)] = visible ? "1" : "0";
+		};
+		SaveGroupSettings(original, write);
+		Expect(settings.size() == 1, "automatic runway choices never become saved defaults");
+		auto restart = [&](std::string airport, bool initial) {
+			RunwayVisibilityMemory restored;
+			auto updated = groups;
+			updated[2].visible = initial;
+			std::reverse(updated.begin(), updated.end());
+			ReadGroupSettings(updated, restored, [&](const std::string& id) {
+				const auto it = settings.find(GroupSettingKey(airport, id));
+				return it == settings.end() ? std::string() : it->second;
+			});
+			RestoreRunwayVisibilityChoices(updated, restored);
+			return updated[updated.size() - 3].visible;
+		};
+		Expect(!restart("LFPG", true) && restart("LFMN", true), "manual hide survives restart and reordered geometry only at its airport");
+		original.manualVisibility["custom"] = true;
+		SaveGroupSettings(original, write);
+		Expect(restart("LFPG", false), "manual show survives changed GeoJSON defaults");
+	}
 	ordinaryGroupMemory.manualVisibility["custom"] = false;
 	auto ordinaryReload = groups;
 	RestoreRunwayVisibilityChoices(ordinaryReload, ordinaryGroupMemory);
@@ -2333,7 +2392,7 @@ int wmain(int argc, wchar_t** argv)
 		Expect(false, failure);
 	for (const std::string& failure : RunAvisoSharedConfigTests(repositoryRoot))
 		Expect(false, failure);
-	for (const std::string& failure : RunFileUpdateTests())
+	for (const std::string& failure : RunFileUpdateTests(repositoryRoot))
 		Expect(false, failure);
 	for (const std::string& failure : RunLayeredConfigTests(repositoryRoot))
 		Expect(false, failure);

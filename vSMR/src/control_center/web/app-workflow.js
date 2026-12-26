@@ -209,6 +209,7 @@
       expiredRequestIds.add(requestId);
       while (expiredRequestIds.size > 32)
         expiredRequestIds.delete(expiredRequestIds.values().next().value);
+      closeAfterSave = false;
       state.externalEditConflict = true;
 	  clearSplitAvisoContext(requestId);
       updateCommandState();
@@ -222,19 +223,35 @@
     return JSON.stringify(value ?? null);
   }
 
-  function captureEditorSnapshot() {
+  // Geometry is immutable during profile or settings changes. A new map gets
+  // a new cache entry, and every in-place AVISO edit invalidates its entry.
+  function avisoSnapshot() {
+    if (!avisoSnapshots.has(state.aviso))
+      avisoSnapshots.set(state.aviso, snapshotChunk(state.aviso));
+    return avisoSnapshots.get(state.aviso);
+  }
+
+  function editorSettings() {
     const persistedSettings = clone(state.settings);
     delete persistedSettings.profileFile;
     delete persistedSettings.avisoFile;
+    delete persistedSettings.avisoSource;
+    delete persistedSettings.aliasFile;
     delete persistedSettings.dataHealth;
+    delete persistedSettings.configSnapshots;
+    delete persistedSettings.connectionStatus;
+    delete persistedSettings.managedProfiles;
+    return persistedSettings;
+  }
+
+  function captureEditorSnapshot() {
     const values = {
       profiles: state.profiles,
       metadata: state.metadata,
       profileExtras: state.profileExtras,
-      aviso: state.aviso,
-      settings: persistedSettings
+      settings: editorSettings()
     };
-    const snapshot = {};
+    const snapshot = { aviso: avisoSnapshot() };
     Object.entries(values).forEach(([key, value]) => {
       snapshot[key] = snapshotChunk(value);
     });
@@ -250,7 +267,7 @@
   function resourceHasUnsavedChanges(resource) {
     if (!savedSnapshot) return Boolean(state.dirty);
     if (resource === "aviso")
-      return snapshotChunk(state.aviso) !== savedSnapshot.aviso;
+      return avisoSnapshot() !== savedSnapshot.aviso;
     if (resource === "profiles") {
       const current = captureEditorSnapshot();
       return ["profiles", "metadata", "profileExtras", "settings"]
@@ -341,6 +358,9 @@
       reloadButton.title = pending.reload ? "Reverting…" : "Revert to saved configuration";
     }
     updateWorkspaceInterlock();
+    renderSaveState();
+    updateHistoryButtons();
+    if (closeAfterSave) queueMicrotask(continueClose);
   }
 
   function setHostAuthoritativeReady(ready) {
@@ -360,6 +380,7 @@
 
   function resetSavedSnapshot() {
     savedSnapshot = captureEditorSnapshot();
+    resetEditorHistory();
     updateDirtyState();
   }
 
@@ -479,7 +500,9 @@
     document.documentElement.dataset.status = type || "ready";
     if (type === "error") setPersistentStatus(message, "error", [], "native");
   }
-  function markDirty(message = "Saving automatically…") {
+  function markDirty(message = "Saving automatically…", sections = []) {
+    if (sections.includes("aviso")) avisoSnapshots.delete(state.aviso);
+    recordEditorChange(message, sections);
     state.dirty = true;
     updateCommandState();
     if (message) setStatus(message, "info");
@@ -493,6 +516,8 @@
     });
     savedSnapshot = captureEditorSnapshot();
     state.dirty = false;
+    saveFailed = false;
+    if (persistentStatusState?.origin === "save") setPersistentStatus("", "", [], "save");
     state.recoveryConfirmed = false;
     state.avisoRecoveryConfirmed = false;
     state.externalEditConflict = false;
@@ -541,6 +566,7 @@
 	  return false;
 	}
     state.activeProfileId = profileId;
+    resetEditorHistory();
     state.ui.managedProfileId = profileId;
     const profile = activeProfile();
     const colors = collectProfileColors(profile);
@@ -601,6 +627,7 @@
     state.runtime = rollback.runtime;
     Object.keys(drafts).forEach(key => { drafts[key] = rollback.drafts?.[key] ?? null; });
     savedSnapshot = rollback.savedSnapshot;
+    resetEditorHistory();
     state.dirty = rollback.dirty;
     unappliedEditorSections.clear();
     (rollback.unappliedEditorSections || []).forEach(key => unappliedEditorSections.add(String(key)));
@@ -632,6 +659,7 @@
       runtimeCommandPending.delete(requestId);
       restoreRuntimeCommandRollback(pendingCommand.rollback);
       expiredRequestIds.add(requestId);
+      closeAfterSave = false;
       state.externalEditConflict = true;
 	  clearSplitAvisoContext(requestId);
       setStatus("The runtime change was not confirmed and has been reverted.", "error");

@@ -19,7 +19,14 @@
     ];
   }
 
-  function serializeStatePayload(updateLastActive = false) {
+  function serializeStatePayload(updateLastActive = false, includeAviso = true) {
+    const settings = clone(state.settings);
+    if (updateLastActive) {
+      delete settings.avisoSource;
+      delete settings.configSnapshots;
+      delete settings.connectionStatus;
+      delete settings.managedProfiles;
+    }
     return {
       profiles: serializeProfiles(updateLastActive),
       profileIdentities: state.profiles.map(record => ({
@@ -27,8 +34,8 @@
         currentName: String(record.data?.name || ""),
         persistedName: String(record.persistedName || "")
       })),
-      aviso: clone(state.aviso),
-      settings: clone(state.settings),
+      ...(includeAviso ? { aviso: clone(state.aviso) } : {}),
+      settings,
       runtime: clone(state.runtime),
       airport: state.airport,
       activeProfile: activeProfile().name || "",
@@ -115,16 +122,14 @@
   function startConfigurationSave() {
 	if (!hostAuthoritativeReady || !state.dirty || pending.save || pending.reload || pending.resource || runtimeCommandPending.size || splitAvisoContext || state.externalEditConflict || state.airport !== state.hostAirport ||
       (state.settings?.dataHealth?.profilesHealthy === false && !state.recoveryConfirmed)) return false;
-    const payload = serializeStatePayload(true);
-    // AVISO is an independent, potentially multi-megabyte resource.  Do not
-    // rewrite it (or make profile recovery depend on it) when only profiles or
-    // settings changed.  Resource imports and AVISO editor changes are already
-    // represented in the current AVISO snapshot and will still be included.
-    if (!state.resetAvisoOverrides && savedSnapshot && snapshotChunk(state.aviso) === savedSnapshot.aviso)
-      delete payload.aviso;
+    const includeAviso = state.resetAvisoOverrides || !savedSnapshot || avisoSnapshot() !== savedSnapshot.aviso;
+    const payload = serializeStatePayload(true, includeAviso);
     const submittedSnapshot = captureEditorSnapshot();
     const requestId = postBridge("state.save", payload);
-    if (!requestId) return false;
+    if (!requestId) {
+      reportSaveFailure("Could not send your changes to EuroScope.");
+      return false;
+    }
     pending.save = requestId;
     saveInFlight = { requestId, snapshot: submittedSnapshot,
       resetProfileOverrides: payload.resetProfileOverrides,
@@ -164,11 +169,12 @@
     if (typeof payload.avisoRevision === "string" && payload.avisoRevision)
       state.avisoRevision = payload.avisoRevision;
     if (payload.settings && typeof payload.settings === "object" && !Array.isArray(payload.settings)) {
-      ["profileFile", "avisoFile", "aliasFile", "dataHealth"].forEach(key => {
+      ["profileFile", "avisoFile", "aliasFile", "avisoSource", "dataHealth", "managedProfiles", "configSnapshots", "connectionStatus"].forEach(key => {
         if (Object.hasOwn(payload.settings, key)) state.settings[key] = clone(payload.settings[key]);
       });
     }
 
+    if (state.ui.page === "settings") renderSettingsTools();
     if (operation?.snapshot) savedSnapshot = operation.snapshot;
     const currentSnapshot = captureEditorSnapshot();
     const hasNewerEdits = !operation?.snapshot ||
@@ -231,7 +237,11 @@
 
   function restoreBundledDefaults() {
 	if (pending.reload || pending.save || pending.resource || runtimeCommandPending.size || splitAvisoContext) return;
-    if (!window.confirm("Load the bundled profiles and, when available, the AVISO default for the active airport? Valid changes will be saved automatically.")) return;
+    if (state.settings.managedProfiles === false) {
+      setStatus("An external profile file is active. Select the managed configuration before restoring bundled defaults.", "error");
+      return;
+    }
+    if (!window.confirm("Reset all profiles and the active airport's AVISO to bundled defaults? This removes custom profiles and edits and saves the result automatically.")) return;
     const id = postBridge("state.reset", {});
     if (!id) return;
     pending.resource = { id, resource: "defaults", source: "bundled defaults", kind: "defaults" };

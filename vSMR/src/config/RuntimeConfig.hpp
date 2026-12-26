@@ -6,6 +6,7 @@
 #include <map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 #include <functional>
 #include <cctype>
 #include <Gdiplus.h>
@@ -78,6 +79,11 @@ public:
 		const rapidjson::Value* userSections = nullptr,
 		bool resetProfiles = false);
 	bool isLayeredConfig() const { return layered_config; }
+	bool finishPortableMigration(std::string& error);
+	std::string airportChoice(const std::string& airport, const char* field,
+		const std::string& group = {}) const;
+	bool saveAirportChoices(const std::string& airport, const std::string& palette,
+		bool rememberProfile, const std::map<std::string, bool>& groups, std::string& error);
 	const std::string& getConfigPath() const { return config_path; }
 	const rapidjson::Value* getUserConfigSection(const char* key) const;
 	const rapidjson::Value* getDefaultConfigSection(const char* key) const;
@@ -86,6 +92,11 @@ public:
 		const std::string& expectedRevision, std::string& error);
 	bool saveUserConfigSections(const rapidjson::Value& sections,
 		const std::string& expectedRevision, std::string& error);
+	bool hasManagedSettings() const;
+	bool transferSettings(const rapidjson::Value& settings, const std::string& expectedRevision,
+		bool commit, std::string& error);
+	std::vector<std::pair<std::string, std::string>> configSnapshots() const;
+	bool restoreConfigSnapshot(const std::string& id, const std::string& expectedRevision, std::string& error);
 	bool resetProfileOverrides(const std::string& expectedRevision, std::string& error);
 	bool getDefaultProfiles(rapidjson::Document& output, std::string& error) const;
 	bool resetUserOverride(const std::vector<std::string>& path,
@@ -213,6 +224,7 @@ protected:
 	rapidjson::Document layered_overrides;
 	rapidjson::Document layered_effective;
 	rapidjson::Document layered_runtime_snapshot;
+	std::unordered_set<std::string> preferenceOnlyRevisions;
 
 	void configureLayeredPaths(const std::string& requestedPath);
 	bool loadLayeredConfig();

@@ -3,6 +3,9 @@
 #include "LayeredConfigTests.hpp"
 #include "config/RuntimeConfig.hpp"
 #include "config/LayeredConfig.hpp"
+#include "config/ConfigHistory.hpp"
+#include "config/SettingsTransfer.hpp"
+#include "shared/PortableAssets.hpp"
 #include "config/ProfileNormalization.hpp"
 #include "updater/UpdaterVerification.hpp"
 
@@ -216,6 +219,185 @@ namespace
 			"deleting source preserves custom identity and hides only original built-in");
 	}
 
+	void TestPortableConfig()
+	{
+		TemporaryDirectory temp;
+		const auto root = temp.path / L"EuroScope - \u00c9t\u00e9";
+		const auto data = root / "vSMR_Data";
+		std::filesystem::create_directories(data);
+		const auto user = root / "UserData" / "config.json";
+		const auto old = data / "config.json";
+		const auto defaults = data / "default.json";
+		const auto history = root / "Backups" / "Config";
+		Write(defaults, Defaults());
+		const auto original = R"({"_migration":{"legacy_profiles":true,"legacy_aviso":true},"profiles":{"builtin-lfpg":{"font":{"sizes":{"one":23}}},"user-1":{"name":"Custom"}},"aviso":{"LFPG":{"patch":{"color":"red"}}},"unknown":{"keep":true}})";
+		Write(old, original);
+		Write(data / "profile_templates.json", "old template");
+		Write(root / "TRANSACTION-OUTCOME.json", "previous outcome");
+		Write(data / "AVISO-INVENTORY.json", "inventory");
+		std::string error;
+		CConfig first(defaults.u8string(), "");
+		Expect(first.isConfigHealthy() && first.getConfigPath() == user.u8string() &&
+			first.getProfileCount() == 3 && Read(old) == original, "portable migration preserves legacy file and custom profile: " + first.getLastLoadMessage());
+		Expect(first.finishPortableMigration(error) && Read(root / "Backups/Legacy/profile_templates.json") == "old template",
+			"verified migration archives obsolete files without destroying data");
+		Expect(Read(VsmrPortableAssets::ResolveUserPath(data, data / "profile_templates.json")) == "old template",
+			"previously selected legacy source remains accessible after archiving");
+		Expect(Read(root / "Backups/Legacy/TRANSACTION-OUTCOME.json") == "previous outcome" &&
+			Read(data / "System/aviso_inventory.json") == "inventory", "loose metadata is filed away");
+		const auto migrated = Read(user);
+		Expect(!Parse(migrated).HasMember("_migration") && !Parse(migrated).HasMember("schema_version") &&
+			Parse(Read(data / "System/migration.json"))["_migration"]["portable"].IsTrue(), "technical state stays outside user preferences");
+		Expect(first.finishPortableMigration(error) && Read(user) == migrated, "portable migration idempotent");
+		Write(old, "{}");
+		Write(defaults, Defaults(12));
+		CConfig restored(old.u8string(), "");
+		restored.setActiveProfile("LFPG");
+		Expect(restored.isConfigHealthy() && restored.getActiveProfile()["font"]["sizes"]["one"].GetInt() == 23 &&
+			Read(user) == migrated, "AIRAC overlay cannot reset portable profiles");
+		Write(history / "personal.json", "mine");
+		const auto beforeMenu = restored.getConfigRevision();
+		Expect(restored.saveAirportChoices("LFPG", "real", true, {{"base", false}, {"lvp", true}}, error) &&
+			restored.saveAirportChoices("LFMN", "dark", false, {{"base", true}}, error),
+			"portable choices saved for two airports");
+		restored.getMutableActiveProfile()["name"].SetString("Paris", restored.document.GetAllocator());
+		Expect(restored.saveConfig({}, beforeMenu), "preference changes preserve concurrent editor changes");
+		CConfig afterMenu(defaults.u8string(), "");
+		Expect(afterMenu.airportChoice("LFPG", "profile") == "Paris" &&
+			afterMenu.airportChoice("LFPG", "groups", "base") == "0" &&
+			afterMenu.airportChoice("LFPG", "groups", "lvp") == "1" &&
+			afterMenu.airportChoice("LFMN", "groups", "base") == "1" &&
+			afterMenu.airportChoice("LFMN", "groups", "lvp").empty() &&
+			afterMenu.airportChoice("LFPG", "palette") == "real" &&
+			afterMenu.airportChoice("LFMN", "palette") == "dark",
+			"profile identity survives rename and per-airport palette and visibility survive restart");
+		restored.setActiveProfile("Paris");
+		for (int i = 0; i < 7; ++i)
+		{
+			restored.getMutableActiveProfile()["font"]["sizes"]["one"].SetInt(24 + i);
+			Expect(restored.saveConfig(), "rotate portable settings backup");
+		}
+		Expect(VsmrConfigHistory::History(root).size() == 5 && Read(history / "personal.json") == "mine",
+			"only five managed snapshots retained");
+		const auto options = restored.configSnapshots();
+		const auto revision = restored.getConfigRevision();
+		Expect(options.size() == 4 && !restored.restoreConfigSnapshot("../personal", revision, error) &&
+			!restored.restoreConfigSnapshot(options.front().first, "stale", error), "restore rejects unlisted or stale settings");
+		Expect(restored.restoreConfigSnapshot(options.front().first, revision, error) &&
+			restored.getActiveProfile()["font"]["sizes"]["one"].GetInt() == 29, "restore verified settings");
+		const auto undo = restored.configSnapshots();
+		Expect(!undo.empty() && restored.restoreConfigSnapshot(undo.front().first, restored.getConfigRevision(), error) &&
+			restored.getActiveProfile()["font"]["sizes"]["one"].GetInt() == 30, "restore is reversible");
+		const auto damaged = VsmrConfigHistory::History(root).back();
+		Write(damaged.path, "{}");
+		const auto unchanged = Read(user);
+		Expect(!restored.restoreConfigSnapshot(damaged.path.stem().string(), restored.getConfigRevision(), error) &&
+			Read(user) == unchanged, "tampered snapshot rejected without replacing the current settings");
+		const auto latest = Parse(Read(user));
+		Expect(latest["unknown"]["keep"].IsTrue() && latest["aviso"]["LFPG"]["patch"]["color"] == "red",
+			"preserves unknown extensions and AVISO colors across saves");
+		Write(user, "{}");
+		CConfig recovered(user.u8string(), "");
+		recovered.setActiveProfile("Paris");
+		Expect(recovered.isConfigHealthy() && recovered.getActiveProfile()["font"]["sizes"]["one"].GetInt() == 30,
+			"empty config restores latest verified snapshot");
+		Write(user, "{broken");
+		CConfig broken(user.u8string(), "");
+		Expect(!broken.isConfigHealthy() && !broken.finishPortableMigration(error) && Read(user) == "{broken",
+			"damaged portable file never overwritten by automatic recovery");
+		const auto recovery = broken.configSnapshots();
+		const auto brokenRevision = broken.getConfigRevision();
+		const auto stateBefore = Read(root / "vSMR_Data/System/migration.json");
+		Expect(!recovery.empty() && broken.restoreConfigSnapshot(recovery.front().first, brokenRevision, error) &&
+			broken.isConfigHealthy() && Read(history / ("damaged-" + brokenRevision + ".json")) == "{broken" &&
+			Read(root / "vSMR_Data/System/migration.json") == stateBefore,
+			"explicit recovery preserves damaged bytes separately without rolling back installation state");
+		{
+			rapidjson::Document transfer, incoming;
+			const auto exported = root / "vsmr_settings.json";
+			Expect(VsmrSettingsTransfer::Export(broken, transfer, error) &&
+				VsmrSettingsTransfer::Write(exported.u8string(), transfer, error) &&
+				VsmrSettingsTransfer::Read(exported.u8string(), incoming, error) &&
+				incoming.HasMember("profiles") && incoming.HasMember("airports") &&
+				incoming["aviso"]["LFPG"]["patch"]["color"] == "red" &&
+				!incoming.HasMember("_migration") && !incoming.HasMember("unknown"),
+				"only portable preferences round-trip through a versioned export");
+			const auto unchangedBytes = Read(user);
+			for (const auto* invalid : {
+				R"({"format":"vSMR.settings","schema_version":2,"settings":{}})",
+				R"({"_migration":{"portable":false}})", R"({"profiles":{"my-profile":false}})",
+				R"({"profiles":{},"profiles":{}})", R"({"airports":{"LFPG":{"groups":{"g":2}}}})",
+				R"({"aviso":{"LFPG":{"patch":{"groups":[]}}}})", R"({"aviso":{"LFPG":{"patch":{"features":{"id":false}}}}})",
+				R"({"aviso_airport_palette_defaults":{"LFPG":"green"}})",
+				R"({"airports":{"LFPO":{"palette":"green"}}})", R"({"metadata":{"__proto__":{}}})" })
+			{
+				Write(exported, invalid);
+				Expect(!VsmrSettingsTransfer::Read(exported.u8string(), incoming, error) && Read(user) == unchangedBytes,
+					"unsupported or malformed transfers are rejected without writes");
+			}
+			Write(exported, R"({"airports":{"LFPG":{"palette":"dark"}},"aviso":{"LFPG":{"custom_file":"elsewhere"}},"pdc":{"key":"private"}})");
+			const auto priorRevision = broken.getConfigRevision();
+			Expect(VsmrSettingsTransfer::Read(exported.u8string(), incoming, error) &&
+				!incoming.HasMember("pdc") && !incoming.HasMember("aviso") &&
+				broken.transferSettings(incoming, priorRevision, false, error) && Read(user) == unchangedBytes &&
+				!broken.transferSettings(incoming, "stale", true, error) && Read(user) == unchangedBytes,
+				"review does not import credentials, map paths or change live state");
+			Write(exported, "{}");
+			Expect(broken.transferSettings(incoming, priorRevision, true, error) &&
+				broken.airportChoice("LFPG", "palette") == "dark" &&
+				broken.airportChoice("LFPG", "groups", "base") == "0" &&
+				broken.airportChoice("LFMN", "palette") == "dark" && Parse(Read(user))["unknown"]["keep"].IsTrue() &&
+				Read(root / "vSMR_Data/System/migration.json") == stateBefore,
+				"merge uses the reviewed document, preserving unrelated local settings and migration flags");
+			const auto importedBackups = broken.configSnapshots();
+			Expect(!importedBackups.empty() && broken.restoreConfigSnapshot(importedBackups.front().first,
+				broken.getConfigRevision(), error) && broken.airportChoice("LFPG", "palette") == "real",
+				"import has a restorable backup");
+			auto deleted = Parse(R"({"aviso":{"LFPG":{"removed":{"/groups/a~1b":true,"/groups/preserved/name":true}}}})");
+			auto reintroducedGroup = Parse(R"({"aviso":{"LFPG":{"patch":{"groups":{"a/b":{"name":"Reinstated"}}}}}})");
+			Expect(broken.transferSettings(deleted, broken.getConfigRevision(), true, error) &&
+				broken.transferSettings(reintroducedGroup, broken.getConfigRevision(), true, error),
+				"import accepts explicitly restored AVISO groups");
+			const auto merged = Parse(Read(user));
+			const auto& map = merged["aviso"]["LFPG"];
+			Expect(map["removed"].HasMember("/groups/preserved/name") && !map["removed"].HasMember("/groups/a~1b") &&
+				map["patch"]["groups"]["a/b"]["name"] == "Reinstated",
+				"import overrides only conflicting AVISO deletions, including escaped group IDs");
+		}
+		TemporaryDirectory clean;
+		const auto fresh = clean.path / "vSMR_Data";
+		std::filesystem::create_directory(fresh);
+		Write(fresh / "default.json", Defaults());
+		CConfig empty((fresh / "default.json").u8string(), "");
+		const auto preferences = clean.path / "UserData/config.json";
+		Expect(empty.isConfigHealthy() && Parse(Read(preferences)).ObjectEmpty(), "new installation only writes empty preferences");
+		std::filesystem::create_directory(fresh / "AVISO");
+		Write(fresh / "AVISO/LFPG.geojson", R"({"features":[],"metadata":{},"vsmr_groups":[{"id":"base","accent":"#D4BD39"}]})");
+		const auto prior = R"({"aviso":{"LFPG":{"patch":{"document":{"metadata":{"background_opacities":{"dark":1}}},"groups":{"base":{"accent":"#d4bd39","visible":false}}}}},"_migration":{"legacy_profiles":true,"legacy_aviso":true,"portable":true},"profiles":{"builtin-lfpg":{"font":{"sizes":{"one":21}},"labels":{"fit_background_to_text":false},"targets":{"trail_enabled":true,"symbol_scale":1.25}}}})";
+		Write(clean.path / "config.json", prior);
+		std::filesystem::remove(preferences);
+		CConfig previous((fresh / "default.json").u8string(), "");
+		Expect(previous.isConfigHealthy() && previous.finishPortableMigration(error) &&
+			Read(clean.path / "Backups/Legacy/previous_config.json") == prior &&
+			Parse(Read(preferences))["profiles"]["builtin-lfpg"]["font"]["sizes"]["one"].GetInt() == 21 &&
+			!Parse(Read(preferences))["profiles"]["builtin-lfpg"].HasMember("labels") &&
+			Parse(Read(preferences))["aviso"]["LFPG"]["patch"].MemberCount() == 1 &&
+			Parse(Read(preferences))["aviso"]["LFPG"]["patch"]["groups"]["base"].MemberCount() == 1 &&
+			Parse(Read(preferences))["aviso"]["LFPG"]["patch"]["groups"]["base"]["visible"].IsFalse() &&
+			Parse(Read(preferences))["profiles"]["builtin-lfpg"]["targets"].MemberCount() == 1,
+			"previous root preferences take priority over an old snapshot during import");
+		TemporaryDirectory legacy;
+		const auto other = legacy.path / "vSMR_Data";
+		std::filesystem::create_directory(other);
+		Write(other / "default.json", Defaults());
+		Write(other / "config.json", "{}");
+		Write(other / "vSMR_Profiles.json", Legacy(17));
+		CConfig imported((other / "default.json").u8string(), "");
+		Expect(imported.isConfigHealthy() && imported.getActiveProfile()["font"]["sizes"]["one"].GetInt() == 17 &&
+			!imported.finishPortableMigration(error) && Read(other / "vSMR_Profiles.json") == Legacy(17),
+			"empty pack seed permits profile import and cleanup waits for AVISO");
+	}
+
 	void TestLegacyMigration()
 	{
 		TemporaryDirectory temporary;
@@ -298,6 +480,7 @@ std::vector<std::string> RunLayeredConfigTests(const std::filesystem::path&)
 		TestPersistence();
 		TestCustomAndNormalization();
 		TestLegacyMigration();
+		TestPortableConfig();
 		TestPresetAndSections();
 	}
 	catch (const std::exception& error) { Failures.push_back(std::string("Layered config exception: ") + error.what()); }

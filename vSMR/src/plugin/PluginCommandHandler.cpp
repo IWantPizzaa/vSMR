@@ -116,7 +116,7 @@ bool VsmrPluginCommandHandler::Handle(
 				detail += Logger::mode_name(Logger::get_mode());
 				detail += ")";
 			}
-			detail += " at " + Logger::DLL_PATH + "\\vsmr.log";
+			detail += " at " + Logger::DLL_PATH + "\\Logs\\vsmr.log";
 			plugin.DisplayUserMessage(
 				"vSMR", "Log", detail.c_str(),
 				true, true, false, true, false);

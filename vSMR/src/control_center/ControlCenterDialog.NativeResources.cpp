@@ -20,6 +20,35 @@ using namespace VsmrControlCenterDialogInternal;
 
 namespace VsmrControlCenterDialogInternal
 {
+	bool ChooseTransferPath(HWND owner, const std::string& action, std::string& path, std::string& error)
+	{
+		const bool input = action == "config.import";
+		const bool diagnostic = action == "diagnostics.export";
+		std::vector<wchar_t> buffer(32768, L'\0');
+		if (!input) wcscpy_s(buffer.data(), buffer.size(), diagnostic ? L"vsmr_diagnostics.json" : L"vsmr_settings.json");
+		OPENFILENAMEW dialog{};
+		dialog.lStructSize = sizeof(dialog);
+		dialog.hwndOwner = owner;
+		dialog.lpstrFilter = L"JSON (*.json)\0*.json\0";
+		dialog.lpstrTitle = input ? L"Import vSMR settings" : diagnostic ? L"Export vSMR diagnostics" : L"Export vSMR settings";
+		dialog.lpstrFile = buffer.data();
+		dialog.nMaxFile = static_cast<DWORD>(buffer.size());
+		dialog.lpstrDefExt = L"json";
+		dialog.Flags = OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
+			(input ? OFN_FILEMUSTEXIST : OFN_OVERWRITEPROMPT);
+		if (!(input ? ::GetOpenFileNameW(&dialog) : ::GetSaveFileNameW(&dialog)))
+		{
+			if (::CommDlgExtendedError()) error = "Could not open the Windows file picker.";
+			return false;
+		}
+		const std::filesystem::path selected(buffer.data());
+		if (!selected.is_absolute() || _wcsicmp(selected.extension().c_str(), L".json") ||
+			selected.filename().wstring().find(L':') != std::wstring::npos)
+		{ error = "Choose a JSON file."; return false; }
+		path = selected.u8string();
+		return true;
+	}
+
 	bool ReadTextFile(
 		const std::filesystem::path& path,
 		std::string& text,

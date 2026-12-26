@@ -12,21 +12,20 @@ namespace vsmr::updater
 {
 	using namespace internal;
 
-	fs::path GetUpdaterStorageDirectory() noexcept
+	fs::path GetUpdaterStorageDirectory(const fs::path& installRoot) noexcept
 	{
 		try
 		{
-			// Durable config, state, staging, and health journals must have one
-			// deterministic identity. Never switch an existing LocalAppData journal
-			// to Temp merely because LocalAppData is temporarily read-only: doing so
-			// could hide an unresolved transaction. Write failures are handled by the
-			// caller; Temp is reserved for the stable cross-process session lease.
-			return LocalAppDataUpdaterCandidate();
+			if (!installRoot.is_absolute()) return {};
+			// Only the ZIP-era rollback protocol references AppData paths.
+			// An unfinished transaction must be recovered in its original
+			// location before switching this installation to portable storage.
+			const fs::path legacy = VsmrPortable::LegacyAppRoot() / L"Updater";
+			if (legacy.is_absolute() && IsRegularFile(HealthMarkerPath(legacy, installRoot)))
+				return legacy;
+			return VsmrPortable::UpdaterCache(installRoot);
 		}
-		catch (...)
-		{
-		}
-		return {};
+		catch (...) { return {}; }
 	}
 
 	fs::path GetInstallationSessionLockPath(const fs::path& installRoot) noexcept
@@ -64,7 +63,7 @@ namespace vsmr::updater
 			// Finish an interrupted old-format transaction before switching to the
 			// per-file protocol. The archive updater is recovery-only from now on.
 			const auto storage = normalized.testStorageDirectory.empty()
-				? GetUpdaterStorageDirectory() : normalized.testStorageDirectory;
+				? GetUpdaterStorageDirectory(normalized.installRoot) : normalized.testStorageDirectory;
 			if (IsRegularFile(HealthMarkerPath(storage, normalized.installRoot)))
 			{
 				normalized.legacyRecoveryOnly = true;
@@ -81,7 +80,7 @@ namespace vsmr::updater
 				if (optionsNormalized)
 				{
 					result.updaterStoragePath = normalized.testStorageDirectory.empty()
-						? GetUpdaterStorageDirectory() : normalized.testStorageDirectory;
+						? GetUpdaterStorageDirectory(normalized.installRoot) : normalized.testStorageDirectory;
 					transactionPending = files::HasTransaction(normalized.installRoot) ||
 						(!result.updaterStoragePath.empty() && IsRegularFile(
 						HealthMarkerPath(result.updaterStoragePath, normalized.installRoot)));
@@ -110,7 +109,7 @@ namespace vsmr::updater
 				if (optionsNormalized)
 				{
 					result.updaterStoragePath = normalized.testStorageDirectory.empty()
-						? GetUpdaterStorageDirectory() : normalized.testStorageDirectory;
+						? GetUpdaterStorageDirectory(normalized.installRoot) : normalized.testStorageDirectory;
 					transactionPending = files::HasTransaction(normalized.installRoot) ||
 						(!result.updaterStoragePath.empty() && IsRegularFile(
 						HealthMarkerPath(result.updaterStoragePath, normalized.installRoot)));
@@ -213,7 +212,7 @@ namespace vsmr::updater
 			if (!update.updateActivated || update.healthMarkerPath.empty())
 				return true;
 			const fs::path storage = update.updaterStoragePath.empty()
-				? GetUpdaterStorageDirectory() : update.updaterStoragePath;
+				? GetUpdaterStorageDirectory(update.installationRoot) : update.updaterStoragePath;
 			if (storage.empty() || !IsPathBelow(update.healthMarkerPath, storage / L"health"))
 				return false;
 			OwnedMutex markerMutex = AcquireHealthMarkerMutex(update.healthMarkerPath);

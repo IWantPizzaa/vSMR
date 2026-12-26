@@ -184,6 +184,7 @@
     <ClCompile Include="src\control_center\ControlCenterBridge.Persistence.cpp" />
     <ClCompile Include="src\control_center\ControlCenterBridge.Resources.cpp" />
     <ClCompile Include="src\control_center\ControlCenterBridge.Routing.cpp" />
+    <ClCompile Include="src\control_center\ControlCenterBridge.Transfer.cpp" />
     <ClCompile Include="src\control_center\ControlCenterBridge.Serialization.cpp" />
     <ClCompile Include="src\control_center\ControlCenterBridge.State.cpp" />
     <ClCompile Include="src\control_center\ControlCenterMessageProtocol.cpp" />
@@ -294,6 +295,13 @@
     <ClInclude Include="src\aircraft\StandArrival.hpp" />
     <ClInclude Include="src\aviso\StandHighlight.hpp" />
     <ClInclude Include="src\aviso\AvisoPaletteGeometry.hpp" />
+    <ClInclude Include="src\aviso\AvisoPreferenceSync.hpp" />
+    <ClInclude Include="src\config\ConfigHistory.hpp" />
+    <ClInclude Include="src\shared\LegacyBackups.hpp" />
+    <ClInclude Include="src\shared\PortableAssets.hpp" />
+    <ClInclude Include="src\shared\PortableConfig.hpp" />
+    <ClInclude Include="src\shared\PortableRuntimeStorage.hpp" />
+    <ClInclude Include="src\shared\UpdaterConfigSchema.hpp" />
     <ClInclude Include="src\aircraft\HoldingPoint.hpp" />
     <ClInclude Include="src\aircraft\Language.hpp" />
     <ClInclude Include="src\aircraft\Released.hpp" />
@@ -323,6 +331,9 @@
     <ClInclude Include="src\aviso\AvisoRunwayVisibility.hpp" />
     <ClInclude Include="src\config\RuntimeConfig.Internal.hpp" />
     <ClInclude Include="src\control_center\ControlCenterBridge.hpp" />
+    <ClInclude Include="src\control_center\ControlCenterPreview.hpp" />
+    <ClInclude Include="src\control_center\ControlCenterSources.hpp" />
+    <ClInclude Include="src\config\SettingsTransfer.hpp" />
     <ClInclude Include="src\control_center\ControlCenterBridge.Internal.hpp" />
     <ClInclude Include="src\control_center\ControlCenterMessageProtocol.hpp" />
     <ClInclude Include="src\control_center\ControlCenterPerformance.hpp" />
@@ -543,7 +554,7 @@
       <_VsmrWebUiAsset Include="$(MSBuildProjectDirectory)\src\control_center\web\app-bundle.js" />
       <_VsmrDefaultProfile Include="$(MSBuildProjectDirectory)\data\profile_templates.json" />
       <_VsmrRuntimeData Include="$(MSBuildProjectDirectory)\data\**\*.*"
-        Exclude="@(VsmrRenamedData);$(MSBuildProjectDirectory)\data\AVISO\ALL_FR_*.geojson;$(MSBuildProjectDirectory)\data\AVISO\_LFXX.geojson;$(MSBuildProjectDirectory)\data\AVISO\version.txt" />
+        Exclude="@(VsmrRenamedData);$(MSBuildProjectDirectory)\data\config.json;$(MSBuildProjectDirectory)\data\profile_templates.json;$(MSBuildProjectDirectory)\data\runway_group_visibility.json;$(MSBuildProjectDirectory)\data\AVISO\ALL_FR_*.geojson;$(MSBuildProjectDirectory)\data\AVISO\_LFXX.geojson;$(MSBuildProjectDirectory)\data\AVISO\version.txt" />
 	  <_VsmrLegacyFlatAviso Include="$(VsmrDistributionDirectory)AVISO_*.geojson" />
       <_VsmrProjectLicense Include="$(MSBuildProjectDirectory)\..\LICENSE" />
       <_VsmrRapidJsonLicense Include="$(MSBuildProjectDirectory)\..\lib\include\rapidjson\license.txt" />

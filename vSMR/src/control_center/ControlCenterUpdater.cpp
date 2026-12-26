@@ -1,7 +1,9 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "shared/JsonDocument.hpp"
+#include "shared/PortableRuntimeStorage.hpp"
+#include "bootstrap/RuntimeContext.hpp"
 #include "control_center/ControlCenterUpdater.hpp"
-#include "control_center/UpdaterConfigSchema.hpp"
+#include "shared/UpdaterConfigSchema.hpp"
 
 #include "crash/CrashReportSupport.hpp"
 #include "plugin/PluginMetadata.hpp"
@@ -69,46 +71,9 @@ namespace
 		return std::string(buffer.GetString(), buffer.GetSize());
 	}
 
-	std::filesystem::path EnvironmentDirectory(const wchar_t* variable)
-	{
-		if (variable == nullptr || variable[0] == L'\0')
-			return {};
-		std::vector<wchar_t> buffer(512U);
-		for (;;)
-		{
-			const DWORD required = ::GetEnvironmentVariableW(
-				variable,
-				buffer.data(),
-				static_cast<DWORD>(buffer.size()));
-			if (required == 0 || required > 32768U)
-				return {};
-			if (required < buffer.size())
-				return std::filesystem::path(buffer.data());
-			buffer.resize(static_cast<std::size_t>(required) + 1U);
-		}
-	}
-
 	std::filesystem::path UpdaterDirectory()
 	{
-		PWSTR knownFolder = nullptr;
-		if (SUCCEEDED(::SHGetKnownFolderPath(
-			FOLDERID_LocalAppData,
-			KF_FLAG_CREATE,
-			nullptr,
-			&knownFolder)) && knownFolder != nullptr)
-		{
-			const std::filesystem::path result =
-				std::filesystem::path(knownFolder) / L"vSMR" / L"Updater";
-			::CoTaskMemFree(knownFolder);
-			return result;
-		}
-		if (knownFolder != nullptr)
-			::CoTaskMemFree(knownFolder);
-
-		const std::filesystem::path fallback = EnvironmentDirectory(L"LOCALAPPDATA");
-		return fallback.empty()
-			? std::filesystem::path{}
-			: fallback / L"vSMR" / L"Updater";
+		return VsmrPortable::UpdaterCache(VsmrRuntimeContext::InstallRoot());
 	}
 
 	std::string InstalledVersion()
@@ -286,12 +251,13 @@ namespace
 		{
 			BuildDefaultUpdaterConfig(config);
 			writable = false;
-			error = "LOCALAPPDATA is unavailable; updater settings cannot be stored.";
+			error = "The installation directory is unavailable; updater settings cannot be stored.";
 			return false;
 		}
 
 		bool exists = false;
-		if (!ReadUpdaterJson(directory / L"config.json", config, exists, error))
+		const auto path = VsmrPortable::UpdaterSettings(VsmrRuntimeContext::InstallRoot(), VsmrPortable::LegacyAppRoot());
+		if (!ReadUpdaterJson(path, config, exists, error))
 		{
 			BuildDefaultUpdaterConfig(config);
 			writable = false;
@@ -307,7 +273,7 @@ namespace
 		{
 			BuildDefaultUpdaterConfig(config);
 			writable = false;
-			error = "The updater configuration uses an unsupported schema version.";
+			error = "Invalid updater settings or unsupported version. Automatic updates are paused. Check UserData/updater.json.";
 			return false;
 		}
 
@@ -385,15 +351,9 @@ void VsmrControlCenterUpdater::BuildStatePayload(
 		updaterState.AddMember("restart_required", false, stateAllocator);
 		AddString(updaterState, "release_url", "", stateAllocator);
 	}
-	else if (!updaterState.HasMember("installed_version") ||
-		!updaterState["installed_version"].IsString())
-	{
-		AddString(
-			updaterState,
-			"installed_version",
-			InstalledVersion(),
-			updaterState.GetAllocator());
-	}
+	// Cached updater state may predate a manual installation or belong to the
+	// outgoing process while the offline helper is waiting for EuroScope.
+	SetStringMember(updaterState, "installed_version", InstalledVersion(), updaterState.GetAllocator());
 
 	payload.SetObject();
 	payload.AddMember("schemaVersion", 1, allocator);
@@ -486,7 +446,8 @@ bool VsmrControlCenterUpdater::ApplySettings(
 		SetStringMember(config, "skipped_version", skipped, config.GetAllocator());
 	}
 
-	return WriteUpdaterJsonAtomically(UpdaterDirectory() / L"config.json", config, error);
+	return WriteUpdaterJsonAtomically(
+		VsmrRuntimeContext::InstallRoot() / L"UserData" / L"updater.json", config, error);
 }
 
 bool VsmrControlCenterUpdater::QueueAction(
@@ -523,7 +484,7 @@ bool VsmrControlCenterUpdater::QueueAction(
 	const std::filesystem::path directory = UpdaterDirectory();
 	if (directory.empty())
 	{
-		error = "LOCALAPPDATA is unavailable; the updater request cannot be queued.";
+		error = "The installation directory is unavailable; the updater request cannot be queued.";
 		return false;
 	}
 	return WriteUpdaterJsonAtomically(directory / L"action.json", request, error);

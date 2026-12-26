@@ -1,4 +1,5 @@
 #include "updater/UpdaterCore.hpp"
+#include "shared/PortableConfig.hpp"
 #include "shared/JsonDocument.hpp"
 #include "updater/UpdaterCore.Internal.hpp"
 #include "updater/UpdaterReleaseModel.hpp"
@@ -367,7 +368,7 @@ finally { $zip.Dispose() }
 		fs::path& rollbackBackup)
 	{
 		std::string json;
-		if (!ReadText(dataRoot / L"INSTALLATION.json", json, 128 * 1024))
+		if (!ReadText(VsmrPortableConfig::Technical(dataRoot, L"installation.json", L"INSTALLATION.json"), json, 128 * 1024))
 			return false;
 		rapidjson::Document document;
 		VsmrJson::ParseDocument(document, json);
@@ -417,7 +418,7 @@ finally { $zip.Dispose() }
 	bool ReadReleaseVersion(const fs::path& dataRoot, std::string& version)
 	{
 		std::string json;
-		if (!ReadText(dataRoot / L"RELEASE-METADATA.json", json, 128 * 1024))
+		if (!ReadText(VsmrPortableConfig::Technical(dataRoot, L"release_metadata.json", L"RELEASE-METADATA.json"), json, 128 * 1024))
 			return false;
 		rapidjson::Document document;
 		VsmrJson::ParseDocument(document, json);

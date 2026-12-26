@@ -2,7 +2,8 @@
 
 [CmdletBinding()]
 param(
-    [string]$RepositoryRoot = ""
+    [string]$RepositoryRoot = "",
+    [switch]$BrowserOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,6 +47,7 @@ if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
 }
 $RepositoryRoot = [System.IO.Path]::GetFullPath($RepositoryRoot)
 
+if (-not $BrowserOnly) {
 & (Join-Path $RepositoryRoot "vSMR\tools\verify_release_inputs.ps1") -RepositoryRoot $RepositoryRoot
 & (Join-Path $PSScriptRoot "test_release_inputs.ps1") -RepositoryRoot $RepositoryRoot
 & (Join-Path $RepositoryRoot "vSMR\tools\build_config_defaults.ps1") -RepositoryRoot $RepositoryRoot -Check
@@ -81,6 +83,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "Native regression tests failed with exit code $LASTEXITCODE."
 }
 
+}
+
 $edgeCandidates = @(
     (Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"),
     (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe")
@@ -102,11 +106,17 @@ try {
     foreach ($asset in @("index.html", "styles.css", "data.js", "app-bundle.js", "app-aviso-editor.js")) {
         Copy-Item -LiteralPath (Join-Path $webRoot $asset) -Destination $testRoot
     }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "control-center-browser-tests.js") -Destination $testRoot
+    $testModules = @('history', 'preview', 'sources', 'browser')
+    foreach ($moduleName in $testModules) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "control-center-$moduleName-tests.js") -Destination $testRoot
+    }
 
     $indexPath = Join-Path $testRoot "index.html"
     $index = [System.IO.File]::ReadAllText($indexPath)
-    $testScript = '<script src="app-aviso-editor.js"></script><script src="control-center-browser-tests.js"></script>'
+    $testScript = '<script src="app-aviso-editor.js"></script>'
+    foreach ($moduleName in $testModules) {
+        $testScript += '<script src="control-center-' + $moduleName + '-tests.js"></script>'
+    }
     $index = $index.Replace("</body>", "$testScript`n</body>")
     [System.IO.File]::WriteAllText($indexPath, $index, [System.Text.UTF8Encoding]::new($false))
 

@@ -14,7 +14,7 @@ param(
     [string]$ReuseLoaderFromFeedDirectory = '',
     [string]$VerifiedPackageDirectory = '',
     [ValidatePattern('^(|[0-9a-fA-F]{40})$')][string]$ContentCommit = '',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$MinimumLoaderVersion = '1.3.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$MinimumLoaderVersion = '1.4.0',
     [ValidateSet('auto', 'stable', 'beta')][string]$Channel = 'auto',
     [switch]$ValidationOnly,
     [switch]$SkipBuild
@@ -87,6 +87,7 @@ if ($Phase -eq 'Prepare') {
     $loaderMetadata = Get-Content -LiteralPath (Join-Path $RepositoryRoot 'vSMR/src/bootstrap/loader/LoaderVersion.hpp') -Raw
     if ($loaderMetadata -notmatch 'Value\[\]\s*=\s*"([^"]+)"') { throw 'Cannot read loader version.' }
     $loaderVersion = $Matches[1]
+    if ([version]$MinimumLoaderVersion -lt [version]'1.4.0') { throw 'Portable settings require loader 1.4.0 or later.' }
     if ([version]$MinimumLoaderVersion -gt [version]$loaderVersion) { throw 'Minimum loader cannot exceed the bundled loader version.' }
     $runtimeApi = Get-Content -LiteralPath (Join-Path $RepositoryRoot 'vSMR/src/bootstrap/RuntimeApi.hpp') -Raw
     if ($runtimeApi -notmatch 'AbiVersion\s*=\s*(\d+)U?\s*;') { throw 'Cannot read runtime ABI.' }
@@ -176,6 +177,9 @@ if ($Phase -eq 'Prepare') {
         Assert-RegularPath $asset.FullName
         $relative = $asset.FullName.Substring($sourceData.Length).TrimStart('\', '/').Replace('\', '/')
         if ($installedNames.ContainsKey($relative)) { $relative = $installedNames[$relative] }
+        # AVISO policy belongs to the full-package installer. A file update
+        # must not recreate its legacy flat path on every EuroScope launch.
+        if ($relative -eq 'AVISO-UPDATE-POLICY.json') { continue }
         # The visibility template is compiled into default.json. Like legacy
         # profiles, its editable standalone copy is not an updater-owned file.
         if ($relative -match '(?i)(^|/)(config\.json|vSMR_Profiles\.json|profile_templates\.json|runway_group_visibility\.json|UserData|UpdateBaselines|\.update|version\.json)(/|$)' -or

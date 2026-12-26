@@ -534,6 +534,7 @@ VsmrVsid::InterfaceState VsmrVsid::GetInterfaceState(const std::string& airport)
 		if (state.providerReady && paris != ParisStates.end()) state.paris = paris->second;
 		if (state.providerReady && NormalizeAirport(airport) == "LFPG")
 		{
+			state.lfpgTaxiPending = PendingTaxiMode.has_value() || AwaitingTaxiState.has_value();
 			state.lfpgTaxiCommandsAvailable = !state.genericConfigurationAvailable || HasPublishedLfpgTaxiAreas;
 			state.lastSubmittedLfpgTaxiMode = LastSubmittedLfpgTaxiMode;
 			state.liveLfpgTaxiAvailable = LiveLfpgTaxiAvailable;
@@ -569,6 +570,11 @@ bool VsmrVsid::SubmitCommand(
 	if (state.commandLineBusy)
 	{
 		error = "EuroScope is still processing another vSMR command.";
+		return false;
+	}
+	if (IsLfpgTaxiAction(action) && state.lfpgTaxiPending)
+	{
+		error = "Waiting for vSID to confirm the LFPG taxi areas.";
 		return false;
 	}
 	if (IsLfpgTaxiAction(action) && !state.lfpgTaxiCommandsAvailable)

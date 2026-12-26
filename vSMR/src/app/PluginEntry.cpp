@@ -4,6 +4,7 @@
 #include "app/PluginEntry.hpp"
 #include "bootstrap/RuntimeApi.hpp"
 #include "bootstrap/RuntimeContext.hpp"
+#include "shared/PortableRuntimeStorage.hpp"
 #include "crash/CrashReporter.hpp"
 #include "crash/CrashRuntime.hpp"
 
@@ -93,6 +94,8 @@ extern "C" bool __declspec(dllexport) VsmrRuntimeCreate(
 		return true;
 	}
 
+	VsmrPortable::PreparePreferences(VsmrRuntimeContext::InstallRoot());
+	VsmrPortable::PruneLogs(VsmrRuntimeContext::InstallRoot());
 	const bool crashReporterInstalled = VsmrCrashReporter::Install(
 		VsmrPluginVersion,
 		VsmrRuntimeContext::InstallRoot().c_str());

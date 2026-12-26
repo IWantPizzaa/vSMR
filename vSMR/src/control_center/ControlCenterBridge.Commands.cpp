@@ -342,7 +342,7 @@ bool VsmrControlCenterBridgeImpl::HandleSettings(
 		rapidjson::Document incoming;
 		if (defaultPath.empty() || !sourceDefaults.LoadFromFile(defaultPath, error) ||
 			!VsmrAvisoOverrides::BuildAppearanceChanges(requested, sourceDefaults.GetDocument(), incoming, error)) return false;
-		CConfig canonical((std::filesystem::u8path(Owner->DataPath) / "config.json").u8string(), "");
+		CConfig canonical((dataRoot / "default.json").u8string(), "");
 		if (!canonical.isLayeredConfig() || !canonical.isConfigHealthy())
 		{ error = "Canonical configuration is unavailable; no global changes were made."; return false; }
 		if (Owner->CurrentConfig->isLayeredConfig() && canonical.getConfigRevision() != ReadString(*payload, "configRevision"))
@@ -357,6 +357,16 @@ bool VsmrControlCenterBridgeImpl::HandleSettings(
 		VsmrLayeredConfig::Put(appearance, "generation", revision, appearance.GetAllocator());
 		if (!VsmrAvisoOverrides::ValidateAppearance(appearance, error)) return false;
 		VsmrLayeredConfig::Put(sections, "aviso_display_defaults", appearance, sections.GetAllocator());
+		// A single transaction covers closed airports too. Later individual
+		// choices are stored again under airports without replicating this default.
+		if (const auto* saved = canonical.getUserConfigSection("airports"))
+		{
+			if (!saved->IsObject()) { error = "Invalid airport preferences."; return false; }
+			rapidjson::Value choices(*saved, sections.GetAllocator());
+			VsmrAvisoOverrides::ClearAirportPalettes(choices);
+			if (choices.ObjectEmpty()) choices.SetNull();
+			VsmrLayeredConfig::Put(sections, "airports", choices, sections.GetAllocator());
+		}
 		if (payload->HasMember("replaceLocalAppearance") && (*payload)["replaceLocalAppearance"].IsBool() && (*payload)["replaceLocalAppearance"].GetBool())
 		{
 			rapidjson::Value airports(rapidjson::kObjectType);
@@ -379,7 +389,7 @@ bool VsmrControlCenterBridgeImpl::HandleSettings(
 		{
 			if (!radar || radar->IsShutdownRequested() || radar->DataPath != Owner->DataPath) continue;
 			if (radar->CurrentConfig && radar->CurrentConfig->isLayeredConfig()) radar->CurrentConfig->reload();
-			if (!radar->SetAvisoColorPalette(palette, true)) radar->SetAvisoColorPalette("light", true);
+			radar->ApplyGlobalAvisoPalette(palette);
 			radar->RequestRefresh();
 		}
 		return true;

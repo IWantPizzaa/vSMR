@@ -725,11 +725,15 @@ void CSMRRadar::SaveInsetStateToAsrForAirport(const std::string& airport)
 	};
 
 	save("Version", "Airport-specific inset state version", "3");
+	const auto sourceMode = AvisoGeoJsonSourceModes.find(normalizedAirport);
+	save("AvisoSourceMode", "Airport AVISO source selection",
+		sourceMode == AvisoGeoJsonSourceModes.end() ? std::string() : sourceMode->second);
 	const auto avisoPath = AvisoGeoJsonOverridePaths.find(normalizedAirport);
 	save(
 		"AvisoFile",
 		"Airport-specific AVISO source file",
-		avisoPath != AvisoGeoJsonOverridePaths.end() ? avisoPath->second : std::string());
+		avisoPath != AvisoGeoJsonOverridePaths.end()
+			? VsmrPortableAssets::StoredUserPath(fs::u8path(DataPath), avisoPath->second) : std::string());
 	for (const int id : { 1 })
 	{
 		const auto windowIt = appWindows.find(id);
@@ -821,11 +825,19 @@ bool CSMRRadar::LoadInsetStateFromAsrForAirport(const std::string& airport, bool
 	// An AVISO source selected earlier in this EuroScope session is
 	// authoritative for later-created radar screens. Their independently saved
 	// ASR values must not split the same airport across different source files.
-	std::string sessionAvisoPath;
+	std::string sessionAvisoPath, sessionSourceMode;
 	for (CSMRRadar* radar : RadarScreensOpened)
 	{
 		if (radar == nullptr || radar == this)
 			continue;
+		const auto sourceMode = radar->AvisoGeoJsonSourceModes.find(normalizedAirport);
+		if (sourceMode != radar->AvisoGeoJsonSourceModes.end())
+		{
+			sessionSourceMode = sourceMode->second;
+			const auto file = radar->AvisoGeoJsonOverridePaths.find(normalizedAirport);
+			if (file != radar->AvisoGeoJsonOverridePaths.end()) sessionAvisoPath = file->second;
+			break;
+		}
 		const auto selectedPath = radar->AvisoGeoJsonOverridePaths.find(normalizedAirport);
 		if (selectedPath == radar->AvisoGeoJsonOverridePaths.end() || selectedPath->second.empty())
 			continue;
@@ -839,12 +851,17 @@ bool CSMRRadar::LoadInsetStateFromAsrForAirport(const std::string& airport, bool
 			sessionAvisoPath = selectedPath->second;
 		break;
 	}
-	const bool hasSessionAvisoPath = !sessionAvisoPath.empty();
+	const bool hasSessionAvisoPath = !sessionAvisoPath.empty() || !sessionSourceMode.empty();
 	auto adoptSessionAvisoPath = [&]()
 	{
 		if (!hasSessionAvisoPath)
 			return;
-		AvisoGeoJsonOverridePaths[normalizedAirport] = sessionAvisoPath;
+		if (sessionSourceMode.empty()) AvisoGeoJsonSourceModes.erase(normalizedAirport);
+		else AvisoGeoJsonSourceModes[normalizedAirport] = sessionSourceMode;
+		SaveDataToAsr((scopedPrefix + "AvisoSourceMode").c_str(),
+			"Airport AVISO source selection", sessionSourceMode.c_str());
+		if (sessionAvisoPath.empty()) AvisoGeoJsonOverridePaths.erase(normalizedAirport);
+		else AvisoGeoJsonOverridePaths[normalizedAirport] = sessionAvisoPath;
 		AvisoGeoJsonResolvedAirport.clear();
 		AvisoGeoJsonResolvedDllPath.clear();
 		AvisoGeoJsonResolvedPath.clear();
@@ -853,7 +870,7 @@ bool CSMRRadar::LoadInsetStateFromAsrForAirport(const std::string& airport, bool
 		SaveDataToAsr(
 			key.c_str(),
 			"Airport-specific AVISO source file",
-			sessionAvisoPath.c_str());
+			VsmrPortableAssets::StoredUserPath(fs::u8path(DataPath), sessionAvisoPath).c_str());
 	};
 
 	auto readWithPrefix = [&](const std::string& prefix, const std::string& suffix) -> const char*
@@ -866,7 +883,7 @@ bool CSMRRadar::LoadInsetStateFromAsrForAirport(const std::string& airport, bool
 	bool hasScopedState = readWithPrefix(scopedPrefix, "Version") != nullptr;
 	if (!hasScopedState)
 	{
-		for (const char* probe : { "AvisoFile", "SRW1Display", "AVISO1Display", "WEATHER1Display", "TIMER1Display", "SRW1TopLeftX", "AVISO1TopLeftX", "WEATHER1TopLeftX", "TIMER1TopLeftX" })
+		for (const char* probe : { "AvisoSourceMode", "AvisoFile", "SRW1Display", "AVISO1Display", "WEATHER1Display", "TIMER1Display", "SRW1TopLeftX", "AVISO1TopLeftX", "WEATHER1TopLeftX", "TIMER1TopLeftX" })
 		{
 			if (readWithPrefix(scopedPrefix, probe) != nullptr)
 			{
@@ -881,7 +898,7 @@ bool CSMRRadar::LoadInsetStateFromAsrForAirport(const std::string& airport, bool
 		readPrefix = scopedPrefix;
 	else if (allowLegacyFallback)
 	{
-		for (const char* probe : { "AvisoFile", "SRW1Display", "AVISO1Display", "WEATHER1Display", "TIMER1Display", "SRW1TopLeftX", "AVISO1TopLeftX", "WEATHER1TopLeftX", "TIMER1TopLeftX" })
+		for (const char* probe : { "AvisoSourceMode", "AvisoFile", "SRW1Display", "AVISO1Display", "WEATHER1Display", "TIMER1Display", "SRW1TopLeftX", "AVISO1TopLeftX", "WEATHER1TopLeftX", "TIMER1TopLeftX" })
 		{
 			if (GetDataFromAsr(probe) != nullptr)
 			{
@@ -1011,24 +1028,38 @@ bool CSMRRadar::LoadInsetStateFromAsrForAirport(const std::string& airport, bool
 	{
 		adoptSessionAvisoPath();
 	}
-	else if (const char* selectedAvisoPath = read("AvisoFile"))
+	else
 	{
-		std::filesystem::path sourcePath;
-		if (selectedAvisoPath[0] != '\0' &&
-			VsmrWindowsPath::TryResolveExistingFile(selectedAvisoPath, sourcePath))
+		const auto* savedMode = read("AvisoSourceMode");
+		const std::string mode = savedMode ? savedMode : "";
+		if (mode == "auto" || mode == "bundled") AvisoGeoJsonSourceModes[normalizedAirport] = mode;
+		else AvisoGeoJsonSourceModes.erase(normalizedAirport);
+		if (const auto* selected = read("AvisoFile"))
 		{
-			AvisoGeoJsonOverridePaths[normalizedAirport] =
-				sourcePath.u8string();
-		}
-		else
-		{
-			AvisoGeoJsonOverridePaths.erase(normalizedAirport);
-			GetPlugIn()->DisplayUserMessage(
-				"vSMR",
-				"AVISO source",
-				("The saved AVISO source for " + normalizedAirport +
-					" is unavailable. vSMR will use the packaged airport AVISO when available.").c_str(),
-				true, true, false, false, false);
+			fs::path sourcePath;
+			if (!*selected) AvisoGeoJsonOverridePaths.erase(normalizedAirport);
+			else if (VsmrWindowsPath::TryResolveExistingFile(selected, sourcePath, fs::u8path(DataPath)))
+				AvisoGeoJsonOverridePaths[normalizedAirport] = sourcePath.u8string();
+			else
+			{
+				// Retain the selected personal file when a removable drive or
+				// synced folder is temporarily offline. Never rewrite its ASR
+				// entry with an official path during a subsequent save.
+				AvisoGeoJsonOverridePaths.erase(normalizedAirport);
+				if (VsmrWindowsPath::TryDecode(selected, CP_UTF8, MB_ERR_INVALID_CHARS, sourcePath) ||
+					VsmrWindowsPath::TryDecode(selected, CP_ACP, 0, sourcePath))
+				{
+					sourcePath = sourcePath.lexically_normal();
+					if (VsmrPortableAssets::IsRelativeSelection(sourcePath))
+						sourcePath = VsmrPortableAssets::PluginRoot(fs::u8path(DataPath)) / sourcePath;
+					if (sourcePath.is_absolute()) AvisoGeoJsonOverridePaths[normalizedAirport] = sourcePath.u8string();
+				}
+				if (mode.empty() && GetPlugIn())
+					GetPlugIn()->DisplayUserMessage("vSMR", "AVISO source",
+						("The saved AVISO source for " + normalizedAirport +
+							" is unavailable. Check Settings > AVISO sources.").c_str(),
+						true, true, false, false, false);
+			}
 		}
 	}
 
@@ -1166,6 +1197,36 @@ bool CSMRRadar::LoadInsetStateFromAsrForAirport(const std::string& airport, bool
 	return true;
 }
 
+void CSMRRadar::RestoreAirportPalette(bool includeLegacy)
+{
+	const auto airport = getActiveAirport();
+	const auto global = GetGlobalAvisoPalette();
+	AvisoAppliedPaletteGeneration = global.second;
+	const std::string key = "AvisoColorPalette." + airport;
+	std::string selected = ActiveAirportChosen && CurrentConfig ?
+		CurrentConfig->airportChoice(airport, "palette") : "";
+	// The global generation is set only by Apply to all. It supersedes
+	// pre-existing ASR choices, including ASRs which were closed at that time.
+	if (selected.empty() && global.second.empty())
+	{
+		const auto remembered = AvisoPaletteByAirport.find(airport);
+		if (!includeLegacy && remembered != AvisoPaletteByAirport.end()) selected = remembered->second;
+		if (selected.empty())
+			if (const char* scoped = GetDataFromAsr(key.c_str())) selected = scoped;
+		if (selected.empty() && includeLegacy)
+			if (const char* legacy = GetDataFromAsr("AvisoColorPalette")) selected = legacy;
+	}
+	if (selected.empty() && ActiveAirportChosen && GetPlugIn())
+	{
+		const char* value = GetPlugIn()->GetDataFromSettings(("AvisoPaletteGeneration." + airport).c_str());
+		if (global.second.empty() || (value && global.second == value))
+			if (const char* shared = GetPlugIn()->GetDataFromSettings(key.c_str())) selected = shared;
+	}
+	if (!SetAvisoColorPalette(VsmrAvisoPalettePreference::InitialPalette(selected.c_str(), global.first), false))
+		if (!SetAvisoColorPalette(global.first, false)) SetAvisoColorPalette("light", false);
+	AvisoPaletteByAirport[airport] = AvisoPreferredColorPalette;
+}
+
 std::string CSMRRadar::setActiveAirport(
 	std::string value,
 	bool switchInsetContext,
@@ -1203,20 +1264,21 @@ std::string CSMRRadar::setActiveAirport(
 	VsmrRadar::RememberAirport(RecentAirports, ActiveAirport);
 	VsmrRadar::RememberAirport(RecentAirports, airport);
 	ActiveAirport = airport;
-	const std::string airportDefaultPalette = GetGlobalAvisoPalette().first;
-	const auto remembered = AvisoPaletteByAirport.find(airport);
-	const std::string airportKey = "AvisoColorPalette." + airport;
-	const char* savedAirportPalette = remembered == AvisoPaletteByAirport.end()
-		? GetDataFromAsr(airportKey.c_str()) : nullptr;
-	const std::string selectedPalette = VsmrAvisoPalettePreference::ForAirport(
-		remembered != AvisoPaletteByAirport.end() ? remembered->second : "",
-		savedAirportPalette, airportDefaultPalette);
-	if (!SetAvisoColorPalette(selectedPalette, false))
-		SetAvisoColorPalette(airportDefaultPalette.empty() ? "light" : airportDefaultPalette, false);
-	EnsureAvisoColorPaletteAvailable(false);
-	if (switchInsetContext)
-		SaveDataToAsr("AvisoColorPalette", "Active airport AVISO color palette",
-			AvisoPreferredColorPalette.c_str());
+	// A shared file can serve several airports with distinct group choices.
+	AvisoGeoJsonLoadAttempted = false;
+	if (switchInsetContext && CurrentConfig)
+	{
+		const char* scoped = GetDataFromAsr(("ActiveProfile." + airport).c_str());
+		std::string profile = CurrentConfig->airportChoice(airport, "profile");
+		if (profile.empty() && scoped) profile = scoped;
+		const auto profiles = CurrentConfig->getAllProfiles();
+		if (!profile.empty() && std::any_of(profiles.begin(), profiles.end(),
+			[&](const std::string& name) { return _stricmp(name.c_str(), profile.c_str()) == 0; }))
+		{
+			LoadProfile(profile, true, false);
+			SaveActiveProfileToAsr();
+		}
+	}
 	MarkPerformanceRefreshReason(
 		VsmrPerformance::FrameRefreshReason::AirportUpdate);
 	PublishCrashRadarState("main");
@@ -1238,7 +1300,8 @@ std::string CSMRRadar::setActiveAirport(
 		// The airport-specific AVISO file is restored by LoadInsetStateFromAsr.
 		// Resolve the remembered palette against that source, not the previous
 		// airport's source or an interim bundled fallback.
-		EnsureAvisoColorPaletteAvailable(false);
+		RestoreAirportPalette(false);
+		SaveDataToAsr("AvisoColorPalette", "Active airport AVISO color palette", AvisoPreferredColorPalette.c_str());
 		if (KeepAvisoWindowPlacement)
 		{
 			const auto aviso = appWindows.find(APPWINDOW_AVISO - APPWINDOW_BASE);
@@ -1317,7 +1380,7 @@ void CSMRRadar::OnAsrContentLoaded(bool Loaded)
 		SaveDataToAsr(
 			"ProfilesFile",
 			"Active vSMR profiles file",
-			ConfigPath.c_str());
+			VsmrPortableAssets::StoredUserPath(fs::u8path(DataPath), ConfigPath).c_str());
 	}
 
 	RestoreActiveProfileFromAsr();
@@ -1328,27 +1391,6 @@ void CSMRRadar::OnAsrContentLoaded(bool Loaded)
 
 	AvisoColorPalette = "light";
 	AvisoPreferredColorPalette = "light";
-	const auto globalPalette = GetGlobalAvisoPalette();
-	// The airport palette is an initial default. An ASR selection is the
-	// controller's choice and must survive later default-generation changes.
-	const std::string paletteKey = "AvisoColorPalette." + getActiveAirport();
-	const char* airportValue = GetDataFromAsr(paletteKey.c_str());
-	const std::string savedAirportPalette = airportValue != nullptr ? airportValue : "";
-	const char* legacyValue = GetDataFromAsr("AvisoColorPalette");
-	const std::string legacyPalette = legacyValue != nullptr ? legacyValue : "";
-	const std::string initialPalette = VsmrAvisoPalettePreference::InitialPalette(
-		!savedAirportPalette.empty() ? savedAirportPalette.c_str() : legacyPalette.c_str(), globalPalette.first);
-	if (!SetAvisoColorPalette(initialPalette, false))
-		if (!SetAvisoColorPalette(globalPalette.first, false))
-			SetAvisoColorPalette("light", false);
-	EnsureAvisoColorPaletteAvailable(false);
-	AvisoPaletteByAirport[getActiveAirport()] = AvisoPreferredColorPalette;
-	if (savedAirportPalette.empty() && !legacyPalette.empty())
-	{
-		SaveDataToAsr(paletteKey.c_str(), "AVISO color palette selected for this airport",
-			AvisoPreferredColorPalette.c_str());
-	}
-
 	UiUseDayColorTheme = false;
 	if ((p_value = GetDataFromAsr("UiColorTheme")) != NULL)
 		SetUiColorTheme(p_value, false);
@@ -1363,7 +1405,7 @@ void CSMRRadar::OnAsrContentLoaded(bool Loaded)
 	ResetAvisoPresetStateForActiveAirport(false);
 	if (!LoadInsetStateFromAsrForAirport(getActiveAirport(), true))
 		ApplyDefaultAvisoPresetIfConfigured();
-	EnsureAvisoColorPaletteAvailable(false);
+	RestoreAirportPalette(true);
 	InitialAvisoPlacementShared = false;
 	if (KeepAvisoWindowPlacement)
 	{
@@ -1415,7 +1457,8 @@ void CSMRRadar::OnAsrContentToBeSaved()
 	SaveDataToAsr("AirportSelected", "Airport explicitly selected in vSMR", ActiveAirportChosen ? "1" : "0");
 
 	SaveActiveProfileToAsr();
-	SaveDataToAsr("ProfilesFile", "Active vSMR profiles file", ConfigPath.c_str());
+	SaveDataToAsr("ProfilesFile", "Active vSMR profiles file",
+		VsmrPortableAssets::StoredUserPath(fs::u8path(DataPath), ConfigPath).c_str());
 
 	SaveDataToAsr("FontSize", "vSMR font size", std::to_string(currentFontSize).c_str());
 

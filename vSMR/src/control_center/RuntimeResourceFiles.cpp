@@ -1,6 +1,7 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "control_center/RuntimeResourceFiles.hpp"
 #include "shared/TextUtils.hpp"
+#include "shared/PortableAssets.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -59,7 +60,7 @@ namespace
 		std::filesystem::path targetDirectory;
 		if (kind == VsmrResourceFiles::Kind::Aviso)
 		{
-			targetDirectory = dataDirectory / "UserData" / "Maps";
+			targetDirectory = VsmrPortableAssets::UserDirectory(dataDirectory) / "Maps";
 			if (extension != ".geojson" && extension != ".json")
 				extension = ".geojson";
 			// The airport is runtime state, not a filename. Treat it as untrusted
@@ -73,7 +74,7 @@ namespace
 		}
 		else
 		{
-			targetDirectory = dataDirectory / "UserData" / "Profiles";
+			targetDirectory = VsmrPortableAssets::UserDirectory(dataDirectory) / "Profiles";
 			extension = ".json";
 			if (stem.empty())
 				stem = "vSMR_Profiles";

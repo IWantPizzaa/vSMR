@@ -1,11 +1,14 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "aviso/AvisoDocumentModel.hpp"
+#include "aviso/AvisoPreferenceSync.hpp"
 #include "aviso/AvisoFeatureMetadata.hpp"
 #include "aviso/AvisoRunwayVisibility.hpp"
 #include "aviso/AvisoSharedConfig.hpp"
 #include "aviso/AvisoPaletteGeometry.hpp"
 #include "insets/InsetWindow.hpp"
 #include "radar/RadarScreen.hpp"
+#include "radar/RadarScreen.Registry.hpp"
+#include "control_center/ControlCenterDialog.hpp"
 
 #include <cctype>
 #include <unordered_map>
@@ -22,19 +25,6 @@ namespace
 		return id == "wb-a380" || id == "wb-b748" || id == "wb-b744";
 	}
 
-	std::string CanonicalAvisoPalette(std::string palette)
-	{
-		std::transform(
-			palette.begin(),
-			palette.end(),
-			palette.begin(),
-			[](unsigned char value) { return static_cast<char>(std::tolower(value)); });
-		if (palette == "night")
-			return "dark";
-		if (palette == "day")
-			return "light";
-		return palette;
-	}
 }
 
 std::vector<CSMRRadar::AvisoGroup> CSMRRadar::GetAvisoGroups(bool includeOtherPalettes) const
@@ -47,10 +37,140 @@ std::vector<CSMRRadar::AvisoGroup> CSMRRadar::GetAvisoGroups(bool includeOtherPa
 	return groups;
 }
 
-void CSMRRadar::ClearAvisoGroupVisibilityChoices()
+void CSMRRadar::ReportUnsavedPreference(const char* setting, const std::string& reason)
 {
-	std::lock_guard<std::mutex> guard(AvisoGroupMutex);
-	RunwayVisibilityByAirport.erase(getActiveAirport());
+	const std::string message = std::string(setting) + " for " + getActiveAirport() +
+		" was applied to this view but could not be saved to your preferences. " + reason;
+	Logger::info(message);
+	if (auto* plugin = GetPlugIn())
+		plugin->DisplayUserMessage("vSMR", "Settings not saved", message.c_str(), true, true, false, false, false);
+}
+
+bool CSMRRadar::ReloadProxyConfig(bool reloadProfiles)
+{
+	if (!CurrentConfig || IsShutdownRequested()) return false;
+	const auto airport = getActiveAirport();
+	const auto beforePalette = CurrentConfig->airportChoice(airport, "palette");
+	const auto beforeProfile = CurrentConfig->airportChoice(airport, "profile");
+	const auto groups = GetAvisoGroups(true);
+	std::map<std::string, std::map<std::string, std::string>> previous;
+	if (reloadProfiles && CurrentConfig->isLayeredConfig())
+	{
+		for (const auto& [icao, memory] : RunwayVisibilityByAirport)
+			for (const auto& [id, value] : memory.savedVisibility)
+				previous[icao][id] = CurrentConfig->airportChoice(icao, "groups", id);
+		for (const auto& group : groups)
+			previous[airport][group.id] = CurrentConfig->airportChoice(airport, "groups", group.id);
+	}
+	if (reloadProfiles && !ReloadConfig(false)) return false;
+	if (!ActiveAirportChosen) return true;
+
+	std::vector<std::pair<std::string, bool>> changes;
+	for (const auto& [icao, choices] : previous)
+	{
+		auto& memory = RunwayVisibilityByAirport[icao];
+		for (const auto& [id, old] : choices)
+		{
+			const auto incoming = CurrentConfig->airportChoice(icao, "groups", id);
+			const auto action = VsmrAviso::MergeSavedGroup(memory, id, old, incoming);
+			if (icao != airport || action == VsmrAviso::GroupSync::Keep) continue;
+			if (action == VsmrAviso::GroupSync::ReloadDefault)
+				AvisoGeoJsonLoadAttempted = false;
+			else if (std::any_of(groups.begin(), groups.end(), [&](const auto& group) { return group.id == id; }))
+				changes.emplace_back(id, action == VsmrAviso::GroupSync::Show);
+		}
+	}
+	if (!changes.empty()) SetAvisoGroupVisibilities(changes, false);
+
+	const auto profile = CurrentConfig->airportChoice(airport, "profile");
+	if (!profile.empty() && profile != beforeProfile && UnsavedProfileAirport != airport)
+		LoadProfile(profile, false, false);
+	const auto global = GetGlobalAvisoPalette();
+	if (VsmrAviso::RefreshPalette(UnsavedPaletteAirport == airport, beforePalette,
+		CurrentConfig->airportChoice(airport, "palette"), AvisoAppliedPaletteGeneration, global.second))
+	{
+		AvisoPaletteByAirport.clear();
+		RestoreAirportPalette(true);
+	}
+	AvisoAppliedPaletteGeneration = global.second;
+	RequestRefresh();
+	if (VsmrControlCenterDialog) VsmrControlCenterDialog->SyncFromRadar("runtime");
+	return true;
+}
+
+void CSMRRadar::ResetAirportPreferenceCache()
+{
+	RunwayVisibilityByAirport.clear();
+	AvisoPaletteByAirport.clear();
+	UnsavedPaletteAirport.clear();
+	UnsavedProfileAirport.clear();
+	// Restore is explicit. Bypass the polling interval before reading the
+	// global palette and generation, even if the backup predates Apply to all.
+	GetAvisoOverridesRevision(true);
+	if (!CurrentConfig || !ActiveAirportChosen) return;
+	const auto airport = getActiveAirport();
+	const auto profile = CurrentConfig->airportChoice(airport, "profile");
+	if (!profile.empty())
+	{
+		LoadProfile(profile, false, false);
+		SaveActiveProfileToAsr();
+	}
+	const auto choice = CurrentConfig->airportChoice(airport, "palette");
+	const auto global = GetGlobalAvisoPalette();
+	AvisoAppliedPaletteGeneration = global.second;
+	const auto palette = choice.empty() ? global.first : choice;
+	if (!SetAvisoColorPalette(palette, false)) SetAvisoColorPalette("light", false);
+	AvisoGeoJsonLoadAttempted = false;
+}
+
+void CSMRRadar::SaveAvisoGroupChoices()
+{
+	const auto airport = getActiveAirport();
+	auto* plugin = GetPlugIn();
+	if (!plugin || airport.size() != 4 || !ActiveAirportChosen) return;
+	std::map<std::string, bool> changed;
+	auto& choices = RunwayVisibilityByAirport[airport];
+	VsmrAviso::SaveGroupSettings(choices, [&](const std::string& id, bool visible) {
+		changed.emplace(id, visible);
+	});
+	if (changed.empty()) return;
+	std::string error;
+	if (CurrentConfig && CurrentConfig->isLayeredConfig())
+	{
+		if (!CurrentConfig->saveAirportChoices(airport, {}, false, changed, error))
+		{
+			for (const auto& entry : changed) choices.savedVisibility.erase(entry.first);
+			ReportUnsavedPreference("AVISO groups", error);
+			return;
+		}
+	}
+	else
+	{
+		for (const auto& [id, visible] : changed)
+			plugin->SaveDataToSettings(VsmrAviso::GroupSettingKey(airport, id).c_str(),
+				("AVISO " + airport + " " + id).c_str(), visible ? "1" : "0");
+	}
+	// The file save advances every CConfig, but each radar has its own
+	// visibility cache. Propagate only manual choices in the same scope.
+	for (auto* radar : RadarScreensOpened)
+	{
+		if (!radar || radar == this || radar->IsShutdownRequested() || !radar->CurrentConfig ||
+			!CurrentConfig || !radar->CurrentConfig->sharesConfigFileWith(*CurrentConfig)) continue;
+		auto& other = radar->RunwayVisibilityByAirport[airport];
+		const bool active = radar->getActiveAirport() == airport;
+		const auto groups = active ? radar->GetAvisoGroups(true) : std::vector<AvisoGroup>{};
+		std::vector<std::pair<std::string, bool>> visibleNow;
+		for (const auto& [id, visible] : changed)
+		{
+			if (other.inputs.count(id)) continue;
+			other.savedVisibility[id] = other.manualVisibility[id] = visible;
+			if (std::any_of(groups.begin(), groups.end(), [&](const auto& group) { return group.id == id; }))
+				visibleNow.emplace_back(id, visible);
+		}
+		if (!visibleNow.empty() && radar->SetAvisoGroupVisibilities(visibleNow, false) &&
+			radar->VsmrControlCenterDialog)
+			radar->VsmrControlCenterDialog->SyncFromRadar("group");
+	}
 }
 
 std::shared_ptr<const std::unordered_map<std::string, bool>> CSMRRadar::GetAvisoGroupVisibilitySnapshot(
@@ -253,52 +373,42 @@ std::pair<std::string, std::string> CSMRRadar::GetGlobalAvisoPalette() const
 	const auto* airportPalette = airportPalettes && airportPalettes->IsObject()
 		? VsmrAviso::RuleMember(*airportPalettes, getActiveAirport().c_str()) : nullptr;
 	const auto* generation = appearance ? VsmrAviso::RuleMember(*appearance, "generation") : nullptr;
-	return { airportPalette && airportPalette->IsString() ? airportPalette->GetString()
+	// Built-in airport exceptions apply until the user applies a global palette.
+	const bool applied = generation && generation->IsString() && generation->GetStringLength() != 0;
+	return { !applied && airportPalette && airportPalette->IsString() ? airportPalette->GetString()
 		: palette && palette->IsString() ? palette->GetString() : "",
 		generation && generation->IsString() ? generation->GetString() : "" };
 }
 
 std::vector<std::string> CSMRRadar::GetAvailableAvisoColorPalettes(const std::string& airport) const
 {
-	std::vector<std::string> palettes;
 	const std::string path = ResolveAvisoGeoJsonPathForAirport(airport);
-	AvisoDocumentModel model;
 	std::string error;
-	const std::string defaultSource = GetAvisoDefaultSource(path, error);
-	if (defaultSource.empty() || !model.LoadFromFile(defaultSource, error) ||
-		!ApplyAvisoUserOverrides(path, model.MutableDocument(), error))
-		return palettes;
-
-	const rapidjson::Document& document = model.GetDocument();
-	bool palettesDeclared = false;
-	if (document.HasMember("metadata") && document["metadata"].IsObject())
-	{
-		const rapidjson::Value& metadata = document["metadata"];
-		if (metadata.HasMember("color_palettes") && metadata["color_palettes"].IsArray())
-		{
-			palettesDeclared = true;
-			const rapidjson::Value& declaredPalettes = metadata["color_palettes"];
-			for (rapidjson::SizeType index = 0; index < declaredPalettes.Size(); ++index)
-			{
-				const rapidjson::Value& value = declaredPalettes[index];
-				if (!value.IsString())
-					continue;
-				const std::string palette = CanonicalAvisoPalette(value.GetString());
-				if ((palette == "dark" || palette == "light" || palette == "real") &&
-					std::find(palettes.begin(), palettes.end(), palette) == palettes.end())
-				{
-					palettes.push_back(palette);
-				}
-			}
-		}
-	}
-
-	// Base paint is a valid Dark palette for older documents which predate the
-	// explicit palette list.
-	if (palettes.empty() && !palettesDeclared)
-		palettes.push_back("dark");
-
+	const auto source = GetAvisoDefaultSource(path, error);
+	if (source.empty()) return {};
+	const auto revision = GetAvisoOverridesRevision();
+	std::error_code ec;
+	const auto stamp = fs::last_write_time(fs::u8path(source), ec);
+	// Legacy baselines can change independently of the selected source.
+	const bool cacheable = !ec && path == source;
+	if (cacheable)
+		if (const auto* cached = AvisoPalettes.Find(path, revision, stamp)) return *cached;
+	AvisoDocumentModel model;
+	if (!model.LoadFromFile(source, error) || !ApplyAvisoUserOverrides(path, model.MutableDocument(), error))
+		return {};
+	const auto palettes = VsmrAviso::DeclaredPalettes(model.GetDocument());
+	if (cacheable) AvisoPalettes.Remember(path, revision, stamp, palettes);
 	return palettes;
+}
+
+void CSMRRadar::ApplyGlobalAvisoPalette(const std::string& palette)
+{
+	AvisoPaletteByAirport.clear();
+	UnsavedPaletteAirport.clear();
+	AvisoAppliedPaletteGeneration = GetGlobalAvisoPalette().second;
+	if (!SetAvisoColorPalette(palette, false)) SetAvisoColorPalette("light", false);
+	SaveDataToAsr("AvisoColorPalette", "Active airport AVISO color palette", AvisoPreferredColorPalette.c_str());
+	SaveDataToAsr("AvisoAppearanceGeneration", "Applied global AVISO appearance", GetGlobalAvisoPalette().second.c_str());
 }
 
 bool CSMRRadar::EnsureAvisoColorPaletteAvailable(bool persistToAsr)
@@ -321,7 +431,7 @@ bool CSMRRadar::SetAvisoColorPalette(const std::string& rawPalette, bool persist
 			palette.rend(),
 			[](unsigned char value) { return !std::isspace(value); }).base(),
 		palette.end());
-	palette = CanonicalAvisoPalette(palette);
+	palette = VsmrAviso::CanonicalPalette(palette);
 	// Preserve existing ASR settings while exposing only the canonical names.
 	if (palette != "dark" && palette != "light" && palette != "real")
 		return false;
@@ -342,6 +452,23 @@ bool CSMRRadar::SetAvisoColorPalette(const std::string& rawPalette, bool persist
 		if (!airport.empty())
 		{
 			AvisoPaletteByAirport[airport] = AvisoPreferredColorPalette;
+			if (ActiveAirportChosen && CurrentConfig && CurrentConfig->isLayeredConfig())
+			{
+				std::string error;
+				if (!CurrentConfig->saveAirportChoices(airport, AvisoPreferredColorPalette, false, {}, error))
+				{
+					UnsavedPaletteAirport = airport;
+					ReportUnsavedPreference("AVISO palette", error);
+				}
+				else UnsavedPaletteAirport.clear();
+			}
+			else if (ActiveAirportChosen && GetPlugIn())
+			{
+				GetPlugIn()->SaveDataToSettings(("AvisoColorPalette." + airport).c_str(),
+					"AVISO airport palette", AvisoPreferredColorPalette.c_str());
+				GetPlugIn()->SaveDataToSettings(("AvisoPaletteGeneration." + airport).c_str(),
+					"AVISO airport palette generation", GetGlobalAvisoPalette().second.c_str());
+			}
 			SaveDataToAsr(("AvisoColorPalette." + airport).c_str(),
 				"AVISO color palette selected for this airport",
 				AvisoPreferredColorPalette.c_str());
@@ -420,8 +547,6 @@ bool CSMRRadar::SetAvisoGroupVisibility(const std::string& rawGroupId, bool visi
 					memory.manualVisibility[group.id] = false;
 					changed = true;
 				}
-		if (!changed)
-			return true;
 		auto visibility = std::make_shared<std::unordered_map<std::string, bool>>();
 		visibility->reserve(AvisoRuntimeGroups.size());
 		for (const AvisoGroup& group : AvisoRuntimeGroups)
@@ -430,6 +555,7 @@ bool CSMRRadar::SetAvisoGroupVisibility(const std::string& rawGroupId, bool visi
 		AvisoGroupGeneration.fetch_add(1, std::memory_order_relaxed);
 	}
 
+	SaveAvisoGroupChoices();
 	if (changed)
 		InvalidateAvisoGroupRendering();
 	return true;
@@ -473,6 +599,7 @@ bool CSMRRadar::ToggleAvisoGroupVisibility(const std::string& rawGroupId, bool* 
 
 	if (outVisible != nullptr)
 		*outVisible = nextVisibility;
+	SaveAvisoGroupChoices();
 	InvalidateAvisoGroupRendering();
 	return true;
 }
@@ -531,6 +658,7 @@ bool CSMRRadar::SetAvisoGroupVisibilities(
 		}
 	}
 
+	if (rememberManualChoices) SaveAvisoGroupChoices();
 	if (changed)
 		InvalidateAvisoGroupRendering();
 	return true;
@@ -610,6 +738,9 @@ bool CSMRRadar::UpdateAvisoGroups(const std::vector<AvisoGroup>& groups)
 	}
 
 	if (changed)
+	{
+		SaveAvisoGroupChoices();
 		InvalidateAvisoGroupRendering();
+	}
 	return true;
 }

@@ -55,6 +55,28 @@ std::vector<std::string> RunPinedeProtocolTests()
 	using namespace VsmrPinede;
 	std::vector<std::string> failures;
 
+	PollHealth health;
+	Check(!health.Observe(false) && !health.Degraded(), "Transient PINEDE failure retries silently", failures);
+	Check(health.Observe(false) && health.Degraded() && !health.Observe(false),
+		"Repeated failed PINEDE polls warn once while the connection is degraded", failures);
+	Check(health.Observe(true) && !health.Degraded() && !health.Observe(true) && !health.Observe(false),
+		"A successful poll restores the PDC session and resets failure tracking", failures);
+	Check(ShouldLogoff(true, false, false, false) && ShouldLogoff(false, true, false, false) &&
+		!ShouldLogoff(false, false, false, false) && !ShouldLogoff(true, false, true, false) &&
+		!ShouldLogoff(true, false, false, true), "Only local PDC ownership requires final logoff", failures);
+
+	const FlightPlanSnapshot reviewed{ "AFR1", "A320", "LFPG", "LFMN", "26R", "ERIXU7H", "2345", 5000 };
+	for (auto field : { &FlightPlanSnapshot::callsign, &FlightPlanSnapshot::aircraft, &FlightPlanSnapshot::origin,
+		&FlightPlanSnapshot::destination, &FlightPlanSnapshot::runway, &FlightPlanSnapshot::sid, &FlightPlanSnapshot::squawk })
+	{
+		auto changed = reviewed;
+		(changed.*field).clear();
+		Check(!(changed == reviewed), "PDC detects changes to reviewed flight plan text", failures);
+	}
+	auto reclimbed = reviewed;
+	reclimbed.altitude = 7000;
+	Check(reviewed == reviewed && !(reclimbed == reviewed), "PDC checks assigned altitude after composition", failures);
+
 	// ----- Departure-airport frequency selection, independent of SDK enumeration -----
 	using FrequencyController = VsmrPdcFrequencyPolicy::Controller;
 	const auto resolveFrequency = [](const std::string& origin, const std::string& runway,

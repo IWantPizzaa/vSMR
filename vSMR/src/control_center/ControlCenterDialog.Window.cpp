@@ -1,5 +1,8 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "shared/JsonDocument.hpp"
+#include "shared/PortableRuntimeStorage.hpp"
+#include "bootstrap/RuntimeContext.hpp"
+#include "crash/CrashReportSupport.hpp"
 #include "control_center/ControlCenterDialog.hpp"
 #include "control_center/ControlCenterDialog.Internal.hpp"
 
@@ -20,30 +23,6 @@ using namespace VsmrControlCenterDialogInternal;
 
 namespace
 {
-	std::wstring LocalAppDataPath()
-	{
-		try
-		{
-			std::vector<wchar_t> buffer(32768, L'\0');
-			const DWORD length = ::GetEnvironmentVariableW(
-				L"LOCALAPPDATA",
-				buffer.data(),
-				static_cast<DWORD>(buffer.size()));
-			if (length > 0 && length < buffer.size())
-				return std::wstring(buffer.data(), length);
-
-			const DWORD tempLength = ::GetTempPathW(
-				static_cast<DWORD>(buffer.size()),
-				buffer.data());
-			if (tempLength > 0 && tempLength < buffer.size())
-				return std::wstring(buffer.data(), tempLength);
-		}
-		catch (...)
-		{
-		}
-		return L".";
-	}
-
 	bool TryGetEuroScopeClientBounds(HWND dialogWindow, CRect& bounds)
 	{
 		bounds.SetRectEmpty();
@@ -181,18 +160,22 @@ void CVsmrControlCenterDialog::BeginNativeWindowDrag()
 
 std::wstring CVsmrControlCenterDialog::WebViewUserDataFolder() const
 {
-	return (
-		std::filesystem::path(LocalAppDataPath()) /
-		"vSMR" /
-		"WebView2").wstring();
+	const auto& root = VsmrRuntimeContext::InstallRoot();
+	if (root.is_absolute())
+	{
+		const auto directory = root / L"Cache" / L"WebView2";
+		if (VsmrCrashSupport::ProbeWritableDirectory(directory))
+			return directory.wstring();
+	}
+	std::error_code ec;
+	const auto temporary = std::filesystem::temp_directory_path(ec);
+	return ec ? std::wstring{} : (temporary / L"vSMR" / L"WebView2").wstring();
 }
 
 std::wstring CVsmrControlCenterDialog::WindowPlacementPath() const
 {
-	return (
-		std::filesystem::path(LocalAppDataPath()) /
-		"vSMR" /
-		"control-center-window.json").wstring();
+	const auto& root = VsmrRuntimeContext::InstallRoot();
+	return root.is_absolute() ? (root / L"UserData" / L"control-center-window.json").wstring() : std::wstring{};
 }
 
 void CVsmrControlCenterDialog::RestoreWindowPlacementOrDefault(
@@ -204,7 +187,8 @@ void CVsmrControlCenterDialog::RestoreWindowPlacementOrDefault(
 		fallback.left + kFixedWindowWidth,
 		fallback.top + kFixedWindowHeight);
 	std::string text;
-	const std::filesystem::path path(WindowPlacementPath());
+	const auto path = VsmrPortable::ImportPreference(
+		VsmrPortable::LegacyAppRoot() / L"control-center-window.json", WindowPlacementPath());
 	if (ReadTextFile(path, text, kMaximumWindowPlacementBytes))
 	{
 		rapidjson::Document document;
@@ -275,14 +259,23 @@ void CVsmrControlCenterDialog::SaveWindowPlacement()
 	rapidjson::StringBuffer buffer;
 	rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buffer);
 	document.Accept(writer);
-	if (WriteTextFileAtomically(
-		std::filesystem::path(WindowPlacementPath()),
+	const auto path = WindowPlacementPath();
+	if (!path.empty() && WriteTextFileAtomically(
+		path,
 		std::string(buffer.GetString(), buffer.GetSize())))
 		WindowPlacementDirty = false;
 }
 
 void CVsmrControlCenterDialog::OnClose()
 {
+	// Native close requests (Alt+F4 and Escape) use the same save barrier
+	// as the title-bar button. Never wait synchronously for the WebView STA.
+	if (!CloseAcknowledged && !Closing && Owner && Bridge && WebHost &&
+		WebViewReady.load() && WebHost->pageReady.load() && !WebHost->stopRequested.load())
+	{
+		SendJsonToWebView(R"({"version":1,"type":"window.close.request","payload":{}})");
+		return;
+	}
 	SaveWindowPlacement();
 	// Release the popup and its browser resources when the user closes it.
 	DestroyWindow();

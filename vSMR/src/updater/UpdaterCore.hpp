@@ -110,7 +110,8 @@ namespace vsmr::updater
 	bool MarkRuntimeUnhealthy(const StartupResult& update) noexcept;
 	bool ConfirmRuntimeHealthy(const StartupResult& update) noexcept;
 
-	std::filesystem::path GetUpdaterStorageDirectory() noexcept;
+	std::filesystem::path GetUpdaterStorageDirectory(
+		const std::filesystem::path& installRoot) noexcept;
 	std::filesystem::path GetInstallationSessionLockPath(
 		const std::filesystem::path& installRoot) noexcept;
 }

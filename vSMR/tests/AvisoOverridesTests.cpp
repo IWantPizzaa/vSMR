@@ -2,11 +2,14 @@
 #include <objidl.h>
 #include "AvisoOverridesTests.hpp"
 #include "aviso/AvisoOverrides.hpp"
+#include "aviso/AvisoPaletteGeometry.hpp"
 #include "aviso/AvisoDocumentModel.hpp"
 #include "aviso/AvisoSharedConfig.hpp"
 #include "config/LayeredConfig.hpp"
 #include "config/RuntimeConfig.hpp"
 #include "shared/JsonDocument.hpp"
+#include "shared/WindowsPathEncoding.hpp"
+#include "shared/LegacyBackups.hpp"
 #include "updater/UpdaterVerification.hpp"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
@@ -50,6 +53,33 @@ std::vector<std::string> RunAvisoOverridesTests(const std::filesystem::path& rep
 {
     std::vector<std::string> failures;
     auto expect = [&](bool passed, const char* label) { if (!passed) failures.emplace_back(label); };
+    {
+        Document source, editor, delta;
+        source.Parse(R"({"features":[],"metadata":{},"vsmr_groups":[{"id":"a","accent":"#D4BD39"},{"id":"b"}]})");
+        editor.Parse(R"({"features":[],"metadata":{"background_opacities":{"dark":1,"light":1,"real":1}},"vsmr_groups":[{"id":"a","accent":"#d4bd39"},{"id":"b","accent":"#84b7d5"}]})");
+        std::string error;
+        expect(VsmrAvisoOverrides::Build(source, source, editor, nullptr, delta, error) && delta.ObjectEmpty(),
+            "Opening the editor does not manufacture opacity and group color preferences");
+        editor["metadata"]["background_opacities"]["real"].SetDouble(0.5);
+        editor["vsmr_groups"][0]["accent"].SetString("#123456");
+        expect(VsmrAvisoOverrides::Build(source, source, editor, nullptr, delta, error) &&
+            delta["patch"]["groups"].MemberCount() == 1 && delta["patch"]["groups"]["a"]["accent"] == "#123456" &&
+            delta["patch"]["document"]["metadata"]["background_opacities"].MemberCount() == 1,
+            "Edited colors and opacity survive default trimming");
+    }
+    {
+        VsmrAviso::PaletteCache cache;
+        Document doc;
+        doc.Parse(R"({"metadata":{"color_palettes":["day","NIGHT","dark","Real","unsupported"]}})");
+        const auto palettes = VsmrAviso::DeclaredPalettes(doc);
+        const auto stamp = std::filesystem::file_time_type::clock::now();
+        cache.Remember("LFPG", "rev", stamp, palettes);
+        cache.Remember("LFMN", "rev", stamp, {"dark"});
+        const auto* cached = cache.Find("LFPG", "rev", stamp);
+        expect(cached && *cached == std::vector<std::string>{"light","dark","real"} &&
+            !cache.Find("LFPG", "changed", stamp) && !cache.Find("LFPG", "rev", stamp + std::chrono::seconds(1)),
+            "palette names survive ICAO switches and expire on map or appearance changes");
+    }
     const std::string preferredPalette = "real";
     expect(AvisoDocumentModel::ResolveColorPalette(preferredPalette, { "dark", "light", "real" }) == "real" &&
         AvisoDocumentModel::ResolveColorPalette(preferredPalette, { "dark", "light" }) == "light" &&
@@ -254,6 +284,114 @@ std::vector<std::string> RunAvisoOverridesTests(const std::filesystem::path& rep
     try
     {
         if (!std::filesystem::create_directory(testRoot)) throw std::runtime_error("Test directory already exists");
+        {
+            namespace fs = std::filesystem;
+            const auto root = testRoot / "old-backups";
+            const auto backup = [&](int day) {
+                return root / "vSMR_Backups" / ("vSMR-before-2.0.8-2026120" + std::to_string(day) + "_120000-01234567");
+            };
+            const auto put = [](Document& doc, const char* key, const std::string& value) {
+                Value item(value.c_str(), doc.GetAllocator());
+                VsmrLayeredConfig::Put(doc, key, item, doc.GetAllocator());
+            };
+            Document installed;
+            installed.Parse(R"({"schema_version":1,"product":"vSMR"})");
+            put(installed, "rollback_backup", backup(1).u8string());
+            Write(root / "vSMR_Data/INSTALLATION.json", installed);
+            for (int day = 1; day <= 5; ++day)
+            {
+                const auto path = backup(day);
+                Document meta, tx, release;
+                meta.Parse(R"({"schema_version":1,"kind":"vSMR complete pre-install backup","had_dll":true,"had_data":true})");
+                put(meta, "destination", root.u8string());
+                put(meta, "created_utc", "2026-12-0" + std::to_string(day) + "T12:00:00Z");
+                Write(path / "BACKUP-METADATA.json", meta);
+                tx.Parse(R"({"schema_version":1,"kind":"vSMR install transaction outcome","status":"committed","transaction_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})");
+                put(tx, "destination", (day == 5 ? testRoot : root).u8string());
+                put(tx, "rollback_backup", path.u8string());
+                Write(path / "TRANSACTION-OUTCOME.json", tx);
+                Write(path / "vSMR.dll", defaults);
+                Write(path / "vSMR_Data/Runtime/vSMR.Runtime.dll", defaults);
+                Write(path / "vSMR_Data/config.json", edited);
+                Write(path / "vSMR_Data/AVISO/LFXX.geojson", edited);
+                std::string digest;
+                expect(vsmr::updater::verification::Sha256File(path / "vSMR.dll", digest), "Backup fixture hash");
+                release.Parse(R"({"schema_version":1,"product":"vSMR","runtime":{},"loader":{}})");
+                release["runtime"].AddMember("sha256", Value(digest.c_str(), release.GetAllocator()), release.GetAllocator());
+                release["loader"].AddMember("sha256", Value(digest.c_str(), release.GetAllocator()), release.GetAllocator());
+                Write(path / "vSMR_Data/RELEASE-METADATA.json", release);
+                std::ofstream(path / "vSMR_Data/SHA256SUMS.txt") << digest << "  vSMR.dll\n"
+                    << digest << "  vSMR_Data/AVISO/LFXX.geojson\n";
+            }
+            const auto custom = Read(backup(2) / "vSMR_Data/config.json");
+            VsmrLegacyBackups::Migrate(root);
+            VsmrLegacyBackups::Migrate(root);
+            const auto archive = root / "Backups/Legacy" / backup(2).filename();
+            expect(fs::exists(backup(1) / "vSMR.dll") && fs::exists(backup(5) / "vSMR.dll"),
+                "Current rollback and foreign backups remain untouched");
+            expect(fs::exists(root / "Backups" / backup(3).filename() / "vSMR.dll") &&
+                fs::exists(root / "Backups" / backup(4).filename() / "vSMR.dll"),
+                "Latest two verified install snapshots remain complete");
+            expect(!fs::exists(archive / "vSMR.dll") && !custom.empty() &&
+                Read(archive / "vSMR_Data/config.json") == custom &&
+                Read(archive / "vSMR_Data/AVISO/LFXX.geojson") == custom,
+                "Old backups retain user configuration and modified AVISOs without unchanged package payloads");
+        }
+        {
+            const auto old = testRoot / "old-appdata";
+            const auto folder = old / "Runtime/2.0.8";
+            const auto active = folder / ("vSMR.Runtime." + std::to_string(::GetCurrentProcessId()) + ".1.42.dll");
+            std::filesystem::create_directories(folder);
+            std::ofstream(active) << "active";
+            std::ofstream(folder / "vSMR.Runtime.custom.dll") << "custom";
+            std::ofstream(folder / "vSMR.Runtime.4294967294.1.42.tmp") << "stale";
+            VsmrLegacyBackups::PruneShadows(old);
+            expect(Read(active) == "active" && Read(folder / "vSMR.Runtime.custom.dll") == "custom" &&
+                !std::filesystem::exists(folder / "vSMR.Runtime.4294967294.1.42.tmp"),
+                "Only obsolete shadows from exited processes are removed");
+        }
+        {
+            Document choices;
+            choices.Parse(R"({"LFPG":{"palette":"dark","profile":"Paris","groups":{"a":false}},"LFPO":{"palette":"real"},"LFMN":{"other":"kept"}})");
+            VsmrAvisoOverrides::ClearAirportPalettes(choices);
+            expect(!choices.HasMember("LFPO") && !choices["LFPG"].HasMember("palette") &&
+                choices["LFPG"]["profile"] == "Paris" && !choices["LFPG"]["groups"]["a"].GetBool() &&
+                choices["LFMN"]["other"] == "kept",
+                "Applying all-airport palette also clears closed airports without touching profiles or group settings");
+        }
+        {
+            const auto directory = testRoot / "labels" / "vSMR_Data";
+            const auto packaged = directory / "AVISO" / "LFXX.geojson";
+            const auto cached = directory.parent_path() / "Cache" / "AVISO" / std::string(40, 'a') / "GeoJSON" / "LFXX.geojson";
+            Document initialLabels, incoming, sparse, shifted, rendered, controls, saved;
+            initialLabels.Parse(R"({"features":[{"type":"Feature","id":"old","geometry":{"type":"Point","coordinates":[2,49]},"properties":{"name":"A","text-field":"A","style_id":"label.x","geometry_palettes":["real"]}}],"vsmr_groups":[{"id":"runway","visible":true}]})");
+            Write(packaged, initialLabels);
+            incoming.CopyFrom(initialLabels, incoming.GetAllocator());
+            incoming["features"][0]["id"].SetString("new");
+            Write(cached, incoming);
+            sparse.Parse(R"({"patch":{"features":{"old":{"properties":{"visible":false}}}}})");
+            std::string why;
+            const bool matched = VsmrAvisoOverrides::ReassociateLabels(incoming, &sparse, directory, cached, shifted);
+            rendered.CopyFrom(incoming, rendered.GetAllocator());
+            expect(matched && VsmrAvisoOverrides::Apply(rendered, &shifted, why) &&
+                !rendered["features"][0]["properties"]["visible"].GetBool() &&
+                sparse["patch"]["features"].HasMember("old"), "AIRAC preserves edits for uniquely identical labels, leaving source intact");
+            controls.CopyFrom(rendered, controls.GetAllocator());
+            controls["vsmr_groups"][0]["visible"].SetBool(false);
+            expect(matched && VsmrAvisoOverrides::Build(incoming, rendered, controls, &sparse, saved, why, directory, cached) &&
+                saved.HasMember("patch") && !saved["patch"].HasMember("groups") && saved["patch"].HasMember("features") &&
+                saved["patch"]["features"].HasMember("new") && !saved["patch"]["features"].HasMember("old"),
+                "Only re-key the saved label, never bake runway or manual visibility into the GeoJSON overlay");
+            incoming["features"][0]["geometry"]["coordinates"][0].SetInt(3);
+            expect(!VsmrAvisoOverrides::ReassociateLabels(incoming, &sparse, directory, cached, shifted),
+                "A nearby matching name is insufficient to reassign an AVISO label");
+            incoming["features"][0]["geometry"]["coordinates"][0].SetInt(2);
+            Value ambiguousPoint(incoming["features"][0], incoming.GetAllocator());
+            ambiguousPoint["id"].SetString("ambiguous");
+            incoming["features"].PushBack(ambiguousPoint, incoming.GetAllocator());
+            expect(!VsmrAvisoOverrides::ReassociateLabels(incoming, &sparse, directory, cached, shifted),
+                "Duplicate identical labels keep the original unresolved preference");
+        }
         for (int mode = 0; mode < 3; ++mode)
         {
             const auto dataRoot = testRoot / std::to_string(mode) / "vSMR_Data";
@@ -266,6 +404,18 @@ std::vector<std::string> RunAvisoOverridesTests(const std::filesystem::path& rep
             Write(remotePath, defaults);
             expect(VsmrAvisoOverrides::IsManagedSource(dataRoot, remotePath),
                 "Cached ground-layout AVISO is protected as an immutable default source");
+            const auto portableRoot = dataRoot.parent_path();
+            const auto portableMap = portableRoot / "UserData/Maps/LFXX.geojson";
+            const auto oldMap = dataRoot / "UserData/Maps/LFXX.geojson";
+            if (mode == 0) Write(oldMap, edited);
+            if (mode == 1) { Write(oldMap, edited); Write(portableMap, defaults); }
+            const auto oldBytes = Read(oldMap);
+            const auto portableBytes = Read(portableMap);
+            const auto cachePath = portableRoot / "Cache/AVISO" / std::string(40, 'b') / "GeoJSON/LFXX.geojson";
+            Write(cachePath, defaults);
+            expect(VsmrAvisoOverrides::IsManagedSource(dataRoot, cachePath) &&
+                !VsmrAvisoOverrides::IsManagedSource(dataRoot, portableMap),
+                "Portable cache remains read-only and manual maps remain independent");
             expect(!VsmrAvisoOverrides::IsManagedSource(dataRoot,
                 dataRoot / "UserData/Maps/LFXX.geojson"),
                 "Manually selected AVISO remains a custom source");
@@ -289,6 +439,24 @@ std::vector<std::string> RunAvisoOverridesTests(const std::filesystem::path& rep
             CConfig config((dataRoot / "default.json").u8string(), (dataRoot / "vSMR_Maps.json").u8string());
             expect(config.isLayeredConfig() && config.isConfigHealthy(), "AVISO migration has healthy layered config");
             expect(VsmrAvisoOverrides::MigrateLegacy(config, dataRoot, error), "AVISO one-time migration succeeds");
+            if (mode == 0)
+            {
+                std::filesystem::path resolved;
+                expect(!std::filesystem::exists(oldMap) && Read(portableMap) == oldBytes &&
+                    VsmrWindowsPath::TryResolveExistingFile(oldMap.u8string(), resolved, dataRoot) && resolved == portableMap,
+                    "Legacy absolute ASR paths follow relocated custom maps");
+                const auto stored = VsmrPortableAssets::StoredUserPath(dataRoot, portableMap.u8string());
+                expect(stored == "UserData/Maps/LFXX.geojson" &&
+                    VsmrWindowsPath::TryResolveExistingFile(stored, resolved, dataRoot) && resolved == portableMap &&
+                    VsmrPortableAssets::ResolveUserPath(dataRoot, stored) == portableMap,
+                    "Portable maps round-trip through ASR and relative legacy config paths");
+                expect(VsmrPortableAssets::StoredUserPath(dataRoot, mapPath.u8string()) == mapPath.u8string(),
+                    "ASR paths outside UserData remain unchanged");
+            }
+            if (mode == 1)
+                expect(Read(oldMap) == oldBytes && Read(portableMap) == portableBytes &&
+                    VsmrPortableAssets::ResolveUserPath(dataRoot, oldMap) == oldMap,
+                    "Conflicting manual maps preserve both copies and the original selection");
             expect(Read(mapPath) == originalBytes, "AVISO migration never modifies original map");
             const Value* migration = config.getUserConfigSection("_migration");
             expect(migration != nullptr && migration->HasMember("legacy_aviso") && (*migration)["legacy_aviso"].GetBool(),
@@ -351,8 +519,9 @@ std::vector<std::string> RunAvisoOverridesTests(const std::filesystem::path& rep
                 expect(VsmrAvisoOverrides::CustomSource(external, "LFXX", dataRoot) == source,
                     "External profiles still use preserved canonical custom map");
             }
-            const std::string userBytes = Read(dataRoot / "config.json");
-            expect(VsmrAvisoOverrides::MigrateLegacy(config, dataRoot, error) && Read(dataRoot / "config.json") == userBytes,
+            const auto userPath = std::filesystem::u8path(config.getConfigPath());
+            const std::string userBytes = Read(userPath);
+            expect(!userBytes.empty() && VsmrAvisoOverrides::MigrateLegacy(config, dataRoot, error) && Read(userPath) == userBytes,
                 "AVISO migration is idempotent");
         }
     }
