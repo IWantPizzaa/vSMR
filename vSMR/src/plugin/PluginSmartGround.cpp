@@ -57,7 +57,7 @@ bool CSMRPlugin::HandleSmartGroundRouteFunctionCall(int functionId, const char* 
             }
         };
         describe(FullRoute(snapshot));
-        if (snapshot.instructionsNeedReview || !snapshot.routeAvailable) describe(snapshot.routeMessage);
+        if (!snapshot.routeMessage.empty()) describe(snapshot.routeMessage);
         if (snapshot.instructionsNeedReview)
             AddPopupListElement("Review route...", "", add(snapshot, Action::Edit), false);
         if (snapshot.routeAvailable) {

@@ -7,6 +7,8 @@
 #include "aircraft/HoldingPoint.hpp"
 #include "aircraft/Language.hpp"
 #include "integrations/SmartGroundIntegration.hpp"
+#include "integrations/VsidBridgeClient.hpp"
+#include "smart_ground/SmartGroundEngine.hpp"
 #include "aircraft/Released.hpp"
 #include "integrations/CdmBridgeClient.hpp"
 #include "radar/RadarScreen.Registry.hpp"
@@ -22,6 +24,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rapidjson/document.h"
@@ -36,7 +39,12 @@ namespace
 	constexpr auto SharedStatusMismatchGrace = std::chrono::seconds(5);
 	std::map<std::string, std::chrono::steady_clock::time_point> SharedGroundStateMismatches;
 	std::mutex HoldingPointEditMutex;
-	std::string PendingHoldingPointCallsign;
+	struct HoldingPointEdit
+	{
+		std::string callsign, airport, runway, value;
+		bool smartGround = false;
+	};
+	HoldingPointEdit PendingHoldingPoint;
 	using HoldingPointRunways = std::map<std::string, VsmrHoldingPoint::RunwayCatalog>;
 	std::mutex HoldingPointCatalogMutex;
 	std::map<std::string, HoldingPointRunways> HoldingPointCatalog;
@@ -51,20 +59,36 @@ namespace
 		return normalized;
 	}
 
-	std::string NormalizeHoldingPointCatalogKey(const std::string& value)
+	std::string RunwayKey(const std::string& value)
 	{
-		std::string normalized = VsmrHoldingPoint::Trim(value);
-		normalized.erase(
-			std::remove_if(
-				normalized.begin(), normalized.end(),
-				[](unsigned char character) { return std::isspace(character) != 0; }),
-			normalized.end());
-		std::transform(
-			normalized.begin(), normalized.end(), normalized.begin(),
-			[](unsigned char character) { return static_cast<char>(std::toupper(character)); });
-		if (normalized.size() > 3 && normalized.compare(0, 3, "RWY") == 0)
-			normalized.erase(0, 3);
-		return normalized;
+		const auto runway = VsmrHoldingPoint::NormalizeRunway(value);
+		// Preserve nonstandard identifiers in custom manual catalogs.
+		return runway.empty() ? VsmrHoldingPoint::CompactIdentifier(value) : runway;
+	}
+
+	HoldingPointEdit CurrentHoldingPoint(const CFlightPlan& flightPlan, const std::string& callsign)
+	{
+		HoldingPointEdit edit;
+		edit.callsign = callsign;
+		const auto data = flightPlan.GetFlightPlanData();
+		const auto origin = data.GetOrigin();
+		edit.airport = VsmrHoldingPoint::CompactIdentifier(origin ? origin : "");
+		const auto runway = data.GetDepartureRwy();
+		edit.runway = RunwayKey(runway ? runway : "");
+		const auto remarks = data.GetRemarks();
+		edit.value = VsmrHoldingPoint::Resolve(callsign, remarks ? remarks : "");
+		edit.smartGround = edit.airport == "LFPG" && VsmrSmartGroundBridge::IsEnabled();
+		if (edit.smartGround)
+		{
+			// Follow the same departure-runway precedence as the route planner.
+			VsmrVsid::AircraftData vsid;
+			if (VsmrVsid::TryGetAircraftData(callsign, vsid))
+			{
+				const auto overrideRunway = VsmrHoldingPoint::NormalizeRunway(vsid.runway);
+				if (!overrideRunway.empty()) edit.runway = overrideRunway;
+			}
+		}
+		return edit;
 	}
 
 	void LoadHoldingPointCatalog(const std::filesystem::path& path)
@@ -91,7 +115,7 @@ namespace
 		{
 			if (!airport->name.IsString() || !airport->value.IsObject())
 				continue;
-			const std::string airportKey = NormalizeHoldingPointCatalogKey(airport->name.GetString());
+			const std::string airportKey = VsmrHoldingPoint::CompactIdentifier(airport->name.GetString());
 			if (airportKey.empty())
 				continue;
 
@@ -100,7 +124,7 @@ namespace
 			{
 				if (!runway->name.IsString() || !runway->value.IsArray())
 					continue;
-				const std::string runwayKey = NormalizeHoldingPointCatalogKey(runway->name.GetString());
+				const std::string runwayKey = RunwayKey(runway->name.GetString());
 				if (runwayKey.empty())
 					continue;
 
@@ -136,17 +160,8 @@ namespace
 		Logger::info("Loaded holding-point catalog: " + path.u8string());
 	}
 
-	std::vector<std::string> HoldingPointsForFlightPlan(const CFlightPlan& flightPlan)
+	std::vector<std::string> CatalogPoints(const std::string& airport, const std::string& runway)
 	{
-		if (!flightPlan.IsValid())
-			return {};
-		const char* airportRaw = flightPlan.GetFlightPlanData().GetOrigin();
-		const char* runwayRaw = flightPlan.GetFlightPlanData().GetDepartureRwy();
-		const std::string airport = NormalizeHoldingPointCatalogKey(airportRaw != nullptr ? airportRaw : "");
-		const std::string runway = NormalizeHoldingPointCatalogKey(runwayRaw != nullptr ? runwayRaw : "");
-		if (airport.empty() || runway.empty())
-			return {};
-
 		std::lock_guard<std::mutex> guard(HoldingPointCatalogMutex);
 		const auto airportIt = HoldingPointCatalog.find(airport);
 		if (airportIt == HoldingPointCatalog.end())
@@ -158,12 +173,14 @@ namespace
 
 std::string VsmrHoldingPoint::SmartGroundPreference(const std::string& airport, const std::string& runway, char wake)
 {
-	// The integration supplies normalized airport/runway IDs, including vSID overrides.
+	const auto airportKey = CompactIdentifier(airport);
+	const auto runwayKey = NormalizeRunway(runway);
+	if (airportKey.empty() || runwayKey.empty()) return {};
 	std::lock_guard<std::mutex> guard(HoldingPointCatalogMutex);
-	const auto airportIt = HoldingPointCatalog.find(airport);
+	const auto airportIt = HoldingPointCatalog.find(airportKey);
 	if (airportIt == HoldingPointCatalog.end())
 		return {};
-	const auto runwayIt = airportIt->second.find(runway);
+	const auto runwayIt = airportIt->second.find(runwayKey);
 	return runwayIt != airportIt->second.end() ? runwayIt->second.Preferred(wake) : std::string();
 }
 
@@ -234,20 +251,35 @@ bool CSMRPlugin::HandleHoldingPointFunctionCall(
 	RECT Area)
 {
 	// ----- Handling holding point actions -----
-	auto applyHoldingPoint = [&](const std::string& callsign, const std::string& input) -> bool
+	auto applyHoldingPoint = [&](const HoldingPointEdit& edit, const std::string& input) -> bool
 	{
+		const auto& callsign = edit.callsign;
 		std::string holdingPoint;
 		std::string error;
 		if (!VsmrHoldingPoint::Normalize(input, holdingPoint, &error))
 		{
-			DisplayUserMessage("vSMR", "Holding Point", error.c_str(), true, true, false, false, false);
-			return false;
+			// A spaced alias such as "HP T09" can only be written as a single,
+			// unambiguous catalog token. Unknown custom values still need to
+			// pass normal flight-plan remarks validation.
+			holdingPoint = edit.smartGround
+				? VsmrHoldingPoint::MatchPoint(CatalogPoints(edit.airport, edit.runway), input) : std::string{};
+			if (holdingPoint.empty())
+			{
+				DisplayUserMessage("vSMR", "Holding Point", error.c_str(), true, true, false, false, false);
+				return false;
+			}
 		}
 
 		CFlightPlan flightPlan = FlightPlanSelect(callsign.c_str());
 		if (!flightPlan.IsValid())
 		{
 			DisplayUserMessage("vSMR", "Holding Point", "The selected flight plan is no longer available.", true, true, false, false, false);
+			return false;
+		}
+		const auto current = CurrentHoldingPoint(flightPlan, callsign);
+		if (current.airport != edit.airport || current.runway != edit.runway || current.value != edit.value)
+		{
+			DisplayUserMessage("vSMR", "Holding Point", "Departure or holding point changed. Reopen the menu.", true, true, false, false, false);
 			return false;
 		}
 
@@ -265,8 +297,8 @@ bool CSMRPlugin::HandleHoldingPointFunctionCall(
 				true, true, false, false, false);
 			return false;
 		}
-        VsmrHoldingPoint::RememberPending(callsign, holdingPoint);
-        VsmrSmartGroundBridge::UpdateHoldingPoint(callsign, holdingPoint);
+		VsmrHoldingPoint::RememberPending(callsign, holdingPoint);
+		VsmrSmartGroundBridge::UpdateHoldingPoint(callsign, holdingPoint);
 
 		for (CSMRRadar* radar : RadarScreensOpened)
 		{
@@ -306,24 +338,31 @@ bool CSMRPlugin::HandleHoldingPointFunctionCall(
 			else
 				DisplayUserMessage("vSMR", "Holding Point", "EuroScope could not apply Taxi or restore the scratchpad. Check aircraft ownership and scratchpad.", true, true, false, false, false);
 		}
+		const auto edit = CurrentHoldingPoint(flightPlan, callsign);
 		{
 			std::lock_guard<std::mutex> guard(HoldingPointEditMutex);
-			PendingHoldingPointCallsign = callsign;
+			PendingHoldingPoint = edit;
 		}
-
-		const char* rawRemarks = flightPlan.GetFlightPlanData().GetRemarks();
-		const std::string holdingPoint = VsmrHoldingPoint::Resolve(
-			callsign,
-			rawRemarks != nullptr ? rawRemarks : "");
-		const char* runwayRaw = flightPlan.GetFlightPlanData().GetDepartureRwy();
-		const std::string runway = NormalizeHoldingPointCatalogKey(runwayRaw != nullptr ? runwayRaw : "");
-		const std::vector<std::string> holdingPoints = HoldingPointsForFlightPlan(flightPlan);
-		const std::string title = runway.empty() ? "Holding point" : "Holding point RWY " + runway;
-		OpenPopupList(Area, title.c_str(), 1);
+		const auto catalog = CatalogPoints(edit.airport, edit.runway);
+		const auto key = VsmrHoldingPoint::NormalizeCallsign(callsign);
+		std::vector<std::string> compatible, ppr;
+		const bool hasContext = edit.smartGround &&
+			VsmrSmartGround::Service().CompatibleHoldingPoints(key, edit.runway, compatible, &ppr);
+		const auto options = VsmrHoldingPoint::MenuOptions(catalog, compatible, ppr, hasContext, edit.value);
+		std::string automatic;
+		if (hasContext && edit.value.empty())
+		{
+			const auto resolved = VsmrSmartGround::Service().DepartureHoldingPoint(key, ::GetTickCount64() / 1000.0);
+			automatic = VsmrHoldingPoint::MatchPoint(compatible, resolved);
+			if (!VsmrHoldingPoint::MatchPoint(ppr, automatic).empty()) automatic.clear();
+		}
+		const std::string title = edit.runway.empty() ? "Holding point" : "Holding point RWY " + edit.runway;
+		OpenPopupList(Area, title.c_str(), hasContext ? 2 : 1);
 		AddPopupListElement("[...]", "", TAG_FUNC_HOLDING_POINT_MANUAL, false);
-		AddPopupListElement("None", "", TAG_FUNC_HOLDING_POINT_CLEAR, holdingPoint.empty());
-		for (const std::string& point : holdingPoints)
-			AddPopupListElement(point.c_str(), "", TAG_FUNC_HOLDING_POINT_SELECT, point == holdingPoint);
+		AddPopupListElement(hasContext ? "Auto" : "None", automatic.c_str(), TAG_FUNC_HOLDING_POINT_CLEAR, edit.value.empty());
+		for (const auto& option : options)
+			AddPopupListElement(option.point.c_str(), option.manualOnly ? "Manual only" : option.ppr ? "PPR" : "",
+				TAG_FUNC_HOLDING_POINT_SELECT, option.selected);
 		return true;
 	}
 
@@ -332,7 +371,7 @@ bool CSMRPlugin::HandleHoldingPointFunctionCall(
 		std::string callsign;
 		{
 			std::lock_guard<std::mutex> guard(HoldingPointEditMutex);
-			callsign = PendingHoldingPointCallsign;
+			callsign = PendingHoldingPoint.callsign;
 		}
 		if (callsign.empty())
 			return true;
@@ -351,17 +390,14 @@ bool CSMRPlugin::HandleHoldingPointFunctionCall(
 		FunctionId == TAG_FUNC_HOLDING_POINT_CLEAR ||
 		FunctionId == TAG_FUNC_HOLDING_POINT_COMMIT)
 	{
-		std::string callsign;
+		HoldingPointEdit edit;
 		{
 			std::lock_guard<std::mutex> guard(HoldingPointEditMutex);
-			callsign.swap(PendingHoldingPointCallsign);
+			edit = std::exchange(PendingHoldingPoint, HoldingPointEdit{});
 		}
-		if (callsign.empty())
+		if (edit.callsign.empty() || (FunctionId != TAG_FUNC_HOLDING_POINT_CLEAR && sItemString == nullptr))
 			return true;
-		const char* value = FunctionId == TAG_FUNC_HOLDING_POINT_CLEAR
-			? ""
-			: (sItemString != nullptr ? sItemString : "");
-		(void)applyHoldingPoint(callsign, value);
+		(void)applyHoldingPoint(edit, FunctionId == TAG_FUNC_HOLDING_POINT_CLEAR ? "" : sItemString);
 		return true;
 	}
 
