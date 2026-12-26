@@ -1,6 +1,5 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "tags/TagTokenValues.hpp"
-#include "plugin/SmartGroundListLogic.hpp"
 #include "tags/TagColorRules.hpp"
 #include "radar/RadarScreen.hpp"
 #include "config/ProfileNormalization.hpp"
@@ -68,7 +67,6 @@ std::vector<std::string> CSMRRadar::GetTagDefinitionTokens() const
 		"remark",
 		"scratchpad",
 		"holdingpoint",
-		"sg_route", "sg_next", "sg_stop", "sg_hp", "sg_distance", "sg_eta", "sg_status", "sg_conflict",
 		"language",
 		"released"
 	};
@@ -869,7 +867,6 @@ VsmrTags::TokenValues CSMRRadar::BuildTagDefinitionPreviewMap(const std::string&
 	previewMap["remark"] = "RMK";
 	previewMap["scratchpad"] = "...";
 	previewMap["holdingpoint"] = "A3";
-	VsmrSmartGroundList::AddSampleTokens(previewMap);
 	previewMap["language"] = "/FR";
 	previewMap["released"] = "REL";
 

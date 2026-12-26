@@ -235,8 +235,7 @@
         <input class="tag-line-input" data-kind="detailed" data-line="${index}" type="text" value="${escapeHtml((detailed[index] || []).join(" "))}" spellcheck="false" ${inherits ? "disabled" : ""}>
       </div>`).join("");
     const tokenSelect = $("#tagTokenSelect");
-    tokenSelect.innerHTML = TAG_TOKENS.filter(token => !SG_TOKEN_LABELS[token]).map(token => `<option value="${token}">${token}</option>`).join("")
-      + '<optgroup label="Smart Ground">' + Object.entries(SG_TOKEN_LABELS).map(([token, label]) => `<option value="${token}">${token} — ${label}</option>`).join("") + '</optgroup>';
+    tokenSelect.innerHTML = TAG_TOKENS.map(token => `<option value="${token}">${token}</option>`).join("");
 
     const labels = activeProfile().labels ||= {};
     $("#tagRoundedCorners").checked = Boolean(labels.rounded_corners);
@@ -509,7 +508,10 @@
         !Object.hasOwn(RULE_EFFECT_LABELS, ruleCanonicalName(effect.type))) return "Choose a supported effect.";
       const type = ruleCanonicalName(effect.type), fieldEffect = type.startsWith("field_"), colorEffect = type.endsWith("_color") || type === "field_background";
       if (fieldEffect) {
-        if (!validText(effect.field) || !RULE_EFFECT_FIELDS.includes(ruleCanonicalName(effect.field))) return "Choose a supported tag field for this effect.";
+        // Preserve old rules on unrelated saves without offering retired fields for new effects.
+        const field = validText(effect.field) ? ruleCanonicalName(effect.field) : "";
+        if (!RULE_EFFECT_FIELDS.includes(field) && !/^sg_(route|next|stop|hp|distance|eta|status|conflict)$/.test(field))
+          return "Choose a supported tag field for this effect.";
       } else if (Object.hasOwn(effect, "field")) return "Whole-tag / target effects do not take a field.";
       if (colorEffect) {
         if (Object.hasOwn(effect, "value") || !known(effect.color, ["r", "g", "b", "a"]) ||

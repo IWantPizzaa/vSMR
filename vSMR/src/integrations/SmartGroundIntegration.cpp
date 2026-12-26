@@ -3,7 +3,6 @@
 #include "aircraft/HoldingPointIdentifiers.hpp"
 #include "aircraft/HoldingPoint.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
-#include "plugin/SmartGroundListLogic.hpp"
 #include "smart_ground/SmartGroundActivation.hpp"
 #include "bootstrap/RuntimeContext.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
@@ -242,7 +241,6 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
     const double now = Now();
     for (auto& target : scene.targets) {
         const auto snapshot = VsmrSmartGround::Service().GetListSnapshot(target.normalizedCallsign, now);
-        if (!snapshot.dataQuality.empty()) VsmrSmartGroundList::AddTokens(target.tag.tokens, snapshot);
         if (target.holdingPoint.empty() && !snapshot.departureHoldingPoint.empty())
             target.tag.tokens["holdingpoint"] = snapshot.departureHoldingPoint;
         target.smartGround.collision = snapshot.collisionAlert;

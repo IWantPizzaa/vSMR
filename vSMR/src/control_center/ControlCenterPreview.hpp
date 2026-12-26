@@ -4,7 +4,6 @@
 #include "tags/CdmTagHelpers.hpp"
 #include "tags/CompiledTagDefinition.hpp"
 #include "tags/TagDataFormatting.hpp"
-#include "plugin/SmartGroundListLogic.hpp"
 
 namespace VsmrControlCenterPreview
 {
@@ -64,7 +63,6 @@ namespace VsmrControlCenterPreview
 		flight.transitionAltitude = 5000;
 		auto& tokens = tag.tokens;
 		VsmrTags::FormatTagData(flight, tokens);
-		VsmrSmartGroundList::AddSampleTokens(tokens);
 		VsmrVsid::AircraftData vsid{ text("vsid_sid"), text("vsid_rwy"), text("vsid_cfl") };
 		VsmrVsid::AddTagTokens(tokens, &vsid);
 		for (const auto* key : { "callsign", "sid", "deprwy", "arvrwy", "origin", "dest", "actype", "wake",

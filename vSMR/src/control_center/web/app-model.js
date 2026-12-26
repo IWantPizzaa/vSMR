@@ -58,17 +58,7 @@
     },
     uncorrelated: { default: "background_on_ground_color" }
   };
-  const SG_TOKEN_LABELS = {
-    sg_route: "Remaining route with stops and holding point",
-    sg_next: "Next taxiway",
-    sg_stop: "Next stop",
-    sg_hp: "Departure holding point",
-    sg_distance: "Metres to next stop or destination",
-    sg_eta: "Estimated time to next stop or destination (min:sec)",
-    sg_status: "Route status",
-    sg_conflict: "Conflicting aircraft"
-  };
-  const TAG_TOKENS = ["callsign", "actype", "sctype", "wake", "deprwy", "gs", "flightlevel", "tendency", "scratchpad", "holdingpoint", "language", "released", "remark", "asid", "vsid_sid", "vsid_rwy", "vsid_cfl", "ready_startup", "tobt", "tsat", "ttot", "ctot", "tsac", "asrt", "asat", "uk_stand", "sqerror", "groundstatus", "systemid", ...Object.keys(SG_TOKEN_LABELS)];
+  const TAG_TOKENS = ["callsign", "actype", "sctype", "wake", "deprwy", "gs", "flightlevel", "tendency", "scratchpad", "holdingpoint", "language", "released", "remark", "asid", "vsid_sid", "vsid_rwy", "vsid_cfl", "ready_startup", "tobt", "tsat", "ttot", "ctot", "tsac", "asrt", "asat", "uk_stand", "sqerror", "groundstatus", "systemid"];
   const RULE_LIMITS = { depth: 8, nodes: 128, effects: 32, values: 128, rules: 256 };
   const RULE_FIELDS = [
     ...["tobt", "tsat", "ttot", "ctot", "tsac", "asrt", "asat"].map(token => ({
@@ -95,7 +85,7 @@
     ...["deice", "tobt_set_by", "flow_restriction", "ecfmp_restriction", "manual_ctot"]
       .map(token => ({ id: `cdm.${token}`, label: `CDM · ${humanize(token)}` }))
   ];
-  const RULE_EFFECT_FIELDS = [...Object.keys(SG_TOKEN_LABELS), "event_booking", "ready_startup", "released", "groundstatus", "holdingpoint", "flightlevel", "scratchpad",
+  const RULE_EFFECT_FIELDS = ["event_booking", "ready_startup", "released", "groundstatus", "holdingpoint", "flightlevel", "scratchpad",
     "clearance", "callsign", "systemid", "tendency", "uk_stand", "vsid_cfl", "vsid_rwy", "vsid_sid", "sqerror", "actype",
     "arvrwy", "deprwy", "origin", "remark", "sctype", "seprwy", "srvrwy", "aobt", "aort", "asat", "asid", "asrt", "atot",
     "ctot", "dest", "gate", "sate", "ssid", "tobt", "tsac", "tsat", "ttot", "wake", "ssr", "gs"];

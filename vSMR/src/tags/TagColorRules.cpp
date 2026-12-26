@@ -781,6 +781,7 @@ namespace VsmrTagColorRules
 
 		bool IsRuleEffectField(std::string_view field)
 		{
+			// Keep existing rules valid even though the retired fields are no longer rendered or offered.
 			return InNames(field, { "sg_route", "sg_next", "sg_stop", "sg_hp", "sg_distance", "sg_eta", "sg_status", "sg_conflict",
 				"event_booking", "ready_startup", "released", "groundstatus", "holdingpoint",
 				"flightlevel", "scratchpad", "clearance", "callsign", "systemid", "tendency", "uk_stand",

@@ -120,7 +120,8 @@ namespace
 			}
 			if (match.empty()) { literal += text[offset++]; continue; }
 			if (!literal.empty()) { result.push_back({ std::move(literal), false }); literal.clear(); }
-			result.push_back({ std::string(match), true });
+			// Consume retired Smart Ground fields in existing profiles without printing their names.
+			if (match.substr(0, 3) != "sg_") result.push_back({ std::string(match), true });
 			offset += match.size();
 		}
 		if (!literal.empty()) result.push_back({ std::move(literal), false });
@@ -223,7 +224,7 @@ bool VsmrTags::UpdateTagVariant(const CompiledDefinition& definition,
 			{
 				const auto value = part.token ? target.tag.tokens.find(part.text) : target.tag.tokens.end();
 				if (value != target.tag.tokens.end()) element.text += value->second;
-				else if (!part.token || part.text.rfind("sg_", 0) != 0) element.text += part.text;
+				else element.text += part.text;
 			}
 			if (!detailed && ToLowerAsciiCopy(element.token) == "scratchpad" && element.text == "...") element.text.clear();
 			if (detailed && element.action == TAG_CITEM_HOLDINGPOINT && element.text.empty()) element.text = "HP";
