@@ -211,7 +211,7 @@ Path Engine::Impl::ControllerPath(const Track& track, const Path& prefix,
 bool Engine::Impl::ChangeStops(Track& track, const std::vector<std::string>& ids, std::string& error,
     const std::vector<std::string>& names, const std::vector<std::size_t>& after)
 {
-    if (track.path.empty() || !Fresh(track, lastAdvance) || track.departureComplete) {
+    if (track.path.empty() || !Fresh(track, lastAdvance) || track.departureComplete || track.pushing) {
         error = "A current active route is required"; return false;
     }
     std::vector<const Data::Stop*> markers;
@@ -374,6 +374,13 @@ void Engine::Impl::ApplyRoute(Track& track, Path candidate, bool controller) con
     const double observed = track.match.routeIndex >= 0 ? track.match.routeDistance : 0.0;
     track.progress = (std::min)(track.path.distance, keepPrefix ? (std::max)(previousProgress, observed) : observed);
     if (sameStop && track.deviationKind == 4) return;
+    if (wasOffTrack && track.deviationKind != 4 &&
+        (!track.match.valid || track.match.ambiguous || track.match.routeIndex < 0)) {
+        // Changing a limit on the original route does not put a deviating
+        // aircraft back on that route. Keep the last verified progress.
+        track.progress = (std::min)(track.path.distance, previousProgress);
+        return;
+    }
     track.offTrack = track.suspect = track.disregardEpisode = false;
     track.evidence = track.normalEvidence = track.deviationKind = 0;
 }
@@ -417,12 +424,15 @@ void Engine::Impl::RestoreInstructions(Track& track)
 
 bool Engine::Impl::BuildRouteEdit(const Track& track, const std::string& anchorId, const std::string& targetId, Path& candidate, std::string& error) const
 {
-    if (!Fresh(track, lastAdvance) || track.departureComplete || track.instructionsNeedReview) {
+    if (!Fresh(track, lastAdvance) || track.departureComplete || track.instructionsNeedReview || track.pushing) {
         error = "Review the assignment and current report before dragging the route"; return false;
     }
     const auto target = data.nodeById.find(targetId);
     if (target == data.nodeById.end() || !data.IsJunction(target->second)) { error = "Drop the point near a real taxiway intersection"; return false; }
-    const bool recovering = track.offTrack && !track.recovery.empty(); const Path& display = recovering ? track.recovery : track.Assigned();
+    const auto age = (std::max)(0.0, lastAdvance - track.sample.receivedAt) + track.sample.reportedAgeSeconds;
+    const bool recovering = track.offTrack && !track.recovery.empty() && age <= 10.0 && !track.match.ambiguous;
+    if (track.offTrack && !recovering) { error = "Waiting for a confirmed rejoin before moving route points"; return false; }
+    const Path& display = recovering ? track.recovery : track.Assigned();
     const double measured = recovering ? track.match.progress * data.edges[display.edges.front()].length : track.progress;
     auto anchor = display.nodes.end();
     for (std::size_t i = 1; i + 1 < display.nodes.size(); ++i) if (display.cumulative[i] > measured + 1.0 && data.nodes[display.nodes[i]].id == anchorId) { anchor = display.nodes.begin() + static_cast<std::ptrdiff_t>(i); break; }
@@ -481,7 +491,7 @@ bool Engine::SetTaxiwayRoute(const std::string& callsign, const std::string& tex
     if (found == impl_->tracks.end() || found->second.path.empty()) { error = "No assigned route or destination"; return false; }
     if (text.empty() || text.size() > 512) { error = "Enter a taxiway sequence, for example N B3 D C"; return false; }
     Track& track = found->second;
-    if (!Fresh(track, impl_->lastAdvance) || track.departureComplete) { error = "No current active route"; return false; }
+    if (!Fresh(track, impl_->lastAdvance) || track.departureComplete || track.pushing) { error = "No current active route"; return false; }
     std::string normalized;
     for (unsigned char c : text) {
         if (std::isalnum(c) || c == '#') normalized.push_back(static_cast<char>(std::toupper(c)));
@@ -562,7 +572,7 @@ bool Engine::ResetRoute(const std::string& callsign, std::string& error)
     if (found == impl_->tracks.end() || found->second.path.empty()) { error = "No assigned route or destination"; return false; }
     Track& track = found->second; Path prefix;
     if (!impl_->CurrentPrefix(track, prefix, error)) return false;
-    if (!Fresh(track, impl_->lastAdvance) || track.departureComplete) { error = "No current active route"; return false; }
+    if (!Fresh(track, impl_->lastAdvance) || track.departureComplete || track.pushing) { error = "No current active route"; return false; }
     if (!track.offTrack && !track.standard.empty() && track.standard.nodes.size() >= prefix.nodes.size() &&
         std::equal(prefix.nodes.begin(), prefix.nodes.end(), track.standard.nodes.begin()) &&
         std::equal(prefix.edges.begin(), prefix.edges.end(), track.standard.edges.begin())) {
@@ -600,7 +610,7 @@ bool Engine::Impl::StepHistory(const std::string& callsign, bool redo, std::stri
     if (source.empty()) { error = redo ? "No route edit to redo" : "No route edit to undo"; return false; }
     const Path& candidate = source.back();
     Path prefix;
-    if (track.offTrack || track.departureComplete || !Fresh(track, lastAdvance) ||
+    if (track.offTrack || track.departureComplete || track.pushing || !Fresh(track, lastAdvance) ||
         !data.Validate(candidate, track.context) || !CurrentPrefix(track, prefix, error)) {
         error = "The saved route is not legal from this observation"; return false;
     }

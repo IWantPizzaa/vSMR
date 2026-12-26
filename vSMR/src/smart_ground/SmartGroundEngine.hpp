@@ -112,6 +112,7 @@ public:
     Snapshot GetSnapshot(const std::string& callsign, double nowSeconds) const;
     Snapshot GetListSnapshot(const std::string& callsign, double nowSeconds) const;
     std::vector<std::pair<std::string, RoutePoint>> ActiveStops(double nowSeconds) const;
+    bool CompatibleHoldingPoints(const std::string& callsign, const std::string& runway, std::vector<std::string>& out, std::vector<std::string>* ppr = nullptr) const;
     std::string DepartureHoldingPoint(const std::string& callsign, double nowSeconds) const;
     std::vector<Snapshot> GetSnapshots(double nowSeconds) const;
     bool EditRoute(const std::string& callsign, const std::string& anchorNodeId, const std::string& targetNodeId, std::string& error);

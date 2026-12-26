@@ -97,8 +97,9 @@ struct QueueItem { Cost score{}; int index = -1; Cost cost{}; };
 struct Order { bool operator()(const QueueItem& a, const QueueItem& b) const { return Compare(a.score, b.score) > 0; } };
 }
 
-Path Data::Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller, const Path* prefix, const std::vector<int>& waypoints, const std::vector<std::string>& taxiways, const std::vector<const Stop*>& requiredStops) const
+Path Data::Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller, const Path* prefix, const std::vector<int>& waypoints, const std::vector<std::string>& taxiways, const std::vector<const Stop*>& requiredStops, SearchDiagnostics* diagnostics) const
 {
+    if (diagnostics) *diagnostics = {};
     Path failure;
     if (!ready || from < 0 || to < 0 || from >= static_cast<int>(nodes.size()) || to >= static_cast<int>(nodes.size())) return failure;
     const int origin = prefix && !prefix->nodes.empty() ? prefix->nodes.front() : from;
@@ -126,6 +127,9 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
     std::priority_queue<QueueItem, std::vector<QueueItem>, Order> queue;
     const double heuristic = Distance(nodes[from].p, nodes[to].p); queue.push({ { 0, 0, heuristic, heuristic }, 0, {} });
     std::unordered_set<int> fixedNodes; if (prefix && !prefix->nodes.empty()) fixedNodes.insert(prefix->nodes.begin(), prefix->nodes.end() - 1);
+    // The same directed arc is explored in multiple flow states. Resolve
+    // conditional restrictions once per direction for this search only.
+    std::vector<unsigned char> permission(edges.size() * 2);
     std::size_t expanded = 0;
     while (!queue.empty() && expanded++ < 800000) {
         const QueueItem item = queue.top(); queue.pop(); const Record current = records[item.index]; if (Compare(current.cost, item.cost) != 0) continue;
@@ -141,9 +145,19 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
         for (int edgeIndex : nodes[current.state.node].edges) {
             const auto& edge = edges[edgeIndex]; const int nextNode = edge.from == current.state.node ? edge.to : edge.from;
             if (current.state.node == to && current.state.stop < requiredStops.size()) continue;
-            if (fixedNodes.count(nextNode) || !AllowArc(edgeIndex, current.state.node, context) || !AllowTurn(current.state.incoming, current.state.node, edgeIndex, context)) continue;
-            State next = current.state; next.node = nextNode; next.incoming = edgeIndex; next.parking = ParkingPhase(edgeIndex, current.state.parking, origin, to); if (next.parking < 0) continue;
-            double apron = 0.0; int reentries = 0, changes = 0; if (!Step(compiled, current.state.flow, edgeIndex, next.flow, apron, reentries, changes)) continue;
+            if (fixedNodes.count(nextNode)) continue;
+            auto& arc = permission[2 * edgeIndex + (edge.from != current.state.node)];
+            if (!arc) arc = AllowArc(edgeIndex, current.state.node, context) ? 1 : 2;
+            if (arc == 2) { if (diagnostics) ++diagnostics->directions; continue; }
+            if (!AllowTurn(current.state.incoming, current.state.node, edgeIndex, context)) {
+                if (diagnostics && current.state.incoming != edgeIndex) ++diagnostics->turns;
+                continue;
+            }
+            State next = current.state; next.node = nextNode; next.incoming = edgeIndex; next.parking = ParkingPhase(edgeIndex, current.state.parking, origin, to); if (next.parking < 0) { if (diagnostics) ++diagnostics->parking; continue; }
+            double apron = 0.0; int reentries = 0, changes = 0; if (!Step(compiled, current.state.flow, edgeIndex, next.flow, apron, reentries, changes)) {
+                if (diagnostics) ++diagnostics->flow;
+                continue;
+            }
             if (next.waypoint < static_cast<int>(waypoints.size()) && waypoints[next.waypoint] == nextNode) next.waypoint++;
             // Stops may lie inside an edge. A node-only waypoint would allow
             // bypassing the actual line by approaching from the wrong turn.
@@ -178,6 +192,7 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
             Cost score = cost; const double distance = Distance(nodes[nextNode].p, nodes[to].p); score[2] += distance; score[3] += distance; queue.push({ score, recordIndex, cost });
         }
     }
+    if (diagnostics) diagnostics->limit = !queue.empty();
     return failure;
 }
 

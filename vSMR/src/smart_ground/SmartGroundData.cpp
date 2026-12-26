@@ -6,6 +6,16 @@
 #include <numeric>
 #include <stdexcept>
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+
 namespace VsmrSmartGround
 {
 namespace
@@ -26,13 +36,49 @@ void CheckArrays(const Json& value)
         CheckArrays(member->value);
     } else if (value.IsArray()) for (const auto& item : value.GetArray()) CheckArrays(item);
 }
-rapidjson::Document Read(const std::filesystem::path& directory, const char* name)
+std::string GraphDigest(const Json& operations, const Json& corridors, const Json& aircraft)
+{
+    if (!operations.HasMember("dataSha256") && !corridors.HasMember("dataSha256") && !aircraft.HasMember("dataSha256")) return {};
+    std::string expected;
+    for (const auto* document : { &operations, &corridors, &aircraft }) {
+        if (!document->HasMember("dataSha256") || !(*document)["dataSha256"].IsString() ||
+            (*document)["dataSha256"].GetStringLength() != 64) throw std::runtime_error("Missing or invalid Smart Ground dataSha256");
+        auto value = Text(*document, "dataSha256");
+        for (auto& c : value) if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        if (value.size() != 64 || value.find_first_not_of("0123456789abcdef") != std::string::npos)
+            throw std::runtime_error("Invalid Smart Ground dataSha256");
+        if (!expected.empty() && expected != value) throw std::runtime_error("Smart Ground manifests refer to different graphs");
+        expected = std::move(value);
+    }
+    return expected;
+}
+
+void VerifyGraph(std::string& bytes, const std::string& expected)
+{
+    // Hash the same bytes we parse. Normalize only Git's CRLF line endings.
+    if (bytes.find('\r') != std::string::npos) {
+        std::size_t next = 0;
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            if (bytes[i] != '\r' || i + 1 == bytes.size() || bytes[i + 1] != '\n') bytes[next++] = bytes[i];
+        bytes.resize(next);
+    }
+    std::array<unsigned char, 32> digest{};
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(bytes.data()), static_cast<ULONG>(bytes.size()),
+        digest.data(), static_cast<ULONG>(digest.size())) < 0) throw std::runtime_error("Could not verify Smart Ground graph");
+    constexpr char hex[] = "0123456789abcdef";
+    for (std::size_t i = 0; i < digest.size(); ++i)
+        if (hex[digest[i] >> 4] != expected[i * 2] || hex[digest[i] & 15] != expected[i * 2 + 1])
+            throw std::runtime_error("Smart Ground graph does not match the LFPG manifests");
+}
+
+rapidjson::Document Read(const std::filesystem::path& directory, const char* name, const std::string& expected = {})
 {
     std::ifstream input(directory / name, std::ios::binary); if (!input) throw std::runtime_error(std::string("Missing Smart Ground data: ") + name);
     input.seekg(0, std::ios::end); const std::streamoff length = input.tellg();
     if (length < 0 || length > 64 * 1024 * 1024) throw std::runtime_error("Smart Ground JSON exceeds input limit");
     input.seekg(0); std::string bytes(static_cast<std::size_t>(length), '\0'); input.read(bytes.data(), length);
     if (!input && length) throw std::runtime_error("Could not read complete Smart Ground JSON");
+    if (!expected.empty()) VerifyGraph(bytes, expected);
     rapidjson::Document document; VsmrJson::ParseDocument(document, bytes);
     if (document.HasParseError() || !document.IsObject()) throw std::runtime_error(std::string("Invalid Smart Ground JSON: ") + name);
     CheckArrays(document);
@@ -42,13 +88,146 @@ template<class Map> int Lookup(const Map& map, const std::string& id) { const au
 std::uint64_t Cell(int x, int y) { return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y); }
 std::uint32_t ZoneMask(const Json& values, const std::unordered_map<std::string, int>& ids) { std::uint32_t result = 0; for (const auto& value : values.GetArray()) result |= std::uint32_t(1) << Lookup(ids, value.GetString()); return result; }
 std::uint64_t AxisMask(const Json& values, const std::unordered_map<std::string, int>& ids) { std::uint64_t result = 0; for (const auto& value : values.GetArray()) result |= std::uint64_t(1) << Lookup(ids, value.GetString()); return result; }
+
+std::string StandCode(std::string name)
+{
+    name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return c == ' ' || c == '\t'; }), name.end());
+    for (auto& c : name) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    if (name.compare(0, 6, "STAND:") == 0) name.erase(0, 6);
+    return name;
+}
+
+// Only toggle padding on one-digit stand numbers. Never drop a suffix
+// or split a combined stand (e.g. S06B and U01/U02).
+std::string AlternateStandCode(std::string code)
+{
+    const auto at = code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    if (!at || at == std::string::npos) return {};
+    const auto number = at + (code[at] == '0' ? 1 : 0);
+    if (number >= code.size() || code[number] < '1' || code[number] > '9') return {};
+    if (code.size() > number + 1 && (code.size() != number + 2 || code.back() < 'A' || code.back() > 'Z')) return {};
+    if (number == at) code.insert(at, 1, '0');
+    else code.erase(at, 1);
+    return code;
+}
+
+using StandLabels = std::unordered_map<std::string, Point>;
+constexpr double StandLabelRadius = 20.0;
+
+void BindParkingNodes(Data& data, const StandLabels& labels, const Json& operations)
+{
+    // At R the imported endpoints are coarse apron junctions (R5 and R6
+    // even share one). At I, five spur names repeat on separate branches
+    // and one lead-in is unnamed. Only use these reviewed graph vertices
+    // while the label, spur and ownership still agree. Never draw a link.
+    std::unordered_set<std::string> seenLabels, seenNodes;
+    for (const auto& binding : Array(operations, "standBindings").GetArray()) {
+        const auto code = Text(binding, "label"), nodeId = Text(binding, "nodeId"), spur = Text(binding, "spur");
+        if (code.empty() || code != StandCode(code) || nodeId.empty() || spur.empty() ||
+            !binding.HasMember("junction") || !binding["junction"].IsBool() ||
+            !seenLabels.insert(code).second || !seenNodes.insert(nodeId).second)
+            throw std::runtime_error("Invalid or duplicate Smart Ground stand binding");
+        const bool junction = Boolean(binding, "junction");
+        const auto label = labels.find(code);
+        const auto node = data.nodeById.find(nodeId);
+        const auto labelId = "stand:" + code;
+        if (label == labels.end() || node == data.nodeById.end() || data.locations.count(labelId)) continue;
+        const auto& vertex = data.nodes[node->second];
+        if (Distance(vertex.p, label->second) > StandLabelRadius || vertex.edges.size() != (junction ? 2U : 1U)) continue;
+        if (std::any_of(vertex.edges.begin(), vertex.edges.end(), [&](int index) {
+            return data.edges[index].kind != 1 || data.edges[index].name != spur;
+        })) continue;
+        if (std::any_of(data.locations.begin(), data.locations.end(), [&](const auto& item) {
+            return item.second.node == node->second;
+        })) continue;
+        const auto owner = data.locations.find("stand:" + spur);
+        if (junction) {
+            if (StandCode(spur) != code && StandCode(spur) != AlternateStandCode(code)) continue;
+            if (owner == data.locations.end() || owner->second.kind != 1) continue;
+            const auto& old = data.nodes[owner->second.node];
+            if (old.parkingComponent != vertex.parkingComponent || Distance(old.p, label->second) <= StandLabelRadius) continue;
+            owner->second.node = node->second;
+        } else {
+            if (std::any_of(labels.begin(), labels.end(), [&](const auto& item) {
+                return item.first != code && Distance(item.second, vertex.p) <= StandLabelRadius;
+            })) continue;
+            if (spur != "Stand lead-in" && (owner == data.locations.end() ||
+                owner->second.kind != 1 || data.nodes[owner->second.node].parkingComponent == vertex.parkingComponent)) continue;
+            data.locations.emplace(labelId, Location{ labelId, code, node->second, 1 });
+        }
+    }
+}
+
+void IndexParking(Data& data, const Json& graph, const Json& operations)
+{
+    std::vector<int> parent(data.nodes.size());
+    std::iota(parent.begin(), parent.end(), 0);
+    const auto root = [&](int n) {
+        while (parent[n] != n) { parent[n] = parent[parent[n]]; n = parent[n]; }
+        return n;
+    };
+    for (const auto& edge : data.edges) if (edge.kind == 1) parent[root(edge.from)] = root(edge.to);
+    for (const auto& edge : data.edges) if (edge.kind == 1)
+        data.nodes[edge.from].parkingComponent = data.nodes[edge.to].parkingComponent = root(edge.from);
+
+    StandLabels labels;
+    for (const auto& label : Array(graph, "labels").GetArray()) {
+        if (Text(label, "kind") != "stand") continue;
+        const auto inserted = labels.emplace(StandCode(Text(label, "name")), Point{ Number(label, "x", Infinity), Number(label, "y", Infinity) });
+        if (!inserted.second) inserted.first->second = { Infinity, Infinity };
+    }
+    BindParkingNodes(data, labels, operations);
+
+    // Exclude isolated parking islands from routing. Retain the locations
+    // for position matching so an aircraft there isn't put on a nearby spur.
+    for (const auto& edge : data.edges) if (edge.kind == 0) parent[root(edge.from)] = root(edge.to);
+    std::unordered_set<int> reachable;
+    for (const auto& access : data.accesses) reachable.insert(root(access.node));
+    for (const auto& [id, location] : data.locations) {
+        if (location.kind != 1) continue;
+        const auto code = StandCode(id);
+        const auto label = labels.find(code);
+        const bool valid = (reachable.empty() || reachable.count(root(location.node))) &&
+            (id == "stand:" + code || label == labels.end() || Distance(label->second, data.nodes[location.node].p) <= StandLabelRadius);
+        if (!data.standAliases.emplace(code, valid ? id : "").second) data.standAliases[code].clear();
+    }
+    for (const auto& [id, location] : data.locations) {
+        if (location.kind != 1) continue;
+        const auto code = StandCode(id);
+        const auto alternate = AlternateStandCode(code);
+        if (alternate.empty() || data.standAliases.count(alternate) || data.standAliases.at(code) != id) continue;
+        const auto label = labels.find(alternate);
+        if (label != labels.end() && Distance(label->second, data.nodes[location.node].p) > StandLabelRadius) continue;
+        data.standAliases.emplace(alternate, id);
+    }
+}
+}
+
+std::string Data::ResolveStand(const std::string& id) const
+{
+    if (id.empty()) return {};
+    const auto found = standAliases.find(StandCode(id));
+    return found == standAliases.end() ? std::string() : found->second;
 }
 
 void Data::Load(const std::string& directory)
 {
     *this = Data();
     const auto path = std::filesystem::u8path(directory);
-    const auto graph = Read(path, "lfpg.json"), operations = Read(path, "lfpg_operations.json"), corridors = Read(path, "lfpg_corridors.json"), aircraft = Read(path, "lfpg_aircraft_restrictions.json");
+    const auto operations = Read(path, "lfpg_operations.json"), corridors = Read(path, "lfpg_corridors.json"), aircraft = Read(path, "lfpg_aircraft_restrictions.json");
+    const auto digest = GraphDigest(operations, corridors, aircraft);
+    const auto graph = Read(path, "lfpg.json", digest);
+    // Standalone, unversioned graphs have no manifest contract. A packaged
+    // cycle must always pin all three rule sets to the same LFPG graph.
+    if (graph.HasMember("metadata")) {
+        const auto& meta = graph["metadata"];
+        if (Text(meta, "airport") != "LFPG" || Number(meta, "schemaVersion") != 1)
+            throw std::runtime_error("Invalid Smart Ground graph metadata");
+        if (digest.empty()) throw std::runtime_error("Missing Smart Ground dataSha256");
+        for (const auto* manifest : { &operations, &corridors, &aircraft })
+            if (Number(*manifest, "version") != 1 || Array(*manifest, "edgeRules").Empty())
+                throw std::runtime_error("Unsupported or incomplete Smart Ground rules");
+    }
     // Replays and early reports sometimes carry only the type designator.
     // Use the same dimensions as the radar before applying the unknown-type fallback.
     for (const char* file : { "ICAO_Aircraft.json", "aircraft_types.json" }) {
@@ -101,7 +280,9 @@ void Data::Load(const std::string& directory)
         }
     for (const auto& value : Array(corridors, "axes").GetArray()) {
         const int index = static_cast<int>(axisIds.size()); if (index >= 63) throw std::runtime_error("Too many Smart Ground axes");
-        axisIds[Text(value, "id")] = index; axisEdges.emplace_back();
+        const auto axisId = Text(value, "id");
+        if (axisId.empty() || !axisIds.emplace(axisId, index).second) throw std::runtime_error("Invalid or duplicate Smart Ground axis");
+        axisEdges.emplace_back();
         const std::string role = Text(value, "role");
         for (const auto& id : Array(value, "edgeIds").GetArray()) {
             const int e = Lookup(edgeById, id.GetString()); axisEdges.back().insert(e);
@@ -112,8 +293,9 @@ void Data::Load(const std::string& directory)
     }
     for (const auto& value : Array(corridors, "zones").GetArray()) {
         const int index = static_cast<int>(zoneIds.size()); if (index >= 31) throw std::runtime_error("Too many Smart Ground zones");
-        zoneIds[Text(value, "id")] = index; zonePortals.emplace_back();
-        for (const auto& id : Array(value, "standIds").GetArray()) { auto found = locations.find(id.GetString()); if (found != locations.end()) found->second.zones |= std::uint32_t(1) << index; }
+        const auto zoneId = Text(value, "id");
+        if (zoneId.empty() || !zoneIds.emplace(zoneId, index).second) throw std::runtime_error("Invalid or duplicate Smart Ground zone");
+        zonePortals.emplace_back();
         for (const auto& id : Array(value, "edgeIds").GetArray()) edges[Lookup(edgeById, id.GetString())].zones |= std::uint32_t(1) << index;
         for (const auto& id : Array(value, "portalEdgeIds").GetArray()) zonePortals.back().insert(Lookup(edgeById, id.GetString()));
     }
@@ -127,15 +309,32 @@ void Data::Load(const std::string& directory)
     auto readRule = [&](const Json& value, bool conditional) {
         Rule rule; rule.configuration = ConfigurationMask(Text(value, "configuration", "both")); rule.movement = MovementMask(Text(value, "movement", "both"));
         const auto direction = Text(value, "direction"); rule.direction = direction == "forward" ? 1 : direction == "reverse" ? -1 : 0; rule.conditional = conditional;
-        if (conditional && value.HasMember("condition") && value["condition"].IsObject()) {
+        if (conditional && value.HasMember("condition")) {
             const auto& condition = value["condition"];
+            if (!condition.IsObject()) throw std::runtime_error("Invalid Smart Ground condition");
+            for (auto member = condition.MemberBegin(); member != condition.MemberEnd(); ++member) {
+                const std::string key = member->name.GetString();
+                if (key != "typeCodes" && key != "excludedTypeCodes" && key != "wingspanMetres" && key != "airportFlags")
+                    throw std::runtime_error("Unsupported Smart Ground condition: " + key);
+            }
             for (const auto& type : Array(condition, "typeCodes").GetArray()) rule.condition.types.emplace_back(type.GetString());
             for (const auto& type : Array(condition, "excludedTypeCodes").GetArray()) rule.condition.excludedTypes.emplace_back(type.GetString());
-            if (condition.HasMember("wingspanMetres") && condition["wingspanMetres"].IsObject()) {
-                const auto& bounds = condition["wingspanMetres"]; rule.condition.gt = Number(bounds, "gt", -Infinity); rule.condition.gte = Number(bounds, "gte", -Infinity); rule.condition.lt = Number(bounds, "lt", Infinity); rule.condition.lte = Number(bounds, "lte", Infinity);
+            if (condition.HasMember("wingspanMetres")) {
+                const auto& bounds = condition["wingspanMetres"];
+                if (!bounds.IsObject()) throw std::runtime_error("Invalid Smart Ground wingspan limits");
+                for (auto bound = bounds.MemberBegin(); bound != bounds.MemberEnd(); ++bound) {
+                    const std::string key = bound->name.GetString();
+                    if (!bound->value.IsNumber() || (key != "gt" && key != "gte" && key != "lt" && key != "lte"))
+                        throw std::runtime_error("Invalid Smart Ground wingspan limit");
+                }
+                rule.condition.gt = Number(bounds, "gt", -Infinity); rule.condition.gte = Number(bounds, "gte", -Infinity); rule.condition.lt = Number(bounds, "lt", Infinity); rule.condition.lte = Number(bounds, "lte", Infinity);
             }
             for (const auto& flag : Array(condition, "airportFlags").GetArray()) {
-                const std::string name = flag.GetString(); if (name == "colored-dual-axis") rule.condition.flags |= 1; else if (name == "southwest-deicing-occupied") rule.condition.flags |= 2; else throw std::runtime_error("Unsupported Smart Ground conditional flag");
+                if (!flag.IsString()) throw std::runtime_error("Invalid Smart Ground conditional flag");
+                const std::string name = flag.GetString();
+                if (name == "colored-dual-axis") rule.condition.flags |= 1;
+                else if (name == "southwest-deicing-occupied") rule.condition.flags |= 2;
+                else throw std::runtime_error("Unsupported Smart Ground conditional flag");
             }
         }
         return rule;
@@ -179,10 +378,14 @@ void Data::Load(const std::string& directory)
         policy.mainRequired = Boolean(value, "requireMainAxis"); policy.differentZones = Boolean(value, "differentZonesOnly"); policies.push_back(std::move(policy));
     }
     std::sort(policies.begin(), policies.end(), [](const Policy& a, const Policy& b) { return a.priority != b.priority ? a.priority > b.priority : a.id < b.id; });
-    std::vector<int> parent(nodes.size()); std::iota(parent.begin(), parent.end(), 0);
-    const auto root = [&](int n) { while (parent[n] != n) n = parent[n]; return n; };
-    for (const auto& edge : edges) if (edge.kind == 1) parent[root(edge.from)] = root(edge.to);
-    for (const auto& edge : edges) if (edge.kind == 1) { nodes[edge.from].parkingComponent = root(edge.from); nodes[edge.to].parkingComponent = root(edge.to); }
+    IndexParking(*this, graph, operations);
+    for (const auto& zone : Array(corridors, "zones").GetArray()) {
+        const auto index = Lookup(zoneIds, Text(zone, "id"));
+        for (const auto& id : Array(zone, "standIds").GetArray()) {
+            const auto found = locations.find(ResolveStand(id.GetString()));
+            if (found != locations.end()) found->second.zones |= std::uint32_t(1) << index;
+        }
+    }
     for (std::size_t i = 0; i < edges.size(); ++i) {
         const auto& edge = edges[i]; const auto a = nodes[edge.from].p, b = nodes[edge.to].p;
         for (int x = static_cast<int>(std::floor((std::min)(a.x, b.x) / 100.0)); x <= static_cast<int>(std::floor((std::max)(a.x, b.x) / 100.0)); ++x)

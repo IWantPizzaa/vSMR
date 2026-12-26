@@ -1,6 +1,88 @@
 #include "SmartGroundOriginTests.hpp"
 #include "smart_ground/SmartGroundInternal.hpp"
+#include "shared/JsonDocument.hpp"
 #include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iterator>
+
+namespace
+{
+using namespace VsmrSmartGround;
+
+std::unordered_map<std::string, Point> GateLabels(const std::filesystem::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    rapidjson::Document json;
+    VsmrJson::ParseDocument(json, bytes);
+    std::unordered_map<std::string, Point> labels;
+    if (json.HasParseError() || !json.IsObject() || !json.HasMember("features") || !json["features"].IsArray()) return labels;
+    for (const auto& feature : json["features"].GetArray()) {
+        const auto& props = feature["properties"];
+        if (!props.HasMember("style_id") || props["style_id"] != "label.gates") continue;
+        const auto& coordinates = feature["geometry"]["coordinates"];
+        labels.emplace(props["text-field"].GetString(), Project(coordinates[1].GetDouble(), coordinates[0].GetDouble()));
+    }
+    return labels;
+}
+
+void CheckParkingFiles(std::vector<std::string>& failures)
+{
+    const auto temp = std::filesystem::temp_directory_path() /
+        ("vsmr-stand-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!std::filesystem::create_directory(temp)) { failures.emplace_back("Could not create parking test folder"); return; }
+    const std::string graph = R"({"nodes":[{"id":"A","x":0,"y":0},{"id":"B","x":60,"y":0}],"edges":[{"id":"AB","from":"A","to":"B","kind":"parking_position","name":"Stand lead-in","length":60}],"locations":[{"id":"stand:M01","kind":"stand","nodeId":"A"},{"id":"stand:R 1","kind":"stand","nodeId":"A"},{"id":"stand:R1","kind":"stand","nodeId":"B"}],"labels":[{"name":"I50","kind":"stand","x":0,"y":0}]})";
+    const std::string digest = "085bef6c502b507050df96c945aac62b060300529c5541a327054077888f7cae"; // graph + LF
+    const std::string binding = R"({"label":"I50","nodeId":"A","spur":"Stand lead-in","junction":false})";
+    const auto manifest = [&](const char* name, const std::string& hash, const std::string& bindings = {}) {
+        auto file = std::ofstream(temp / name, std::ios::binary);
+        file << R"({"airport":"LFPG")";
+        if (!hash.empty()) file << R"(,"dataSha256":")" << hash << '"';
+        file << R"(,"standBindings":[)" << bindings << "]}";
+    };
+    std::ofstream(temp / "lfpg.json", std::ios::binary) << graph << "\r\n";
+    manifest("lfpg_operations.json", digest, binding);
+    manifest("lfpg_corridors.json", digest);
+    manifest("lfpg_aircraft_restrictions.json", digest);
+    Data data;
+    data.Load(temp.u8string());
+    if (!data.ready || data.ResolveStand("M1") != "stand:M01" || !data.ResolveStand("I50").empty() ||
+        !data.ResolveStand("R01").empty() || !data.ResolveStand("R1").empty())
+        failures.emplace_back("Stand matching must reject duplicate spellings and occupied endpoints on a valid CRLF graph");
+    Engine engine;
+    std::string error;
+    const auto rejects = [&](const std::string& reason) {
+        if (engine.Load(temp.u8string(), error) || engine.IsReady() || error.find(reason) == std::string::npos)
+            failures.push_back("Expected rejection for " + reason + ", got " + error);
+    };
+    manifest("lfpg_operations.json", digest, binding + "," + binding);
+    rejects("duplicate Smart Ground stand binding");
+    manifest("lfpg_operations.json", digest);
+    manifest("lfpg_corridors.json", {});
+    rejects("dataSha256");
+    manifest("lfpg_corridors.json", std::string(64, '0'));
+    rejects("different graphs");
+    manifest("lfpg_corridors.json", digest);
+    std::ofstream(temp / "lfpg.json", std::ios::binary) << graph << " \n";
+    rejects("does not match");
+    manifest("lfpg_operations.json", {});
+    manifest("lfpg_corridors.json", {});
+    manifest("lfpg_aircraft_restrictions.json", {});
+    std::ofstream(temp / "lfpg.json") << R"({"metadata":{"airport":"LFPG","schemaVersion":1}})";
+    rejects("dataSha256");
+    std::ofstream(temp / "lfpg.json") << graph;
+    const auto badCondition = [&](const std::string& value) {
+        std::ofstream(temp / "lfpg_aircraft_restrictions.json")
+            << R"({"airport":"LFPG","edgeRules":[{"edgeIds":["AB"],"condition":)" << value << "}]}";
+    };
+    badCondition(R"({"airportFlags":[{"id":"invalid"}]})");
+    rejects("conditional flag");
+    badCondition(R"({"wingspanMetres":{"gt":"36"}})");
+    rejects("wingspan limit");
+    std::filesystem::remove_all(temp);
+}
+}
 
 std::vector<std::string> RunSmartGroundOriginTests(const std::filesystem::path& root)
 {
@@ -12,6 +94,33 @@ std::vector<std::string> RunSmartGroundOriginTests(const std::filesystem::path& 
     Engine engine; std::string error;
     expect(engine.Load(directory.u8string(), error), "catalogues load: " + error);
     Context context; context.configuration = "east"; context.runway = "08L"; context.holdingPointId = "T3"; context.profile = { "A320", 35.8, 37.57 };
+    CheckParkingFiles(failures);
+    const auto labels = GateLabels(directory.parent_path() / "AVISO" / "LFPG.geojson");
+    const auto connected = std::count_if(labels.begin(), labels.end(), [&](const auto& entry) {
+        return !data.ResolveStand(entry.first).empty();
+    });
+    expect(labels.size() == 492 && connected >= 442, "at least 442 of the 492 distinct bundled LFPG AVISO gates are connected");
+    expect(data.ResolveStand("  stand:m9 ") == "stand:M09" && data.ResolveStand(" r 11 ") == "stand:R 11" &&
+        data.ResolveStand("C04A") == "stand:C4A", "prefix, case, spacing and padding normalize without losing a suffix");
+    for (const std::string id : { "N03", "N31", "P80", "P81", "P82", "P83", "P84", "PH1", "PH2", "S08B", "I3A", "V03", "X999" })
+        expect(data.ResolveStand(id).empty(), "no route guessed for isolated, ambiguous or unknown " + id);
+    Context arrivalContext = context; arrivalContext.movement = "arrival"; arrivalContext.runway = "09L"; arrivalContext.holdingPointId.clear();
+    std::unordered_set<int> resolvedNodes;
+    for (const std::string id : { "C04A", "N06", "R05", "R06", "R07", "R08", "R09", "R11", "W04", "W05", "X04", "X05",
+        "I35", "I36", "I37", "I38", "I39", "I50" }) {
+        const auto found = data.locations.find(data.ResolveStand(id));
+        if (found == data.locations.end() || !labels.count(id)) { expect(false, id + " has an AVISO label and a graph stand"); continue; }
+        const auto& vertex = data.nodes[found->second.node];
+        expect(resolvedNodes.insert(found->second.node).second && Distance(vertex.p, labels.at(id)) <= 20,
+            id + " has its own connected parking vertex within 20 m of its AVISO label");
+        const auto outbound = engine.FindRoute("stand:" + id, "operation:departure:08L:T3", context);
+        const auto inbound = engine.FindRoute("operation:arrival:09L:K6", "stand:" + id, arrivalContext);
+        expect(outbound.available && !outbound.nodeIds.empty() && outbound.nodeIds.front() == vertex.id &&
+            inbound.available && !inbound.nodeIds.empty() && inbound.nodeIds.back() == vertex.id, id + " uses its actual lead-in for arrivals and departures");
+    }
+    expect(data.locations.at("stand:R5").node != data.locations.at("stand:R6").node, "R05 and R06 no longer share an apron junction");
+    expect(data.locations.at("stand:W4").zones != 0 && data.locations.at("stand:N6").zones != 0 &&
+        data.locations.at("stand:I35").zones != 0, "corridor zones follow aliases and recovered stand endpoints");
     const auto stand = data.locations.find("stand:M09");
     expect(stand != data.locations.end(), "M09 graph stand exists"); if (stand == data.locations.end()) return failures;
     Sample gate; gate.callsign = "OFFLINEGATE"; gate.sessionId = "offline"; gate.sequence = 1; gate.receivedAt = 100;
@@ -34,6 +143,12 @@ std::vector<std::string> RunSmartGroundOriginTests(const std::filesystem::path& 
     preferred.holdingPointId = "T4"; engine.SetContext(gate.callsign, preferred);
     expect(engine.DepartureHoldingPoint(gate.callsign, 100) == "T4", "a manual HP overrides the profile preference");
     preferred.holdingPointId.clear(); preferred.preferredHoldingPointId = "T1"; engine.SetContext(gate.callsign, preferred);
+    std::vector<std::string> supported, ppr;
+    expect(engine.CompatibleHoldingPoints(gate.callsign, "RWY 8l", supported, &ppr) &&
+        std::find(supported.begin(), supported.end(), "T3") != supported.end() &&
+        std::find(ppr.begin(), ppr.end(), "T1") != ppr.end() &&
+        std::find(ppr.begin(), ppr.end(), "T3") == ppr.end(),
+        "HP catalog uses normalized runway IDs and marks manual PPR choices");
     const auto fallback = engine.DepartureHoldingPoint(gate.callsign, 100);
     expect(!fallback.empty() && fallback != "T1", "a PPR-only preference falls back to a legal access");
     expect(engine.DepartureHoldingPoint(gate.callsign, 121).empty(), "an expired route cannot supply a tag HP");

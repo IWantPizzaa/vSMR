@@ -4,6 +4,8 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -12,6 +14,7 @@ namespace VsmrSmartGround
 {
 constexpr double Pi = 3.14159265358979323846;
 constexpr double KnotsToMetres = 0.514444;
+inline constexpr double MaxConflictAgeSeconds = 10.0;
 constexpr double Infinity = std::numeric_limits<double>::infinity();
 struct Point { double x = 0.0, y = 0.0; };
 inline double Distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -78,6 +81,12 @@ void MarkControllerSegments(Path& candidate, const Path& standard);
 struct Match { bool valid = false, ambiguous = false, opposite = false; int edge = -1, from = -1, to = -1, routeIndex = -1; double progress = 0.0, routeDistance = 0.0, distance = Infinity, score = Infinity, heading = 0.0; Point p; };
 struct PhysicalMotion { double start = 0.0, end = 0.0; Point p, velocity; double body = 0.0, padding = 0.0; };
 double SweptEnvelopeProximity(const Profile& first, const std::vector<PhysicalMotion>& a, const Profile& second, const std::vector<PhysicalMotion>& b, double marginMetres);
+struct SearchDiagnostics
+{
+    std::size_t directions = 0, turns = 0, flow = 0, parking = 0;
+    bool limit = false;
+    std::string Describe(const Context& context) const;
+};
 struct Data
 {
     struct Stop { int edge; double fraction; RoutePoint point; Point label; };
@@ -89,6 +98,8 @@ struct Data
     std::vector<Node> nodes; std::vector<Edge> edges; std::vector<Rule> rules;
     std::unordered_map<std::string, int> nodeById, edgeById;
     std::unordered_map<std::string, Location> locations;
+    std::unordered_map<std::string, std::string> standAliases;
+    std::string ResolveStand(const std::string& id) const;
     std::unordered_map<std::string, Profile> aircraftDimensions;
     std::unordered_map<int, std::vector<Turn>> turns;
     std::unordered_map<int, std::vector<Checkpoint>> checkpoints;
@@ -105,7 +116,7 @@ struct Data
     Profile EffectiveProfile(const Profile& profile) const;
     FlowContext Compile(const Context& context, const std::string& origin, const std::string& destination, int from, int to, bool controller) const;
     bool Step(const FlowContext& context, const FlowState& previous, int edge, FlowState& next, double& apron, int& reentries, int& axisChanges) const;
-    Path Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller = false, const Path* fixedPrefix = nullptr, const std::vector<int>& waypoints = {}, const std::vector<std::string>& taxiways = {}, const std::vector<const Stop*>& requiredStops = {}) const;
+    Path Search(int from, int to, const Context& context, const std::string& originId, const std::string& destinationId, bool controller = false, const Path* fixedPrefix = nullptr, const std::vector<int>& waypoints = {}, const std::vector<std::string>& taxiways = {}, const std::vector<const Stop*>& requiredStops = {}, SearchDiagnostics* diagnostics = nullptr) const;
     bool Validate(const Path& path, const Context& context) const;
     void Rebuild(Path& path) const;
     Match Associate(Point p, double heading, double speed, const Path& path, double previousDistance, double expectedAdvance, bool useContinuity, bool afterPush = false) const;
@@ -151,6 +162,14 @@ struct Engine::Impl
     Data data; std::unordered_map<std::string, Track> tracks; std::unordered_map<std::string, CollisionState> pairs;
     double lastAdvance = -Infinity;
     std::uint64_t nextPreviewRevision = 1;
+    // Only reusable standard searches are cached. A directed prefix is
+    // either absent or one measured arc. Controller edits bypass the cache.
+    using StandardKey = std::tuple<int, int, int, std::string, std::string, std::string, std::string,
+        std::string, std::string, std::string, double, bool, bool>;
+    struct StandardResult { Path path; SearchDiagnostics diagnostics; };
+    std::map<StandardKey, StandardResult> standardCache;
+    const StandardResult& StandardRoute(int from, int to, const Context& context, const std::string& origin,
+        const std::string& destination, const Path* observed = nullptr);
     void EnsureRoute(Track& track, double now);
     void BuildStandardRoute(Track& track, double now);
     Snapshot SnapshotFor(const std::string& callsign, const Track& track, double now, bool geometry = true) const;

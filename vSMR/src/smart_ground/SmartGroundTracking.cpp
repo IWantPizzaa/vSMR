@@ -1,4 +1,5 @@
 #include "smart_ground/SmartGroundInternal.hpp"
+#include "aircraft/HoldingPointIdentifiers.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -58,7 +59,16 @@ Match Data::Associate(Point point, double heading, double speed, const Path& pat
         if (afterPush && std::abs(Wrap(alternative.heading - best.heading)) < Pi / 6.0
             && ((alternative.to == best.from && alternative.progress == 1.0 && best.progress > 0.0)
                 || (alternative.from == best.to && alternative.progress == 0.0 && best.progress < 1.0))) continue;
-        if (alternative.score - best.score < 4.0 && Distance(alternative.p, best.p) > 2.0) { best.ambiguous = true; break; }
+        // Continuity favours the assigned line, but cannot resolve a true
+        // tie between parallel taxiways or equally plausible push exits.
+        const bool sameBearing = std::abs(Wrap(alternative.heading - best.heading)) < Pi / 9.0;
+        const double separation = Distance(alternative.p, best.p);
+        const bool parallelTie = sameBearing && separation > 8.0 && std::abs(alternative.distance - best.distance) < 3.0 &&
+            edges[best.edge].kind == 0 && edges[alternative.edge].kind == 0;
+        const bool forkTie = afterPush && !sameBearing && alternative.score - best.score < 2.0;
+        if (parallelTie || forkTie || (alternative.score - best.score < 4.0 && separation > 2.0)) {
+            best.ambiguous = true; break;
+        }
     }
     // At a fork within source positional precision, do not choose a future turn.
     if (speed < 1.5) for (int n : { edges[best.edge].from, edges[best.edge].to }) if (IsJunction(n) && Distance(point, nodes[n].p) < 6.0) best.ambiguous = true;
@@ -67,8 +77,32 @@ Match Data::Associate(Point point, double heading, double speed, const Path& pat
 
 namespace
 {
-std::string StandKey(std::string id) { if (!id.empty() && id.rfind("stand:", 0) != 0) id = "stand:" + id; return id; }
 bool Contains(const std::vector<std::string>& values, const std::string& value) { return values.empty() || std::find(values.begin(), values.end(), value) != values.end(); }
+// Keep a stable intent across providers and unordered runway snapshots.
+// An unknown explicit ID must remain explicit (never infer another stand).
+Context NormalizeContext(const Data& data, Context context)
+{
+    using namespace VsmrHoldingPoint;
+    if (!context.standId.empty()) {
+        const auto key = data.ResolveStand(context.standId);
+        if (!key.empty()) context.standId = key;
+    }
+    const auto runway = NormalizeRunway(context.runway);
+    if (!runway.empty()) context.runway = runway;
+    const auto hp = NormalizeRoutingPoint(context.holdingPointId);
+    if (!hp.empty()) context.holdingPointId = hp;
+    context.preferredHoldingPointId = NormalizeRoutingPoint(context.preferredHoldingPointId);
+    for (auto* active : { &context.activeArrivalRunways, &context.activeDepartureRunways }) {
+        for (auto& id : *active) {
+            const auto normalized = NormalizeRunway(id);
+            if (!normalized.empty()) id = normalized;
+        }
+        std::sort(active->begin(), active->end());
+        active->erase(std::unique(active->begin(), active->end()), active->end());
+    }
+    return context;
+}
+
 bool SameRouteIntent(const Context& a, const Context& b)
 {
     return a.airport == b.airport && a.configuration == b.configuration && a.movement == b.movement && a.standId == b.standId && a.runway == b.runway && a.holdingPointId == b.holdingPointId
@@ -81,9 +115,17 @@ std::string AccessName(const std::string& locationId)
     const auto separator = locationId.rfind(':');
     return separator == std::string::npos ? locationId : locationId.substr(separator + 1);
 }
+bool CompatibleAccess(const Access& access, const Context& context)
+{
+    const bool arrival = context.movement == "arrival";
+    return (access.configuration & ConfigurationMask(context.configuration)) &&
+        access.role == context.movement && (context.runway.empty() || access.runway == context.runway) &&
+        Contains(arrival ? context.activeArrivalRunways : context.activeDepartureRunways, access.runway);
+}
+
 std::string AssignedHoldingPoint(const Track& track, double now)
 {
-    if (track.context.movement != "departure" || track.path.empty() || !track.hasSample
+    if (track.context.movement != "departure" || track.path.empty() || !track.hasSample || track.pushing
         || (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds > 20.0) return {};
     return AccessName(track.destinationId);
 }
@@ -112,6 +154,41 @@ bool CrossedDepartureHold(const Data& data, const Track& track, double dt)
 }
 }
 
+std::string SearchDiagnostics::Describe(const Context& context) const
+{
+    if (limit) return "Search limit reached. Try a different access or a shorter instruction";
+    std::string reason = "No legal route";
+    if (!context.profile.typeCode.empty()) reason += " for " + context.profile.typeCode;
+    if (!context.runway.empty()) reason += " / " + context.runway;
+    if (!context.holdingPointId.empty()) reason += " / " + context.holdingPointId;
+    if (context.coloredDualAxis) reason += " (dual axes)";
+    if (context.southwestDeicingOccupied) reason += " (SW occupied)";
+    // Reasons encountered during exploration, not a claim that one
+    // individual blocked edge is the sole cause of a disconnected path.
+    std::string blocks;
+    const auto add = [&](const char* name) { if (!blocks.empty()) blocks += ", "; blocks += name; };
+    if (directions) add("direction or vehicle limits");
+    if (turns) add("turns");
+    if (flow) add("flow");
+    if (parking) add("parking access");
+    return reason + (blocks.empty() ? ". Check endpoint connectivity" : ". Blocked during search: " + blocks);
+}
+
+const Engine::Impl::StandardResult& Engine::Impl::StandardRoute(int from, int to, const Context& context,
+    const std::string& origin, const std::string& destination, const Path* observed)
+{
+    const auto profile = data.EffectiveProfile(context.profile);
+    StandardKey key{from, to, observed ? observed->edges.front() : -1, origin, destination,
+        context.configuration, context.movement, context.runway, context.holdingPointId,
+        profile.typeCode, profile.wingspanMetres, context.coloredDualAxis, context.southwestDeicingOccupied};
+    auto found = standardCache.find(key);
+    if (found != standardCache.end()) return found->second;
+    if (standardCache.size() >= 256) standardCache.erase(standardCache.begin());
+    auto& result = standardCache[std::move(key)];
+    result.path = data.Search(from, to, context, origin, destination, false, observed, {}, {}, {}, &result.diagnostics);
+    return result;
+}
+
 void Engine::Impl::EnsureRoute(Track& track, double now)
 {
     BuildStandardRoute(track, now);
@@ -127,9 +204,11 @@ void Engine::Impl::BuildStandardRoute(Track& track, double now)
     const Context& context = track.context; const bool arrival = context.movement == "arrival";
     if (context.movement != "departure" && !arrival) { track.routeError = "No LFPG departure or arrival intent identified"; return; }
     if (context.configuration != "east" && context.configuration != "west") { track.routeError = "No active LFPG runway configuration identified"; return; }
-    auto stand = data.locations.find(StandKey(context.standId));
+    auto stand = data.locations.find(data.ResolveStand(context.standId));
     if (arrival && (stand == data.locations.end() || stand->second.kind != 1)) {
-        track.routeError = "No connected assigned stand"; return;
+        track.routeError = context.standId.empty() ? "Arrival requires an assigned stand" :
+            "Unknown or disconnected arrival stand: " + context.standId;
+        return;
     }
     if (!arrival && (track.pushing || track.departureComplete)) return;
     if (!arrival && !track.reanchorRoute && stand == data.locations.end() && context.standId.empty() && track.speed < 1.5) {
@@ -149,12 +228,20 @@ void Engine::Impl::BuildStandardRoute(Track& track, double now)
             stand = data.locations.end();
             if (track.match.valid && !track.match.ambiguous && track.match.distance <= 3.0) {
                 const auto& edge = data.edges[track.match.edge];
-                const auto candidate = data.locations.find(StandKey(edge.name));
+                const auto candidate = data.locations.find(data.ResolveStand(edge.name));
                 if (edge.kind == 1 && candidate != data.locations.end() && candidate->second.kind == 1
                     && (candidate->second.node == edge.from || candidate->second.node == edge.to)
                     && Distance(track.raw, data.nodes[candidate->second.node].p) < 45.0) stand = candidate;
             }
         }
+    }
+    if (stand != data.locations.end() && data.ResolveStand(stand->first).empty()) {
+        track.routeError = "Stand not connected to the taxiway network: " + stand->first; return;
+    }
+    if (!arrival && !track.reanchorRoute && !track.taxiStarted && stand == data.locations.end() && track.speed < 1.5) {
+        track.routeError = context.standId.empty() ? "Waiting for a unique stand or measured taxi direction" :
+            "Unknown or disconnected departure stand: " + context.standId;
+        return;
     }
     Path observedPrefix;
     std::string observedOrigin;
@@ -162,7 +249,7 @@ void Engine::Impl::BuildStandardRoute(Track& track, double now)
     // assigned stand first arrives kilometres beyond the runway access.
     const bool awayFromStand = stand == data.locations.end() || Distance(track.raw, data.nodes[stand->second.node].p) > 45.0 || track.speed >= 1.5;
     const bool directedArrival = arrival && (track.movementHeadingMeasured || track.taxiStarted || track.reanchorRoute);
-    const bool directedDeparture = !arrival && (stand == data.locations.end() || ((track.reanchorRoute || track.taxiStarted) && awayFromStand));
+    const bool directedDeparture = !arrival && (stand == data.locations.end() || track.reanchorRoute || (track.taxiStarted && awayFromStand));
     if (directedArrival || directedDeparture) {
         const auto& observed = track.match;
         const bool directionKnown = track.reanchorRoute || track.movementHeadingMeasured || track.taxiStarted;
@@ -174,8 +261,9 @@ void Engine::Impl::BuildStandardRoute(Track& track, double now)
         observedPrefix.nodes = { observed.from, observed.to }; observedPrefix.edges = { observed.edge }; data.Rebuild(observedPrefix);
         observedOrigin = "observed:" + data.nodes[observed.from].id;
         if (arrival) {
-            Path route = data.Search(observed.to, stand->second.node, context, observedOrigin, stand->first, false, &observedPrefix);
-            if (route.empty()) { track.routeError = "No legal standard route from the observed position"; return; }
+            const auto& result = StandardRoute(observed.to, stand->second.node, context, observedOrigin, stand->first, &observedPrefix);
+            const auto& route = result.path;
+            if (route.empty()) { track.routeError = result.diagnostics.Describe(context); return; }
             track.path = route; track.standard = route; track.originId = observedOrigin; track.destinationId = stand->first;
             track.progress = observed.progress * data.edges[observed.edge].length;
             track.match = data.Associate(track.raw, track.movementHeading, track.speed, track.path, track.progress, 0, false);
@@ -187,9 +275,9 @@ void Engine::Impl::BuildStandardRoute(Track& track, double now)
     std::vector<const Access*> choices;
     const Access* preferred = nullptr;
     for (const auto& access : data.accesses) {
-        if (access.ppr || !(access.configuration & ConfigurationMask(context.configuration)) || access.role != (arrival ? "arrival" : "departure")) continue;
-        if (!context.runway.empty() && access.runway != context.runway) continue;
-        const auto& active = arrival ? context.activeArrivalRunways : context.activeDepartureRunways; if (!Contains(active, access.runway)) continue;
+        if (!CompatibleAccess(access, context)) continue;
+        // A PPR departure access may only come from an explicit instruction.
+        if (access.ppr && (arrival || context.holdingPointId.empty())) continue;
         if (!arrival && !context.holdingPointId.empty()) {
             const auto location = data.locations.find(context.holdingPointId);
             const bool direct = access.locationId == context.holdingPointId || location != data.locations.end() && location->second.node == access.node;
@@ -200,23 +288,49 @@ void Engine::Impl::BuildStandardRoute(Track& track, double now)
         if (arrival && Distance(track.raw, data.nodes[access.node].p) > 30.0) continue;
         choices.push_back(&access);
     }
-    if (choices.empty()) { track.routeError = "No compatible runway access identified"; return; }
-    std::sort(choices.begin(), choices.end(), [&](const Access* a, const Access* b) { return Distance(arrival ? track.raw : originPoint, data.nodes[a->node].p) < Distance(arrival ? track.raw : originPoint, data.nodes[b->node].p); });
+    if (choices.empty()) {
+        if (!arrival && !context.holdingPointId.empty())
+            track.routeError = "HP " + context.holdingPointId + " unavailable for " + context.runway + " / " + context.configuration + " flow";
+        else if (arrival)
+            track.routeError = "Waiting for a compatible exit or a measured taxi direction after landing";
+        else track.routeError = "No compatible departure access for " + context.runway + " / " + context.configuration + " flow";
+        return;
+    }
+    std::sort(choices.begin(), choices.end(), [&](const Access* a, const Access* b) {
+        const auto point = arrival ? track.raw : originPoint;
+        const double left = Distance(point, data.nodes[a->node].p), right = Distance(point, data.nodes[b->node].p);
+        return left == right ? a->locationId < b->locationId : left < right;
+    });
     if (preferred) {
         const auto it = std::find(choices.begin(), choices.end(), preferred);
         std::rotate(choices.begin(), it, it + 1);
     }
-    Path best; double bestDistance = Infinity; int attempts = 0;
+    Path best; double bestDistance = Infinity;
+    SearchDiagnostics failures;
     for (const auto* access : choices) {
-        if (access != preferred && ++attempts > 8) break;
+        // The chord is a lower bound. Never drop a feasible HP merely
+        // because the first eight accesses were blocked.
+        if (access != preferred && !observedPrefix.empty() && !best.empty() &&
+            observedPrefix.distance + Distance(data.nodes[observedPrefix.nodes.back()].p, data.nodes[access->node].p) > bestDistance + 1.0) continue;
         Context actual = context; actual.runway = access->runway;
         const int from = arrival ? access->node : !observedPrefix.empty() ? observedPrefix.nodes.back() : stand->second.node, to = arrival ? stand->second.node : access->node;
         const std::string origin = arrival ? access->locationId : !observedPrefix.empty() ? observedOrigin : stand->first, destination = arrival ? stand->first : access->locationId;
-        Path route = data.Search(from, to, actual, origin, destination, false, observedPrefix.empty() ? nullptr : &observedPrefix);
-        if (!route.empty() && route.distance < bestDistance) { bestDistance = route.distance; best = std::move(route); track.originId = origin; track.destinationId = destination; }
+        const auto& result = StandardRoute(from, to, actual, origin, destination, observedPrefix.empty() ? nullptr : &observedPrefix);
+        if (result.path.empty()) {
+            failures.directions += result.diagnostics.directions;
+            failures.turns += result.diagnostics.turns;
+            failures.flow += result.diagnostics.flow;
+            failures.parking += result.diagnostics.parking;
+            failures.limit |= result.diagnostics.limit;
+            continue;
+        }
+        if (result.path.distance < bestDistance) {
+            bestDistance = result.path.distance; best = result.path;
+            track.originId = origin; track.destinationId = destination;
+        }
         if (access == preferred && !best.empty()) break;
     }
-    if (best.empty()) { track.routeError = "No legal standard route for this aircraft and configuration"; return; }
+    if (best.empty()) { track.routeError = failures.Describe(context); return; }
     track.path = best; track.standard = best; track.reanchorRoute = false; track.routeError.clear(); track.progress = 0.0;
     ClearDeviation(track);
     if (observedPrefix.empty()) {
@@ -237,15 +351,21 @@ Engine& Service() { static Engine engine; return engine; }
 bool Engine::Load(const std::string& directory, std::string& error)
 {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->tracks.clear(); impl_->pairs.clear(); impl_->lastAdvance = -Infinity;
+    impl_->tracks.clear(); impl_->pairs.clear(); impl_->standardCache.clear(); impl_->lastAdvance = -Infinity;
     try { impl_->data.Load(directory); impl_->tracks.clear(); impl_->pairs.clear(); impl_->lastAdvance = -Infinity; error.clear(); return true; }
     catch (const std::exception& exception) { impl_->data.ready = false; error = exception.what(); return false; }
 }
 bool Engine::IsReady() const { std::lock_guard<std::mutex> lock(impl_->mutex); return impl_->data.ready; }
-void Engine::SetContext(const std::string& callsign, const Context& context)
+void Engine::SetContext(const std::string& callsign, const Context& input)
 {
     if (callsign.empty()) return;
     std::lock_guard<std::mutex> lock(impl_->mutex); auto& track = impl_->tracks[callsign];
+    if (track.hasContext && SameRouteIntent(track.context, input)) {
+        track.context.pushback = input.pushback;
+        track.context.profile.lengthMetres = input.profile.lengthMetres;
+        return;
+    }
+    const auto context = NormalizeContext(impl_->data, input);
     if (track.hasContext && SameRouteIntent(track.context, context)) {
         // A ground status change must never invalidate a controller route.
         track.context.pushback = context.pushback;
@@ -292,14 +412,14 @@ bool Engine::Observe(const Sample& sample)
     // Measure the displacement over several fresh samples, never render ticks.
     const Point anchor = measured >= 0.0 ? track.raw : track.motionAnchor;
     const double window = measured >= 0.0 ? dt : sample.receivedAt - track.motionAnchorAt;
-    const bool measuredDirection = window > 0.0 && window <= 15.0 && Distance(raw, anchor) > 12.0;
+    const bool measuredDirection = track.hasSample && window > 0.0 && window <= 15.0 && Distance(raw, anchor) > 12.0;
     const double direction = measuredDirection ? std::atan2(raw.y - anchor.y, raw.x - anchor.x) : bodyValid ? body : std::numeric_limits<double>::quiet_NaN();
     const double rawSpeed = sample.groundSpeedKnots * KnotsToMetres;
     const double observedSpeed = measured >= 0.0 ? .7 * rawSpeed + .3 * measured : rawSpeed;
     const double speed = rawSpeed < .5 && measured < 0.0 ? 0.0 : track.hasSample ? .65 * observedSpeed + .35 * track.speed : observedSpeed;
     const bool continuity = track.hasSample && dt <= 10.0;
     track.previousRaw = track.raw; track.raw = raw; track.speed = speed; track.bodyHeading = body;
-    if (measuredDirection || window > 15.0 || rawSpeed < .5) {
+    if (!track.hasSample || measuredDirection || window > 15.0 || rawSpeed < .5) {
         track.motionAnchor = raw; track.motionAnchorAt = sample.receivedAt;
     }
     if (measuredDirection && !track.movementHeadingMeasured && track.path.empty()) track.routeRetryAfter = 0.0;
@@ -310,27 +430,38 @@ bool Engine::Observe(const Sample& sample)
     if (!impl_->data.ready) return true;
     const auto& data = impl_->data;
     track.match = data.Associate(raw, direction, speed, track.path, track.progress, expected, continuity);
-    const bool forward = measuredDirection && speed >= 1.5 && (!bodyValid || std::cos(direction - body) > .5);
+    // With an active push clearance and no nose heading, displacement
+    // alone may still be the tug moving backwards.
+    const bool forward = measuredDirection && speed >= 1.5 &&
+        (bodyValid ? std::cos(direction - body) > .5 : !track.context.pushback);
     if (track.hasContext && track.context.movement == "departure" && !track.taxiStarted && !track.offTrack) {
         const bool reversing = measuredDirection && bodyValid && std::cos(direction - body) < -.5;
         if (rawSpeed < 4.0 && !forward && (reversing || (track.context.pushback && rawSpeed >= .5)))
             track.pushing = true;
         if (track.pushing) {
             ClearDeviation(track);
+            track.holdingAtStop = track.approachedStop = false;
             // Reverse motion does not tell us which way the pilot will taxi.
             // Once stopped after a push, the nose identifies the forward arc;
             // otherwise require measured forward movement before replanning.
             const bool stopped = bodyValid && rawSpeed < .5 && displacement < 3.0;
             if (!forward && !stopped) return true;
-            if (!track.path.controller) {
-                const double heading = stopped ? body : direction;
-                const auto observed = data.Associate(raw, heading, (std::max)(1.5, speed), Path(), 0, 0, false, stopped);
-                if (stopped && (!observed.valid || observed.ambiguous || data.edges[observed.edge].kind != 0
-                    || observed.distance > 30.0 || !data.AllowArc(observed.edge, observed.from, track.context))) return true;
-                track.match = observed; track.movementHeading = heading;
-                track.path = Path(); track.standard = Path(); track.progress = 0.0;
-                track.reanchorRoute = true; track.routeRetryAfter = 0.0;
+            // The old gate path must not bias the choice between adjacent
+            // taxiways. At rest use the nose. In motion use measured travel.
+            const double heading = stopped ? body : direction;
+            const auto observed = data.Associate(raw, heading, (std::max)(1.5, speed), Path(), 0, 0, false, true);
+            if (!observed.valid || observed.ambiguous || observed.distance > 30.0 ||
+                !data.AllowArc(observed.edge, observed.from, track.context)) return true;
+            if (track.pendingPlan.empty() && track.path.controller) {
+                track.pendingPlan = track.Assigned();
+                track.pendingProgress = track.progress;
+                track.instructionsNeedReview = true;
             }
+            track.match = observed; track.movementHeading = heading;
+            track.path = {}; track.plan = {}; track.standard = {}; track.progress = 0.0;
+            track.editHistory.clear(); track.redoHistory.clear();
+            track.routeRevision = track.previewRevision;
+            track.reanchorRoute = true; track.routeRetryAfter = 0.0;
             track.pushing = false;
         }
     }
@@ -435,8 +566,11 @@ bool Engine::Observe(const Sample& sample)
         track.progress = (std::min)(track.path.distance, (std::max)(track.progress, match.routeDistance));
         if (track.normalEvidence >= 2) { track.offTrack = false; track.disregardEpisode = false; track.recovery = Path(); }
     } else { track.evidence = 0; track.suspect = false; track.deviationKind = 0; }
-    if (track.offTrack && (!match.valid || !track.recovery.empty() && (track.recovery.edges.front() != match.edge || track.recovery.nodes.front() != match.from))) track.recovery = Path();
-    if (track.offTrack && kind != 4 && match.valid && track.recovery.empty() && impl_->data.AllowArc(match.edge, match.from, track.context)) {
+    const bool mayRecover = track.offTrack && kind != 4 && match.valid && !match.ambiguous &&
+        match.routeIndex < 0 && sample.reportedAgeSeconds <= 10.0 && match.distance <= 30.0;
+    if (!mayRecover || (!track.recovery.empty() && (track.recovery.edges.front() != match.edge ||
+        track.recovery.nodes.front() != match.from))) track.recovery = {};
+    if (mayRecover && track.recovery.empty() && impl_->data.AllowArc(match.edge, match.from, track.context)) {
         Path prefix; prefix.nodes = { match.from, match.to }; prefix.edges = { match.edge }; impl_->data.Rebuild(prefix);
         std::vector<int> remaining;
         const auto& assigned = track.Assigned();
@@ -473,10 +607,16 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
     const double age = (std::max)(0.0, now - track.sample.receivedAt) + track.sample.reportedAgeSeconds;
     result.reportAgeSeconds = age; result.dataQuality = age > 20.0 ? "LOST" : age > 10.0 ? "STALE" : track.match.ambiguous ? "AMBIGUOUS" : "TRACKED";
     result.uncertaintyMetres = (std::min)(75.0, 6.0 + age * (.55 + .15 * track.speed));
-    const std::string pairKey = callsign < track.collisionWith ? callsign + "|" + track.collisionWith : track.collisionWith + "|" + callsign;
-    const auto pair = pairs.find(pairKey);
-    result.collisionAlert = age <= 20.0 && track.collision && pair != pairs.end() && pair->second.active; result.collisionCritical = result.collisionAlert && track.critical;
-    result.collisionWith = track.collisionWith; result.collisionMessage = track.collisionMessage;
+    if (age <= MaxConflictAgeSeconds && track.collision) {
+        const auto pair = pairs.find(callsign < track.collisionWith
+            ? callsign + "|" + track.collisionWith : track.collisionWith + "|" + callsign);
+        const auto other = tracks.find(track.collisionWith);
+        if (pair != pairs.end() && pair->second.active && other != tracks.end() && other->second.hasSample &&
+            (std::max)(0.0, now - other->second.sample.receivedAt) + other->second.sample.reportedAgeSeconds <= MaxConflictAgeSeconds) {
+            result.collisionAlert = true; result.collisionCritical = track.critical;
+            result.collisionWith = track.collisionWith; result.collisionMessage = track.collisionMessage;
+        }
+    }
     result.offTrackDeviation = age <= 20.0 && track.offTrack;
     result.offTrackAlert = result.offTrackDeviation && track.deviationKind != 4 && !track.disregardEpisode && !track.disregardPermanent;
     result.suspectedOffTrack = !result.offTrackDeviation && track.suspect && track.deviationKind != 4;
@@ -486,7 +626,17 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
     result.controllerRoute = track.path.controller || track.instructionsNeedReview;
     result.provisionalRoute = !result.controllerRoute;
     result.routeMessage = track.routeError;
-    if (age > 20.0) return result;
+    if (age > 20.0) { result.routeMessage = "Waiting for a current position report"; return result; }
+    if (track.pushing) {
+        result.routeMessage = "Pushback: waiting for a confirmed taxi direction";
+        result.dataQuality = "PUSHBACK";
+        return result;
+    }
+    if (result.routeMessage.empty() && track.match.ambiguous)
+        result.routeMessage = "Position ambiguous. Waiting for a unique taxiway and direction";
+    if (result.routeMessage.empty() && track.offTrack && !result.stopOverrun)
+        result.routeMessage = track.recovery.empty() ? "No confirmed rejoin preserving the assigned instructions" :
+            "Map shows a proposed rejoin. The assigned route is unchanged";
     result.speedMetresPerSecond = track.speed;
     result.holdingAtStop = track.holdingAtStop && age <= 10.0;
     result.canUndo = !track.editHistory.empty() && !track.offTrack && !track.departureComplete;
@@ -523,7 +673,7 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
     if (track.instructionsNeedReview || track.path.empty()) return result;
     result.routeAvailable = true;
     result.distanceRemainingMetres = (std::max)(0.0, assigned.distance - measured);
-    result.recoveryProposed = track.offTrack && !track.recovery.empty();
+    result.recoveryProposed = age <= 10.0 && track.offTrack && !track.match.ambiguous && !track.recovery.empty();
     if (!geometry) return result;
 
     const auto& display = result.recoveryProposed ? track.recovery : assigned;
@@ -585,6 +735,28 @@ std::vector<std::pair<std::string, RoutePoint>> Engine::ActiveStops(double now) 
     return result;
 }
 
+bool Engine::CompatibleHoldingPoints(const std::string& callsign, const std::string& runway,
+    std::vector<std::string>& out, std::vector<std::string>* ppr) const
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    out.clear();
+    if (ppr) ppr->clear();
+    const auto it = impl_->tracks.find(callsign);
+    if (!impl_->data.ready || it == impl_->tracks.end() || !it->second.hasContext) return false;
+    auto context = it->second.context;
+    if (context.airport != "LFPG" || context.movement != "departure" ||
+        (context.configuration != "east" && context.configuration != "west")) return false;
+    if (!runway.empty()) context.runway = VsmrHoldingPoint::NormalizeRunway(runway);
+    if (context.runway.empty()) return false;
+    for (const auto& access : impl_->data.accesses) {
+        if (!CompatibleAccess(access, context)) continue;
+        const auto id = AccessName(access.locationId);
+        out.push_back(id);
+        if (ppr && access.ppr) ppr->push_back(id);
+    }
+    return true;
+}
+
 std::string Engine::DepartureHoldingPoint(const std::string& callsign, double now) const
 {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -617,11 +789,23 @@ std::string Engine::NearestIntersection(double latitude, double longitude, doubl
 RouteResult Engine::FindRoute(const std::string& origin, const std::string& destination, const Context& context) const
 {
     std::lock_guard<std::mutex> lock(impl_->mutex); RouteResult result;
-    const auto from = impl_->data.locations.find(origin), to = impl_->data.locations.find(destination);
-    if (from == impl_->data.locations.end() || to == impl_->data.locations.end()) { result.error = "Unknown connected location"; return result; }
-    const Path path = impl_->data.Search(from->second.node, to->second.node, context, origin, destination);
+    const auto& data = impl_->data;
+    if (!data.ready) { result.error = "Smart Ground data unavailable"; return result; }
+    const auto resolve = [&](const std::string& id) {
+        const auto stand = data.ResolveStand(id);
+        const auto location = data.locations.find(stand.empty() ? id : stand);
+        return stand.empty() && location != data.locations.end() && location->second.kind == 1
+            ? data.locations.end() : location;
+    };
+    const auto from = resolve(origin), to = resolve(destination);
+    if (from == data.locations.end()) { result.error = "Unknown or disconnected origin: " + origin; return result; }
+    if (to == data.locations.end()) { result.error = "Unknown or disconnected destination: " + destination; return result; }
+    const auto intent = NormalizeContext(data, context);
+    const auto& standard = impl_->StandardRoute(from->second.node, to->second.node, intent, from->first, to->first);
+    const auto& path = standard.path;
     result.available = !path.empty(); result.distanceMetres = path.distance;
     for (int node : path.nodes) result.nodeIds.push_back(impl_->data.nodes[node].id); for (int edge : path.edges) result.edgeIds.push_back(impl_->data.edges[edge].id);
-    if (!result.available) result.error = "No legal route"; return result;
+    if (!result.available) result.error = standard.diagnostics.Describe(intent);
+    return result;
 }
 }

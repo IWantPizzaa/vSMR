@@ -18,7 +18,10 @@ std::filesystem::path WriteEditFixture(const std::filesystem::path& root)
     graph << R"(],"edges":[{"id":"AB","from":"A","to":"B","length":100,"name":"N","kind":"taxiway"},{"id":"BC","from":"B","to":"C","length":100,"name":"B3","kind":"taxiway"},{"id":"CD","from":"C","to":"D","length":100,"name":"D","kind":"taxiway"},{"id":"DE","from":"D","to":"E","length":100,"name":"C","kind":"taxiway"},{"id":"BU","from":"B","to":"U","length":100,"name":"X","kind":"taxiway"},{"id":"UV","from":"U","to":"V","length":100,"name":"Y","kind":"taxiway"},{"id":"VC","from":"V","to":"C","length":100,"name":"Z","kind":"taxiway"},{"id":"UW","from":"U","to":"W","length":111.803398875,"name":"P","kind":"taxiway"},{"id":"WV","from":"W","to":"V","length":50,"name":"Q","kind":"taxiway"},{"id":"WZ","from":"W","to":"Z","length":100,"name":"S","kind":"taxiway"},{"id":"ZD","from":"Z","to":"D","length":150,"name":"J","kind":"taxiway"}],"locations":[{"id":"stand:A","nodeId":"A","kind":"stand"},{"id":"operation:departure:08L:T3","nodeId":"E"},{"id":"operation:departure:08L:T4","nodeId":"D"}]})";
     std::ofstream(dir / "lfpg_operations.json") << R"({"airport":"LFPG","runwayAccess":[{"locationId":"operation:departure:08L:T3","runway":"08L","role":"departure"},{"locationId":"operation:departure:08L:T4","runway":"08L","role":"departure"}]})";
     std::ofstream(dir / "lfpg_corridors.json") << R"({"airport":"LFPG"})";
-    std::ofstream(dir / "lfpg_aircraft_restrictions.json") << R"({"airport":"LFPG"})";
+    std::ofstream(dir / "lfpg_aircraft_restrictions.json") << R"({"airport":"LFPG","edgeRules":[
+        {"edgeIds":["BC"],"condition":{"wingspanMetres":{"gt":36},"airportFlags":["colored-dual-axis"]}},
+        {"edgeIds":["AB"],"condition":{"wingspanMetres":{"gt":36},"airportFlags":["southwest-deicing-occupied"]}}
+    ]})";
     return dir;
 }
 }
@@ -41,6 +44,34 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     expect(engine.GetSnapshot("EDIT", 100).taxiwayRoute == "N B3 D C", "list reports official taxiways in order");
     expect(!engine.SetProgressiveStop("EDIT", "MIDDLE 5", error), "unknown stop rejected");
     expect(engine.SetProgressiveStop("EDIT", "MIDDLE 1", error), "stop inside current edge: " + error);
+    {
+        Engine push;
+        expect(push.Load(dir.string(), error), "load pushback fixture");
+        auto pushing = context;
+        pushing.pushback = true;
+        push.SetContext("PUSH", pushing);
+        const auto report = [&](int seq, double x, double knots, double heading) {
+            Sample position = sample("PUSH", {x,0}, 100 + 5 * (seq - 1), seq);
+            position.groundSpeedKnots = knots;
+            position.headingTrueDegrees = heading;
+            expect(push.Observe(position), "accept a fresh pushback report");
+            return push.GetSnapshot("PUSH", position.receivedAt);
+        };
+        report(1, 0, 0, 270);
+        expect(push.SetTaxiwayRoute("PUSH", "N X Y Z D C", error) &&
+            push.AppendStop("PUSH", "TA2", error), "assign a detour and stop before pushback");
+        report(2, 6, 4, 270);
+        const auto reversing = report(3, 20, 4, -1);
+        expect(!reversing.routeAvailable && reversing.dataQuality == "PUSHBACK",
+            "do not take reverse displacement for taxi when the nose heading drops out");
+        const auto waiting = report(4, 20, 0, -1);
+        expect(!waiting.routeAvailable && waiting.dataQuality == "PUSHBACK",
+            "no gate route while awaiting post-push direction");
+        const auto ready = report(5, 20, 0, 90);
+        expect(ready.routeAvailable && !ready.instructionsNeedReview && ready.controllerRoute &&
+            ready.taxiwayRoute == "N X Y Z D STOP TA2 C" && ready.progressiveStop == "TA2" &&
+            std::abs(ready.distanceToStopMetres - 430) < .1, "post-push route preserves the detour and stop from actual position");
+    }
     auto hold = engine.GetSnapshot("EDIT", 100);
     expect(hold.taxiwayRoute == "N STOP MIDDLE 1 B3 D C" && hold.progressiveStop == "MIDDLE 1" &&
         hold.remainingRoute.size() == 6 && std::abs(hold.distanceToStopMetres - 60.0) < .01 &&
@@ -124,6 +155,44 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     const auto reset = engine.GetSnapshot("EDIT", 100); expect(reset.taxiwayRoute == "N B3 D C" && !reset.controllerRoute, "reset removes manual assignment");
     for (const auto& point : reset.remainingRoute) expect(!point.controllerSegment, "reset official route is green");
 
+    // Identical endpoints, new runway aliases and different operational
+    // limits must never reuse a stale standard route from cache.
+    Context restricted = context;
+    restricted.runway = "RWY 8l"; restricted.holdingPointId = "HP T03";
+    restricted.profile = { "B744", 64.92, 70.67 };
+    auto heavyGate = gate; heavyGate.callsign = "HEAVY";
+    engine.SetContext("HEAVY", restricted); engine.Observe(heavyGate);
+    const auto heavy = [&] { return engine.GetSnapshot("HEAVY", 100); };
+    std::vector<std::string> choices;
+    expect(heavy().taxiwayRoute == "N B3 D C" && heavy().departureHoldingPoint == "T3" &&
+        engine.CompatibleHoldingPoints("HEAVY", "8L", choices) && choices == std::vector<std::string>({"T3", "T4"}),
+        "menu and routing use the same normalized runway and HP");
+    const auto revision = heavy().routeRevision;
+    restricted.runway = "08L"; restricted.holdingPointId = "T3";
+    engine.SetContext("HEAVY", restricted);
+    expect(heavy().routeRevision == revision, "equivalent HP and runway names do not invalidate the route");
+    restricted.coloredDualAxis = true;
+    engine.SetContext("HEAVY", restricted);
+    expect(heavy().taxiwayRoute == "N X Y Z D C", "dual axes close B3 only for a restricted wingspan");
+    restricted.southwestDeicingOccupied = true;
+    engine.SetContext("HEAVY", restricted);
+    expect(!heavy().routeAvailable && heavy().routeMessage.find("SW occupied") != std::string::npos &&
+        heavy().routeMessage.find("B744") != std::string::npos, "explain impossible conditional routes");
+    restricted.profile = { "TEST", 36.0, 40.0 };
+    engine.SetContext("HEAVY", restricted);
+    expect(heavy().taxiwayRoute == "N B3 D C", "exact 36-metre threshold remains allowed");
+    restricted.profile = context.profile; restricted.holdingPointId = "T19";
+    engine.SetContext("HEAVY", restricted);
+    expect(!heavy().routeAvailable && heavy().routeMessage.find("T19") != std::string::npos,
+        "an unavailable explicit HP is explained rather than replaced");
+    restricted = context;
+    restricted.activeDepartureRunways = {"08L", "09R"};
+    engine.SetContext("HEAVY", restricted);
+    const auto beforeSort = heavy().routeRevision;
+    restricted.activeDepartureRunways = {"9R", "08L", "08L"};
+    engine.SetContext("HEAVY", restricted);
+    expect(heavy().routeRevision == beforeSort && heavy().taxiwayRoute == "N B3 D C",
+        "equivalent active runway sets preserve the route");
     const auto deviate = [&](const std::string& callsign, double start) {
         engine.SetContext(callsign, context);
         engine.Observe(sample(callsign, {70,0}, start, 1));
@@ -145,6 +214,18 @@ std::vector<std::string> RunSmartGroundRouteEditTests(const std::filesystem::pat
     if (!accepted.remainingRoute.empty()) expect(Distance(Project(accepted.remainingRoute.front().latitude, accepted.remainingRoute.front().longitude), {100,48}) < .001, "accepted off-track route begins at observed position");
     expect(engine.SetTaxiwayRoute("OTHER", "x p s j c", error), "manual edit works while off-track: " + error);
     expect(!engine.GetSnapshot("OTHER", 210).offTrackDeviation, "manual edit also clears off-track");
+
+    deviate("AMBIG", 250);
+    expect(engine.GetSnapshot("AMBIG", 260).recoveryProposed, "a deviating target can have a legal recovery");
+    expect(!engine.GetSnapshot("AMBIG", 271).recoveryProposed, "never propose a recovery from a stale position");
+    expect(engine.AppendStop("AMBIG", "TA2", error) && engine.GetSnapshot("AMBIG", 260).offTrackAlert,
+        "changing an unrelated stop cannot silently clear an observed deviation");
+    auto atJunction = sample("AMBIG", {100,100}, 265, 4);
+    atJunction.groundSpeedKnots = 0;
+    engine.Observe(atJunction); atJunction.sequence++; atJunction.receivedAt = 270; engine.Observe(atJunction);
+    const auto unclear = engine.GetSnapshot("AMBIG", 270);
+    expect(unclear.dataQuality == "AMBIGUOUS" && !unclear.recoveryProposed && unclear.progressiveStop == "TA2",
+        "an ambiguous intersection suspends the recovery without erasing the limit");
 
     deviate("PERM", 300); engine.DisregardOffTrack("PERM", true);
     expect(!engine.GetSnapshot("PERM", 310).offTrackAlert, "permanent disregard suppresses the current aircraft");
