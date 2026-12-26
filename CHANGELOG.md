@@ -7,6 +7,9 @@
 - Include stops and the departure holding point in route lists. Add eight Smart Ground list items and matching tag tokens.
 - Preserve compatible manual instructions during route recalculation, flag incompatible changes for review and support undo and redo per aircraft.
 - Separate STOP PASSED from OFF TRACK alerts and account for short stops, position jitter and crossings between reports.
+- Match LFPG runway and holding point identifiers across providers, mark PPR and manual choices, and connect 18 more stand labels to the taxi network.
+- Recheck active routes when the controller changes the axis mode or SW1–SW4 occupancy. Show route failure reasons and wait for reliable positioning after pushback.
+- Reuse standard route calculations and require fresh position reports to confirm predicted conflicts. Validate LFPG data across AIRAC cycles and add an optional six-session replay check.
 - Remember the confirmed CDM Original panel setting across EuroScope sessions. Restore it only when the primary CDM instance reports a different state.
 - Search Control Center settings with Ctrl+F and jump directly to a matching field or section.
 - Undo and redo editor changes across autosaves with Ctrl+Z and Ctrl+Y. Keep text editing shortcuts local to the focused field.

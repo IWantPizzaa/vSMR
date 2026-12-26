@@ -50,6 +50,25 @@ The list fields **SG Next Taxiway**, **SG Next Stop**, **SG Holding Point**, **S
 
 **REVIEW** means a changed context prevents Smart Ground from confirming the existing instructions. Open the Route menu to review the saved sequence or reset the route. **STOP PASSED** has its own alert setting. Disregarding **OFF TRACK** leaves stop monitoring active.
 
+### Operating conditions and route availability
+
+Use `.smr sg status` to check the session settings and any load error. Set conditions manually when operations change. The visibility of AVISO layers has no effect on routing.
+
+| Condition | Session default | Alternative |
+| --- | --- | --- |
+| Taxiway axes | `.smr sg axes single` | `.smr sg axes dual` |
+| SW1–SW4 deicing area | `.smr sg sw free` | `.smr sg sw occupied` |
+
+Changes revalidate active routes. Disabling Smart Ground resets both settings. A holding point marked **PPR** requires explicit selection. **Manual only** means the tag can show the point but Smart Ground has no compatible runway access for it.
+
+The LFPG dataset maps 442 of 492 distinct stand labels. An arrival requires an assigned stand. A departure can start from an unambiguous stand or a confirmed taxi direction. During pushback the engine waits for a reliable forward direction before rebuilding the route from the aircraft's position. Check **Route** if the position is ambiguous, a restriction blocks the path or an instruction needs review.
+
+### Testing LFPG changes
+
+Run `node vSMR/tests/test-smart-ground-airac.js --aviso path/to/LFPG.geojson` before replacing the bundled AVISO. The check compares the proposed cycle with the current one and verifies both copies of the routing data. Review changes to stand labels and any reported taxiway offsets. Missing or displaced operational labels can block the check.
+
+For the six local reference recordings, build the Release tests, run `npm ci` in `smart-ground` and use `vSMR/tests/run_tests.ps1 -ReplayDirectory <folder>` from the repository root. You can also set `VSMR_REPLAY_DIRECTORY` and specify the Python interpreter with `-PythonPath`. The replay runner removes its temporary files after validation. The recordings test tracking and routing consistency. They contain no verified taxi clearances or collision labels.
+
 ## Control Center tools in 2.1
 
 - Press **Ctrl+F** to find a setting. Use the arrow keys and **Enter** to open a result. Opening a result never runs an action.
