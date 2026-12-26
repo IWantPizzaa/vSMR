@@ -53,6 +53,15 @@
 #include "TagColorRuleTests.hpp"
 #include "StandArrivalTests.hpp"
 #include "PinedeProtocolTests.hpp"
+#include "SmartGroundAlertTests.hpp"
+#include "SmartGroundOverlayTests.hpp"
+#include "SmartGroundReplayTests.hpp"
+#include "SmartGroundOriginTests.hpp"
+#include "SmartGroundOfflineReplayTests.hpp"
+#include "SmartGroundTests.hpp"
+#include "SmartGroundRouteEditTests.hpp"
+#include "SmartGroundListTests.hpp"
+#include "SmartGroundPreviewTests.hpp"
 #include "UpdaterUrlPolicyTests.hpp"
 #include "updater/GroundLayoutAviso.hpp"
 #include "tags/TagDefinitionUtils.hpp"
@@ -495,6 +504,32 @@ namespace
 		Expect(VsmrHoldingPoint::Read(replaced) == "A3", "holding point reads synchronized marker");
 		Expect(VsmrHoldingPoint::Write(replaced, "A3") == replaced, "holding point write is idempotent");
 		Expect(VsmrHoldingPoint::Write(replaced, "") == "RMK OTHER", "holding point None removes the marker");
+	}
+
+	void TestHoldingPointPreferences(const std::filesystem::path& repositoryRoot)
+	{
+		rapidjson::Document airports;
+		airports.Parse(ReadTextFile(repositoryRoot / "vSMR/data/holding_points.json").c_str());
+		const bool valid = airports.IsObject() && airports.HasMember("LFPG") && airports["LFPG"].IsObject() &&
+			airports["LFPG"].HasMember("26R") && airports["LFPG"]["26R"].IsArray();
+		Expect(valid, "LFPG 26R manual holding points are available");
+		if (!valid) return;
+		VsmrHoldingPoint::RunwayCatalog runway;
+		for (const auto& point : airports["LFPG"]["26R"].GetArray())
+			if (point.IsString()) runway.points.emplace_back(point.GetString());
+		runway.ReadPreferences(airports["LFPG"], "26R");
+		Expect(runway.Preferred('M') == "T9" && runway.Preferred('L') == "T9" &&
+			runway.Preferred('H') == "T12" && runway.Preferred('J') == "T12",
+			"LFPG 26R preferences distinguish light/medium and heavy/super departures");
+		Expect(runway.Preferred('\0').empty(), "unknown wake categories retain normal route selection");
+		runway.ReadPreferences(airports["LFPG"], "08L");
+		Expect(runway.Preferred('M').empty(), "preferences do not leak across runways");
+		rapidjson::Document custom;
+		custom.Parse(R"({"smart_ground_preferences":{"26R":{"m":" t11 ","H":"UNKNOWN","J":4,"X":"T9"}}})");
+		runway.ReadPreferences(custom, "26R");
+		Expect(runway.Preferred('M') == "T11" && runway.Preferred('H').empty() &&
+			runway.Preferred('J').empty() && runway.Preferred('X').empty(),
+			"custom preferences only accept a supported wake and an available manual point");
 	}
 
 	void TestReleasedRemarks()
@@ -2338,7 +2373,9 @@ void TestProxyProcesses(const std::filesystem::path& repositoryRoot)
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 3 && std::wstring(argv[1]) == L"--smart-ground-offline-replay") return RunSmartGroundOfflineReplayTests(argv[2]);
 	if (argc == 4 && std::wstring(argv[1]) == L"--proxy-test") return RunProxyChild(argv[2], argv[3]);
+	if (argc == 3 && std::wstring(argv[1]) == L"--smart-ground-replays") return RunSmartGroundReplayTests(argv[2]);
 	if (argc == 3 && std::wstring(argv[1]) == L"--ground-layout-live-test")
 	{
 		std::wstring message;
@@ -2371,6 +2408,7 @@ int wmain(int argc, wchar_t** argv)
 	TestRapidJsonUtilities();
 	TestJsonInputLimitBoundaries();
 	TestHoldingPointRemarks();
+	TestHoldingPointPreferences(repositoryRoot);
 	TestReleasedRemarks();
 	TestTagTokens();
 	TestVsidBridgeData();
@@ -2402,6 +2440,20 @@ int wmain(int argc, wchar_t** argv)
 		Expect(false, failure);
 	for (const std::string& failure : RunStandArrivalTests())
 		Expect(false, failure);
+	for (const std::string& failure : RunSmartGroundAlertTests(repositoryRoot))
+		Expect(false, failure);
+	for (const std::string& failure : RunSmartGroundOverlayTests())
+		Expect(false, failure);
+	for (const std::string& failure : RunSmartGroundTests(repositoryRoot))
+		Expect(false, failure);
+    for (const std::string& failure : RunSmartGroundRouteEditTests(repositoryRoot))
+        Expect(false, failure);
+    for (const std::string& failure : RunSmartGroundListTests())
+        Expect(false, failure);
+    for (const std::string& failure : RunSmartGroundPreviewTests(repositoryRoot))
+        Expect(false, failure);
+    for (const std::string& failure : RunSmartGroundOriginTests(repositoryRoot))
+        Expect(false, failure);
 	for (const std::string& failure : RunUpdaterUrlPolicyTests())
 		Expect(false, failure);
 	for (const auto& failure : RunAuditRegressionTests())

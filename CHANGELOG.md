@@ -2,6 +2,8 @@
 
 ## [2.1.0] - Unreleased
 
+- Integrate Smart Ground for LFPG, including progressive taxi stops, holding points and route monitoring.
+
 - Remember the confirmed CDM Original panel setting across EuroScope sessions. Restore it only when the primary CDM instance reports a different state.
 - Search Control Center settings with Ctrl+F and jump directly to a matching field or section.
 - Undo and redo editor changes across autosaves with Ctrl+Z and Ctrl+Y. Keep text editing shortcuts local to the focused field.

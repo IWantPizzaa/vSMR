@@ -18,6 +18,7 @@
 #include "radar/RadarScreenTypes.hpp"
 #include "radar/RadarUiSupport.hpp"
 #include "radar/RadarHoverPointer.hpp"
+#include "radar/SmartGroundOverlayLogic.hpp"
 #include "aircraft/CallsignLookup.hpp"
 #include "config/RuntimeConfig.hpp"
 #include "diagnostics/PerformanceDiagnostics.hpp"
@@ -25,6 +26,7 @@
 #include "safety/Rimcas.hpp"
 #include "radar/RadarGeometry.hpp"
 #include "scene/RadarScene.hpp"
+#include "smart_ground/SmartGroundEngine.hpp"
 #include "rendering/TagRenderer.hpp"
 #include "tags/CompiledTagDefinition.hpp"
 #include <memory>
@@ -91,6 +93,7 @@ public:
 		std::uint32_t windowSeconds = 60,
 		std::size_t maximumSeriesPoints = 240);
 	void ResetPerformanceDiagnostics();
+	void ResetSmartGroundInteraction();
 	void ResetZoomDiagnostics() noexcept { ZoomTimings.Reset(); }
 	void RecordZoomWheel(bool claimed, int delta, std::uint32_t messageAgeMs) noexcept
 	{
@@ -240,6 +243,32 @@ private:
 	std::map<std::string, int> TagLeaderLineLength;
 	std::set<std::string> DetailedTagCallsigns;
 	std::string TagBeingDragged;
+	std::string SmartGroundDragCallsign;
+	VsmrSmartGroundOverlay::RouteVisibility SmartGroundSelection;
+	std::map<int, std::vector<CRect>> SmartGroundControls;
+	struct StopClick
+	{
+		POINT start{};
+		int viewport = -1;
+		std::string callsign;
+		ULONGLONG time = 0;
+		bool released = false;
+	};
+	StopClick SmartGroundStopClick;
+	StopClick SmartGroundStopFailure;
+	std::string SmartGroundDragAnchor;
+	std::string PendingSmartGroundAlertCallsign;
+	CPosition SmartGroundDragPosition;
+	POINT SmartGroundDragMousePoint{};
+	std::string SmartGroundDragTarget;
+	VsmrSmartGround::Snapshot SmartGroundDragPreview;
+	std::uint64_t SmartGroundDragPreviewRevision = 0;
+	bool SmartGroundDragPreviewComputed = false;
+	std::string SmartGroundDragPreviewError;
+	bool SmartGroundDragging = false;
+	int SmartGroundDragViewport = 0;
+	std::map<int, std::function<CPosition(POINT)>> SmartGroundUnproject;
+	std::map<int, CRect> SmartGroundViewAreas;
 	std::map<std::string, POINT> TagDragOffsetFromCenter;
 
 	std::unique_ptr<CVsmrControlCenterDialog> VsmrControlCenterDialog;
@@ -391,6 +420,18 @@ private:
 		const RefreshStageCallback& setRefreshStage);
 	void RenderClosedRunwayOverlays(
 		Gdiplus::Graphics& graphics, const RefreshStageCallback& setRefreshStage);
+	void RenderSmartGroundRoute(Gdiplus::Graphics& graphics, const VsmrScene::RadarScene* scene, const RECT& area);
+	void RenderSmartGroundRouteProjected(Gdiplus::Graphics& graphics, const VsmrScene::RadarScene* scene, const RECT& area, int viewportId,
+		const std::function<POINT(const CPosition&)>& project, const std::function<CPosition(POINT)>& unproject);
+	bool HandleSmartGroundMove(int objectType, const char* objectId, POINT point, RECT area, bool released);
+	bool HandleSmartGroundClick(int objectType, const char* objectId, POINT point, RECT area, int button);
+	bool HandleSmartGroundFunction(int functionId, const char* itemString);
+	void ClearSmartGroundDrag();
+	bool SmartGroundOwnsPoint(int viewportId, POINT point);
+	void TrackStopClick(UINT message, POINT point, bool overMenu);
+	bool AssignStopNear(int viewport, POINT point, const std::string& callsign);
+	void HideSmartGroundRouteAt(POINT point);
+	void UpdateSmartGroundDragPreview(const VsmrSmartGround::Snapshot& snapshot);
 	void RenderRefreshTargets(
 		Gdiplus::Graphics& graphics, CDC& dc, const RECT& radarArea,
 		const VsmrScene::RadarScene* frameScene, RefreshPerformance& performance,
