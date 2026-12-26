@@ -1449,6 +1449,10 @@ LRESULT CALLBACK KeyboardMessageHookProc(int code, WPARAM wParam, LPARAM lParam)
 					radar->HandleRuntimeInlineEditKey(wParam);
 				return 1;
 			}
+			if (!keyReleased && wParam == VK_ESCAPE)
+				for (CSMRRadar* radar : RadarScreensOpened)
+					if (radar && !radar->IsShutdownRequested() && radar->CancelSmartGroundGesture(foreground))
+						return 1;
 		}
 		if (code >= 0 && !keyReleased && IsEuroScopeViewSwitchKey(wParam))
 			ClearAvisoWheelRoutingState(true);

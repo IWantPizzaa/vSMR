@@ -462,11 +462,12 @@ void CSMRRadar::TrackStopClick(UINT message, POINT point, bool overMenu)
 	const int viewport = inset ? inset->m_Id : 0;
 	if (!SmartGroundOwnsPoint(viewport, point)) { press = {}; return; }
 	if (message == WM_RBUTTONDOWN) {
-		// The route handle has its own SDK click callback.
+		// Route handles and stop markers have their own SDK click callbacks.
 		const auto controls = SmartGroundControls.find(viewport);
 		if (controls != SmartGroundControls.end())
 			for (const auto& box : controls->second) if (box.PtInRect(point)) return;
-		press = {point, viewport, SmartGroundSelection.callsign, ::GetTickCount64(), false};
+		press = {point, viewport, SmartGroundSelection.callsign, ::GetTickCount64(), false,
+			(::GetKeyState(VK_SHIFT) & 0x8000) != 0, SmartGroundSelectionRevision};
 	} else if (press.viewport == viewport && press.callsign == SmartGroundSelection.callsign) {
 		press.released = true;
 		const HWND host = AvisoRefreshHostWindow.load(std::memory_order_acquire);
@@ -510,8 +511,11 @@ void CSMRRadar::OnButtonDownScreenObject(int ObjectType, const char * sObjectId,
 		return; // The compass must not select/raise its parent inset or start a pan.
 	if (IsPointInRuntimeMenuOverlay(this, Pt))
 		return;
-	if (ObjectType == VsmrSmartGroundOverlay::RoutePointObjectType)
-		return; // Route handles own their drag; they never start an inset pan.
+	if (VsmrSmartGroundOverlay::IsControl(ObjectType))
+	{
+		BeginSmartGroundGesture(ObjectType, sObjectId, Pt, Button);
+		return; // A Smart Ground drag must never start an inset pan.
+	}
 
 	if (Button == BUTTON_LEFT || Button == BUTTON_RIGHT)
 	{

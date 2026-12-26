@@ -94,6 +94,7 @@ public:
 		std::size_t maximumSeriesPoints = 240);
 	void ResetPerformanceDiagnostics();
 	void ResetSmartGroundInteraction();
+	bool CancelSmartGroundGesture(HWND foreground);
 	void ResetZoomDiagnostics() noexcept { ZoomTimings.Reset(); }
 	void RecordZoomWheel(bool claimed, int delta, std::uint32_t messageAgeMs) noexcept
 	{
@@ -245,6 +246,10 @@ private:
 	std::string TagBeingDragged;
 	std::string SmartGroundDragCallsign;
 	VsmrSmartGroundOverlay::RouteVisibility SmartGroundSelection;
+	VsmrSmartGroundOverlay::Gesture SmartGroundGesture;
+	VsmrSmartGroundOverlay::StopMenu PendingSmartGroundStop;
+	POINT SmartGroundGestureStart{};
+	std::uint64_t SmartGroundSelectionRevision = 0;
 	std::map<int, std::vector<CRect>> SmartGroundControls;
 	struct StopClick
 	{
@@ -253,12 +258,16 @@ private:
 		std::string callsign;
 		ULONGLONG time = 0;
 		bool released = false;
+		bool append = false;
+		std::uint64_t revision = 0;
 	};
 	StopClick SmartGroundStopClick;
 	StopClick SmartGroundStopFailure;
+	std::string SmartGroundStopMessage;
 	std::string SmartGroundDragAnchor;
 	std::string PendingSmartGroundAlertCallsign;
 	CPosition SmartGroundDragPosition;
+	CPosition SmartGroundDragSnap;
 	POINT SmartGroundDragMousePoint{};
 	std::string SmartGroundDragTarget;
 	VsmrSmartGround::Snapshot SmartGroundDragPreview;
@@ -426,10 +435,12 @@ private:
 	bool HandleSmartGroundMove(int objectType, const char* objectId, POINT point, RECT area, bool released);
 	bool HandleSmartGroundClick(int objectType, const char* objectId, POINT point, RECT area, int button);
 	bool HandleSmartGroundFunction(int functionId, const char* itemString);
+	void BeginSmartGroundGesture(int objectType, const char* objectId, POINT point, int button);
 	void ClearSmartGroundDrag();
 	bool SmartGroundOwnsPoint(int viewportId, POINT point);
 	void TrackStopClick(UINT message, POINT point, bool overMenu);
-	bool AssignStopNear(int viewport, POINT point, const std::string& callsign);
+	std::string StopNear(int viewport, POINT point) const;
+	bool AssignStopNear(const StopClick& click);
 	void HideSmartGroundRouteAt(POINT point);
 	void UpdateSmartGroundDragPreview(const VsmrSmartGround::Snapshot& snapshot);
 	void RenderRefreshTargets(
