@@ -625,6 +625,12 @@ bool CSMRRadar::HandleOverlayMouseMessage(HWND sourceWindow, POINT screenPoint, 
 	if (IsShutdownRequested() || sourceWindow == nullptr || !::IsWindow(sourceWindow))
 		return false;
 	AFX_MANAGE_STATE(AfxGetStaticModuleState());
+	if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK)
+		SmartGroundConsumeLeftUp = false;
+	if (message == WM_LBUTTONUP && SmartGroundConsumeLeftUp) {
+		SmartGroundConsumeLeftUp = false;
+		return true;
+	}
 	if (RuntimeInlineEditType != RuntimeInlineEditKind::None)
 	{
 		const HWND host = AvisoRefreshHostWindow.load(std::memory_order_acquire);
@@ -720,8 +726,11 @@ bool CSMRRadar::HandleOverlayMouseMessage(HWND sourceWindow, POINT screenPoint, 
 	}
 	const bool isLeftDown = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
 	const bool isRightDown = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
-	if (message == WM_LBUTTONDBLCLK && !overMenu)
-		HideSmartGroundRouteAt(point);
+	if (message == WM_LBUTTONDBLCLK && !overMenu && HideSmartGroundRouteAt(point)) {
+		SmartGroundConsumeLeftUp = true;
+		RuntimeMenuPress = {};
+		return true;
+	}
 	if (message == WM_LBUTTONDBLCLK && overMenu)
 	{
 		// The first click already activated the menu control. Consume the

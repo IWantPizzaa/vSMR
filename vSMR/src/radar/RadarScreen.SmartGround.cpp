@@ -243,6 +243,7 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
             snapshot = engine.GetSnapshot(callsign, now);
     }
     SmartGroundSelectionRevision = snapshot.routeRevision;
+    SmartGroundSelection.drawn = snapshot.remainingRoute.size() >= 2;
     if (SmartGroundDragging && SmartGroundDragViewport == viewportId)
     {
         if (SmartGroundDragCallsign == callsign && snapshot.routeAvailable)

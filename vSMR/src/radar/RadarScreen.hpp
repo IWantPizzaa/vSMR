@@ -442,7 +442,8 @@ private:
 	void TrackStopClick(UINT message, POINT point, bool overMenu);
 	std::string StopNear(int viewport, POINT point) const;
 	bool AssignStopNear(const StopClick& click);
-	void HideSmartGroundRouteAt(POINT point);
+	bool HideSmartGroundRouteAt(POINT point);
+	bool SmartGroundConsumeLeftUp = false;
 	void UpdateSmartGroundDragPreview(const VsmrSmartGround::Snapshot& snapshot);
 	void RenderRefreshTargets(
 		Gdiplus::Graphics& graphics, CDC& dc, const RECT& radarArea,

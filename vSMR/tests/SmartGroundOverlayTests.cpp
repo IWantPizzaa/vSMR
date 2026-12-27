@@ -8,7 +8,9 @@ std::vector<std::string> RunSmartGroundOverlayTests()
     const auto check = [&](bool condition, const char* message) { if (!condition) failures.emplace_back(message); };
     RouteVisibility selection;
     selection.Select("AFR123");
-    selection.hidden = true;
+    check(!selection.Dismiss(), "Without a drawn path the host keeps its double click.");
+    selection.drawn = true;
+    check(selection.Dismiss() && !selection.Dismiss(), "Only a visible route consumes a double click.");
     selection.Select("AFR123");
     check(selection.hidden, "A refresh must not restore a dismissed route.");
     selection.ClickAircraft("BAW456");

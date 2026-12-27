@@ -17,11 +17,20 @@ struct RouteVisibility
 {
     std::string callsign;
     bool hidden = false;
+    bool drawn = false;
+
+    bool Dismiss()
+    {
+        if (hidden || !drawn || callsign.empty()) return false;
+        hidden = true;
+        return true;
+    }
 
     void Select(const std::string& selected)
     {
         if (callsign != selected) {
             callsign = selected;
+            drawn = false;
             hidden = false;
         }
     }

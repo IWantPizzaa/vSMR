@@ -475,21 +475,26 @@ void CSMRRadar::TrackStopClick(UINT message, POINT point, bool overMenu)
 	} else press = {};
 }
 
-void CSMRRadar::HideSmartGroundRouteAt(POINT point)
+bool CSMRRadar::HideSmartGroundRouteAt(POINT point)
 {
 	if (SmartGroundSelection.hidden || SmartGroundSelection.callsign.empty() ||
-		SmartGroundDragging) return;
+		SmartGroundDragging) return false;
 	const auto* inset = TopmostVisibleInsetFrameAtPoint(this, point);
 	const int viewport = inset ? inset->m_Id : 0;
-	if (!SmartGroundOwnsPoint(viewport, point)) return;
+	if (!SmartGroundOwnsPoint(viewport, point)) return false;
 	const auto controls = SmartGroundControls.find(viewport);
 	if (controls != SmartGroundControls.end())
-		for (const auto& control : controls->second) if (control.PtInRect(point)) return;
-	// This is called by the mouse hook. Leave EuroScope's selection and its
-	// double-click handling alone, and never invoke SDK functions from here.
-	SmartGroundSelection.hidden = true;
+		for (const auto& control : controls->second) if (control.PtInRect(point)) return false;
+	if (!SmartGroundSelection.Dismiss()) return false;
+	// Repaint only radar viewports, without erasing the host background.
 	const HWND host = AvisoRefreshHostWindow.load(std::memory_order_acquire);
-	if (host && ::IsWindow(host)) ::InvalidateRect(host, nullptr, FALSE);
+	if (host && ::IsWindow(host))
+		for (const auto& view : SmartGroundViewAreas) {
+			CRect dirty(view.second);
+			dirty.OffsetRect(RuntimeMenuDcOrigin.x, RuntimeMenuDcOrigin.y);
+			::InvalidateRect(host, &dirty, FALSE);
+		}
+	return true;
 }
 
 void CSMRRadar::OnButtonDownScreenObject(int ObjectType, const char * sObjectId, POINT Pt, RECT Area, int Button)
