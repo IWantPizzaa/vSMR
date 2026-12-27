@@ -672,6 +672,8 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
     }
     if (track.instructionsNeedReview || track.path.empty()) return result;
     result.routeAvailable = true;
+    if (track.context.movement == "departure") result.taxiRunway = track.context.runway;
+    if (track.context.movement == "arrival") result.taxiStand = track.context.standId;
     result.distanceRemainingMetres = (std::max)(0.0, assigned.distance - measured);
     result.recoveryProposed = age <= 10.0 && track.offTrack && !track.match.ambiguous && !track.recovery.empty();
     if (!geometry) return result;

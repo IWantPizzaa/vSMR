@@ -2,6 +2,9 @@
 
 ## [2.1.0] - Unreleased
 
+- Draft taxi messages from EuroScope aliases in the aircraft menu. Stop at the assigned limit and leave sending to the controller.
+- Consume the double-click that hides a visible Smart Ground route and limit the repaint to radar views.
+
 - Integrate Smart Ground for LFPG, including progressive taxi stops, holding points and route monitoring.
 - Group aircraft actions with Assume / Handoff on callsign right-click. Show only the actions available for that aircraft.
 - Allow one stop per aircraft. Keep the dashed continuation and the compact Route list item without extra map labels or Smart Ground tag fields.

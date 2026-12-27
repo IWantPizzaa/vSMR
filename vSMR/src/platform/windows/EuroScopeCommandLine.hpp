@@ -30,6 +30,7 @@ namespace VsmrEuroScopeCommandLine
 	// The callback requests any host refresh itself and returns whether state
 	// changed. Never called inline; no raw window invalidation is performed here.
 	using ProgressCallback = bool (*)();
+	bool Draft(const std::string& text);
 	bool Begin(Owner owner, const std::string& command, std::string* outError = nullptr,
 		ProgressCallback progress = nullptr);
 	SubmissionStatus Poll(Owner owner);

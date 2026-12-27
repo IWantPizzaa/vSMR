@@ -24,6 +24,12 @@ namespace
 	int CallsSinceRegister = 0;
 }
 
+bool VsmrNeoChat::AppendDraft(const std::string& text)
+{
+	const auto fill = Resolve<NeoChat_SetInputText_t>("NeoChat_SetInputText", 2);
+	return fill && fill(text.c_str(), "@", NEOCHAT_INPUT_APPEND | NEOCHAT_INPUT_FOCUS) == NEOCHAT_OK;
+}
+
 bool VsmrNeoChat::Submit(const std::string& command)
 {
 	const auto submit = Resolve<NeoChat_SubmitText_t>("NeoChat_SubmitText", 4);

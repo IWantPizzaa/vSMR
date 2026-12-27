@@ -1,5 +1,5 @@
 #include "SmartGroundListTests.hpp"
-#include "plugin/SmartGroundListLogic.hpp"
+#include "plugin/SmartGroundTaxiText.hpp"
 #include "smart_ground/SmartGroundActivation.hpp"
 #include "radar/RadarUiSupport.hpp"
 
@@ -43,26 +43,41 @@ std::vector<std::string> RunSmartGroundListTests()
     check(TAG_ITEM_ROUTE != TAG_ITEM_LANGUAGE, "Route and Language retain distinct item identifiers.");
     route.dataQuality = "TRACKED";
     route.routeAvailable = true;
+    route.taxiRunway = "26R";
+    check(TaxiDraft(route, ".thp", "Taxi holding point runway $deprwy via $1.") ==
+        "Taxi holding point runway 26R via N B3 D C.", "Fill runway and route without sending.");
+    route.taxiStand = "F25";
+    check(TaxiDraft(route, ".ttsf", "Roulez poste $1 via $2.") == "Roulez poste F25 via N B3 D C.",
+        "Stand and route remain separate arguments.");
     const auto basic = AircraftMenu(route, false);
-    check(basic.size() == 3 && basic.front().action == Action::Handoff &&
+    check(basic.size() == 4 && basic.front().action == Action::Handoff &&
         basic[1].action == Action::Stop && basic[2].action == Action::Edit,
         "An arrival only needs handoff, stop and edit by default.");
     route.departureHoldingPoint = "T9";
     route.stopIds = { "MIDDLE 2" };
     route.taxiwayRoute = "A N STOP MIDDLE 2 F G D";
+    std::istringstream aliases(".tv Taxi via $1.\r\n.tvf Roulez via $1.\n.tts Taxi to stand $1 via $2.\n.thp Taxi $deprwy $1\n");
+    const auto choices = TaxiAliases(aliases, route);
+    check(choices.size() == 2 && choices.count(".tv") && choices.count(".tvf") &&
+        TaxiDraft(route, ".tv", choices.at(".tv")) == "Taxi via A N, hold short of MIDDLE 2." &&
+        TaxiDraft(route, ".tvf", choices.at(".tvf")) == "Roulez via A N, maintenez avant MIDDLE 2.",
+        "Stop limits exclude downstream taxiways and destination aliases.");
+    route.dataQuality = "STALE";
+    check(TaxiDraft(route, ".tv", "Taxi via $1").empty(), "No drafts for stale routes.");
+    route.dataQuality = "TRACKED";
     const auto cell = CompactRoute(route);
     check(cell.size() <= 15 && cell.find("!MID2") != std::string::npos && cell.find(">T9") != std::string::npos,
         "The read-only Route column reserves space for the stop and holding point.");
     route.canUndo = true;
     const auto assigned = AircraftMenu(route, true);
-    check(assigned.size() == 7 && assigned[1].action == Action::HoldingPoint &&
+    check(assigned.size() == 8 && assigned[1].action == Action::HoldingPoint &&
         assigned[2].action == Action::Release && assigned[2].label == "Release MIDDLE 2" &&
-        assigned[3].label == "Change stop..." && assigned[5].action == Action::Undo &&
+        assigned[3].label == "Change stop..." && assigned[5].action == Action::TaxiText && assigned[6].action == Action::Undo &&
         assigned.back().action == Action::Reset, "Only relevant assignment actions should appear.");
     route.offTrackAlert = true;
     check(AircraftMenu(route, true).back().action == Action::IgnoreAlways, "Disregard belongs in the aircraft menu.");
     route.stopOverrun = true;
-    check(RouteStatus(route) == "STOP PASSED" && AircraftMenu(route, true).size() == assigned.size(),
+    check(RouteStatus(route) == "STOP PASSED" && AircraftMenu(route, true).size() + 1 == assigned.size(),
         "A stop overrun cannot be suppressed by the off-track action.");
     route.routeAvailable = false;
     route.routeMessage = "Blocked";

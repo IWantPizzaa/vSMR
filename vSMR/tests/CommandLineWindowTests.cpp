@@ -78,6 +78,14 @@ namespace
 	}
 }
 
+static std::string draftInput;
+bool VsmrNeoChat::AppendDraft(const std::string& text)
+{
+	if (!NeoChatWindow) return false;
+	draftInput += text;
+	return true;
+}
+
 bool VsmrNeoChat::Submit(const std::string& command)
 {
 	if (NeoChatWindow == nullptr)
@@ -143,6 +151,16 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 	if (hiddenEdit != nullptr)
 	{
 		::SetWindowSubclass(hiddenEdit, HostEdit, 1, 0);
+		check(!Adapter::Draft("Taxi via F"), "No invisible taxi draft");
+		::ShowWindow(hiddenEdit, SW_SHOWNOACTIVATE);
+		EnterCount = 0;
+		check(Adapter::Draft("Taxi via F") && !Adapter::Draft("Taxi via G"), "Only draft into empty command line");
+		PumpFor(60);
+		char draft[64]{};
+		::GetWindowTextA(hiddenEdit, draft, sizeof(draft));
+		check(!EnterCount && std::string(draft) == "Taxi via F", "Draft neither submits nor overwrites");
+		::SetWindowTextA(hiddenEdit, "");
+		::ShowWindow(hiddenEdit, SW_HIDE);
 		Completed = 0; Remaining = 1; EnterCount = 0;
 		check(Adapter::Begin(Adapter::Owner::Cdm, ".test hidden", nullptr, Progress),
 			"command adapter uses the command edit hidden by NeoChat");
@@ -179,6 +197,8 @@ void RunCommandLineWindowTests(std::vector<std::string>& failures)
 		// without touching the command edit, even with a pending command there.
 		::SetWindowSubclass(host, FakeNeoChat, 2, 0);
 		NeoChatWindow = host;
+		draftInput.clear();
+		check(Adapter::Draft("Taxi via F") && draftInput == "Taxi via F" && NeoChatQueue.empty(), "NeoChat draft is never submitted");
 		TestOwner = Adapter::Owner::Vsid;
 		Completed = 0; Remaining = 3; EnterCount = 0; FollowupFailed = false;
 		check(Adapter::Begin(Adapter::Owner::Vsid, ".test first", nullptr, Progress),

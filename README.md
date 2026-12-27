@@ -39,10 +39,13 @@ Enable Smart Ground for the current EuroScope session with `.smr sg on`. Right-c
 | Set or replace the aircraft's single stop | **Set stop...** or **Change stop...**, then enter a name such as `MIDDLE 2` |
 | Continue beyond the stop | **Release MIDDLE 2** for this example |
 | Change the remaining taxiways | **Edit route...** accepts one optional `STOP` followed by a point name |
+| Prepare a message for a text pilot | **Taxi text...** lists compatible aliases with a preview |
 | Correct a change | **Undo**, **Redo** or **Reset route** when available |
 | Check an unavailable route | **Why no route?** displays the reason when known |
 
-On the AVISO, select an aircraft and right-click near a holding point to set or replace its stop. The solid line ends at the stop and the dashed line shows the planned continuation. Prediction ends at the stop until release. Drag a route handle to another intersection to change the path. Press Escape to cancel the drag.
+**Taxi text...** reads the configured EuroScope alias file. Choose `.tv` or `.tvf` for the remaining taxiways, `.thp` or `.thpf` for a departure with a known runway, or `.tts`, `.ttg`, `.ttsf` or `.ttgf` for an arrival with a known stand. With a STOP, only the via aliases are offered and the message ends with a hold instruction. A stale or ambiguous position prevents drafting. The draft is appended to NeoChat's primary frequency input or placed in EuroScope's empty command line. Review the recipient, route and any existing text before pressing Enter.
+
+On the AVISO, select an aircraft and right-click near a holding point to set or replace its stop. The solid line ends at the stop and the dashed line shows the planned continuation. Prediction ends at the stop until release. Drag a route handle to another intersection to change the path. Press Escape to cancel the drag. Double-click empty map space to hide the route.
 
 The read-only **Route** list item fits 15 characters. `!MID2` indicates MIDDLE 2 and `>T9` indicates the departure holding point. A second STOP in a manual edit is rejected without changing the route. Removing STOP from the sequence releases the instruction.
 

@@ -8,6 +8,7 @@
 // after vSMR, or unloaded/reloaded at any time. EuroScope UI thread only.
 namespace VsmrNeoChat
 {
+	bool AppendDraft(const std::string& text);
 	// Sends one dot-command line (ANSI) through NeoChat (API version 4). True means
 	// NeoChat queued it, to run right after the current plug-in callback: do not
 	// send it another way. False when NeoChat is absent, too old or inactive.

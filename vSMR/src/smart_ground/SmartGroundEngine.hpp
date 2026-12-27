@@ -75,6 +75,7 @@ struct Snapshot
     std::string dataQuality;
     std::string routeMessage;
     std::string taxiwayRoute;
+    std::string taxiStand, taxiRunway;
     std::string progressiveStop;
     bool stopOverrun = false;
     double reportAgeSeconds = 0.0;

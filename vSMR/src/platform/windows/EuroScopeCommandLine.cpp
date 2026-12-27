@@ -289,6 +289,22 @@ namespace
 	}
 }
 
+bool VsmrEuroScopeCommandLine::Draft(const std::string& text)
+{
+	if (IsBusy() || text.empty() || text.find_first_of("\r\n") != std::string::npos) return false;
+	if (VsmrNeoChat::AppendDraft(text)) return true;
+	const HWND edit = ResolveCommandEdit();
+	std::string existing;
+	if (!edit || !::IsWindowVisible(edit) || ::GetDlgCtrlID(edit) != EuroScopeCommandLineId ||
+		!ReadWindowText(edit, existing) || !existing.empty()) return false;
+	const CA2W wide(text.c_str(), CP_UTF8);
+	if (!::SetWindowTextW(edit, wide)) return false;
+	if (::GetForegroundWindow() == ::GetAncestor(edit, GA_ROOT)) ::SetFocus(edit);
+	const int end = ::GetWindowTextLengthW(edit);
+	::SendMessage(edit, EM_SETSEL, static_cast<WPARAM>(end), end);
+	return true;
+}
+
 bool VsmrEuroScopeCommandLine::Begin(
 	Owner owner,
 	const std::string& command,

@@ -1,7 +1,10 @@
 #include "platform/windows/PrecompiledHeader.hpp"
 #include "plugin/Plugin.hpp"
 #include "plugin/Plugin.RuntimeState.hpp"
-#include "plugin/SmartGroundListLogic.hpp"
+#include "plugin/SmartGroundTaxiText.hpp"
+#include "plugin/PluginDatalink.Internal.hpp"
+#include "platform/windows/EuroScopeCommandLine.hpp"
+#include <fstream>
 #include "radar/RadarScreen.Registry.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
 #include "integrations/SmartGroundIntegration.hpp"
@@ -81,6 +84,40 @@ bool CSMRRadar::HandleSmartGroundFunction(int functionId, const char* itemString
         success = pending.action == Action::Commit
             ? engine.SetTaxiwayRoute(pending.callsign, value, error)
             : engine.SetProgressiveStop(pending.callsign, value, error);
+        break;
+    }
+    case Action::TaxiText: {
+        const auto path = ResolveAliasFilePath(plugin);
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(path, ec);
+        std::ifstream input;
+        if (!ec && size <= 1024 * 1024) input.open(path, std::ios::binary);
+        const auto aliases = TaxiAliases(input, snapshot);
+        if (aliases.empty()) {
+            error = "No compatible taxi alias for this route. Check the alias file and STOP.";
+            break;
+        }
+        plugin->OpenPopupList(area, (pending.callsign + " - Taxi text").c_str(), 1);
+        for (const auto& entry : aliases) {
+            const auto draft = TaxiDraft(snapshot, entry.first, entry.second);
+            const auto label = entry.first + "  " + Clip(draft, 48);
+            const int id = SmartGroundRouteActions.Add(pending.callsign, Action::Draft,
+                entry.first + "\n" + entry.second + "\n" + draft, pending.revision);
+            plugin->AddPopupListElement(label.c_str(), "", id, false);
+        }
+        return true;
+    }
+    case Action::Draft: {
+        const auto first = pending.value.find('\n'), last = pending.value.rfind('\n');
+        if (first == last) return true;
+        const auto draft = TaxiDraft(snapshot, pending.value.substr(0, first), pending.value.substr(first + 1, last - first - 1));
+        if (draft.empty() || draft != pending.value.substr(last + 1)) {
+            error = "Taxi route changed. Reopen Taxi text.";
+            break;
+        }
+        plugin->SetASELAircraft(flight);
+        if (VsmrEuroScopeCommandLine::Draft(draft)) return true;
+        error = "Draft unavailable. Check the command line is visible and empty.";
         break;
     }
     case Action::Details:
