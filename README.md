@@ -36,9 +36,8 @@ Enable Smart Ground for the current EuroScope session with `.smr sg on`. Right-c
 | Action | Aircraft menu |
 | --- | --- |
 | Choose a departure holding point | **Holding point...** |
-| Set or replace the aircraft's single stop | **Set stop...** or **Change stop...**, then enter a name such as `MIDDLE 2` |
+| Set or replace the aircraft's single stop | **Set stop...** or **Change stop...** accepts `M1` through `M4` for `MIDDLE 1` through `MIDDLE 4` |
 | Continue beyond the stop | **Release MIDDLE 2** for this example |
-| Change the remaining taxiways | **Edit route...** accepts one optional `STOP` followed by a point name |
 | Prepare a message for a text pilot | **Taxi text...** lists compatible aliases with a preview |
 | Correct a change | **Undo**, **Redo** or **Reset route** when available |
 | Check an unavailable route | **Why no route?** displays the reason when known |
@@ -47,9 +46,9 @@ Enable Smart Ground for the current EuroScope session with `.smr sg on`. Right-c
 
 On the AVISO, select an aircraft and right-click near a holding point to set or replace its stop. The solid line ends at the stop and the dashed line shows the planned continuation. Prediction ends at the stop until release. Drag a route handle to another intersection to change the path. Press Escape to cancel the drag. Double-click empty map space to hide the route.
 
-The read-only **Route** list item fits 15 characters. `!MID2` indicates MIDDLE 2 and `>T9` indicates the departure holding point. A second STOP in a manual edit is rejected without changing the route. Removing STOP from the sequence releases the instruction.
+The read-only **Route** list item fits 15 characters. `!MID2` indicates MIDDLE 2 and `>T9` indicates the departure holding point.
 
-**REVIEW** means the existing instructions need checking after a context change. Use **Review route...** or **Reset route**. Disregarding **OFF TRACK** leaves **STOP PASSED** monitoring active.
+**REVIEW** means the existing instructions need checking after a context change. Check **Why no route?** and use **Reset route** to discard incompatible instructions. Disregarding **OFF TRACK** leaves **STOP PASSED** monitoring active.
 
 ### Operating conditions and route availability
 

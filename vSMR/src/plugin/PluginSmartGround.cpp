@@ -67,23 +67,18 @@ bool CSMRRadar::HandleSmartGroundFunction(int functionId, const char* itemString
     std::string error;
     bool success = false;
     switch (pending.action) {
-    case Action::Edit:
     case Action::Stop: {
-        const bool route = pending.action == Action::Edit;
-        const auto value = route ? snapshot.taxiwayRoute : std::string(NextStop(snapshot));
-        const int id = SmartGroundRouteActions.Add(pending.callsign, route ? Action::Commit : Action::StopCommit,
+        const std::string value(NextStop(snapshot));
+        const int id = SmartGroundRouteActions.Add(pending.callsign, Action::StopCommit,
             value, pending.revision);
         plugin->OpenPopupEdit(area, id, value.c_str());
         return true;
     }
-    case Action::Commit:
     case Action::StopCommit: {
         if (!itemString) return true;
-        const auto value = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(itemString));
-        if (value.empty() || (value == pending.value && !snapshot.instructionsNeedReview)) return true;
-        success = pending.action == Action::Commit
-            ? engine.SetTaxiwayRoute(pending.callsign, value, error)
-            : engine.SetProgressiveStop(pending.callsign, value, error);
+        const auto value = StopInput(ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(itemString)));
+        if (value.empty() || value == pending.value) return true;
+        success = engine.SetProgressiveStop(pending.callsign, value, error);
         break;
     }
     case Action::TaxiText: {

@@ -86,7 +86,14 @@ namespace VsmrSmartGroundList
             !s.instructionsNeedReview && !s.recoveryProposed && !s.suspectedOffTrack;
     }
 
-    enum class Action { TaxiText, Draft, Handoff, HoldingPoint, Edit, Commit, Reset, Stop, StopCommit, Release, Undo, Redo, Details, Ignore, IgnoreAlways };
+    inline std::string StopInput(const std::string& value)
+    {
+        if (value.size() == 2 && value[0] == 'M' && value[1] >= '1' && value[1] <= '4')
+            return std::string("MIDDLE ") + value[1];
+        return value;
+    }
+
+    enum class Action { TaxiText, Draft, Handoff, HoldingPoint, Reset, Stop, StopCommit, Release, Undo, Redo, Details, Ignore, IgnoreAlways };
     struct MenuItem { Action action; std::string label; };
 
     inline std::vector<MenuItem> AircraftMenu(const Snapshot& snapshot, bool departure)
@@ -99,8 +106,6 @@ namespace VsmrSmartGroundList
         if (snapshot.routeAvailable && !stop.empty()) items.push_back({ Action::Release, "Release " + stop });
         if (snapshot.routeAvailable)
             items.push_back({ Action::Stop, stop.empty() ? "Set stop..." : "Change stop..." });
-        if (snapshot.routeAvailable || snapshot.instructionsNeedReview)
-            items.push_back({ Action::Edit, snapshot.instructionsNeedReview ? "Review route..." : "Edit route..." });
         if (CanDraft(snapshot)) items.push_back({ Action::TaxiText, "Taxi text..." });
         if (snapshot.canUndo) items.push_back({ Action::Undo, "Undo" });
         if (snapshot.canRedo) items.push_back({ Action::Redo, "Redo" });
