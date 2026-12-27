@@ -95,6 +95,9 @@ std::vector<std::string> RunSmartGroundTests(const std::filesystem::path& root)
     const auto fromP2 = observedRoute("osm:179458121:16", false, "operation:departure:26R:T12", south);
     expect(uses(fromP2, "R") && uses(fromP2, "RT15") && !uses(fromP2, "T"), "B77W uses aircraft catalogue and reaches T12 via R");
     south.profile.typeCode = "A359";
+    const auto fromE = observedRoute("osm:170450469:1", false, "operation:departure:26R:T12", south);
+    expect(uses(fromE, "RP11") && uses(fromE, "R") && uses(fromE, "RT15") && !uses(fromE, "P"),
+        "Departures from E use RP11 and R rather than P to reach T12");
     const auto changed = observedRoute("osm:170606401:47", true, "operation:departure:26R:T12", south);
     expect(changed.distance < 800 && uses(changed, "RT15") && !uses(changed, "P") && !uses(changed, "RP11"), "T9 to T12 reassignment avoids a loop behind RP12");
     const int rt14 = data.edgeById.at("osm:222951687:0");

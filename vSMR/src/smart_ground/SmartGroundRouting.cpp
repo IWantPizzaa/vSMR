@@ -183,7 +183,10 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
             // In the opposite configuration converge on a main axis early
             // instead of using successive apron connectors for long transits.
             double preference = 0.0;
-            if (towards26R && edge.name == "T" && nodes[nextNode].p.x > nodes[current.state.node].p.x) preference = edge.length;
+            // Prefer joining R via RP11 from E over following P to RP15.
+            // Keep the apron path available when restrictions block the trunk.
+            if (towards26R && (edge.name == "T" || edge.name == "P") &&
+                nodes[nextNode].p.x > nodes[current.state.node].p.x) preference = edge.length;
             if (towards08L && edge.connector && !current.state.flow.mainPhase) preference = edge.length * 0.5;
             Cost cost = { current.cost[0] + apron, current.cost[1] + reentries, current.cost[2] + edge.length + curve + changes * 120.0 + preference, current.cost[3] + edge.length };
             const auto found = indices.find(next); int recordIndex;
