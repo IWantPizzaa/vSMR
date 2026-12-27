@@ -221,6 +221,37 @@ std::vector<std::string> RunSmartGroundOriginTests(const std::filesystem::path& 
     expect(stopped.routeAvailable && !stopped.offTrackDeviation && stopped.remainingRoute.size() >= 2
         && stopped.remainingRoute[1].nodeId == data.nodes[p2.from].id, "after a measured push the route faces forward at rest");
 
+    Context pushingK = west; pushingK.standId = "K05"; pushingK.pushback = true;
+    engine.SetContext("K05PUSH", pushingK);
+    const auto& parking = data.edges.at(data.edgeById.at("osm:170956098:0"));
+    const auto& adjacent = data.edges.at(data.edgeById.at("osm:170948209:0"));
+    report("K05PUSH", 1, pointOn(parking, 1), 0, 265);
+    for (int seq = 2; seq <= 6; ++seq) {
+        const auto tug = report("K05PUSH", seq, pointOn(adjacent, 1.0 - .2 * (seq - 1)), 9, 265);
+        expect(tug.dataQuality == "PUSHBACK" && !tug.offTrackAlert && !tug.offTrackDeviation,
+            "K05 reverse push near the K01 lead-in must not raise OFF TRACK");
+    }
+    pushingK.pushback = false;
+    engine.SetContext("K05PUSH", pushingK);
+    const auto& e5 = data.edges.at(data.edgeById.at("osm:222951655:5"));
+    const auto resumed = report("K05PUSH", 7, pointOn(e5, .25), 7, 355);
+    expect(resumed.routeAvailable && !resumed.offTrackAlert && resumed.remainingRoute.size() >= 2 &&
+        resumed.remainingRoute[1].nodeId == data.nodes[e5.from].id, "K05 resumes forward monitoring toward TK1 on E5");
+
+    Context vacated = west;
+    vacated.movement = "arrival"; vacated.runway = "26L"; vacated.holdingPointId.clear();
+    const auto& t6 = data.edges.at(data.edgeById.at("osm:222951680:1"));
+    engine.SetContext("T6NORTH", vacated);
+    report("T6NORTH", 1, pointOn(t6, .95), 7, 355);
+    report("T6NORTH", 2, pointOn(t6, .55), 7, 355);
+    report("T6NORTH", 3, pointOn(t6, .5), 0, 355);
+    vacated.standId = "K59";
+    engine.SetContext("T6NORTH", vacated);
+    const auto exitRoute = engine.GetSnapshot("T6NORTH", 515);
+    expect(exitRoute.routeAvailable && exitRoute.remainingRoute.size() > 1 &&
+        exitRoute.remainingRoute[1].nodeId == data.nodes[t6.from].id &&
+        exitRoute.taxiwayRoute.rfind("T6 RT3 R ", 0) == 0, "Stopped T6 arrival to K59 keeps its northbound direction: " + exitRoute.taxiwayRoute + exitRoute.routeMessage);
+
     Context inbound = west; inbound.movement = "arrival"; inbound.runway = "26L"; inbound.profile = { "A388", 79.75, 72.73 };
     const auto& r = data.edges.at(data.edgeById.at("osm:170606401:19"));
     engine.SetContext("INBOUND", inbound);

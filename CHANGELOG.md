@@ -2,6 +2,8 @@
 
 ## [2.1.0] - Unreleased
 
+- Preserve taxi direction when a stopped arrival receives a stand. Prefer RP11 and R on the way from E to T12 and avoid false off-track alerts during pushback.
+- Remove the manual route editor and accept M1 through M4 as shortcuts for MIDDLE 1 through MIDDLE 4 in Set stop and Change stop.
 - Draft taxi messages from EuroScope aliases in the aircraft menu. Stop at the assigned limit and leave sending to the controller.
 - Consume the double-click that hides a visible Smart Ground route and limit the repaint to radar views.
 

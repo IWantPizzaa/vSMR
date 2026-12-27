@@ -429,14 +429,31 @@ bool Engine::Observe(const Sample& sample)
     track.sample = sample; track.hasSample = true; track.previewRevision = impl_->nextPreviewRevision++;
     if (!impl_->data.ready) return true;
     const auto& data = impl_->data;
+    // A stopped aircraft may receive a stand or new destination later. Keep
+    // the forward direction on its last matched edge instead of breaking
+    // a zero-speed tie using the storage order of that edge.
+    const auto previousMatch = track.match;
     track.match = data.Associate(raw, direction, speed, track.path, track.progress, expected, continuity);
+    if (track.path.empty() && track.taxiStarted && speed < 1.5 && continuity &&
+        previousMatch.valid && !previousMatch.ambiguous && track.match.valid && !track.match.ambiguous &&
+        previousMatch.edge == track.match.edge && previousMatch.from != track.match.from && !measuredDirection) {
+        std::swap(track.match.from, track.match.to);
+        track.match.progress = 1.0 - track.match.progress;
+        track.match.heading = previousMatch.heading;
+    }
     // With an active push clearance and no nose heading, displacement
     // alone may still be the tug moving backwards.
     const bool forward = measuredDirection && speed >= 1.5 &&
         (bodyValid ? std::cos(direction - body) > .5 : !track.context.pushback);
     if (track.hasContext && track.context.movement == "departure" && !track.taxiStarted && !track.offTrack) {
         const bool reversing = measuredDirection && bodyValid && std::cos(direction - body) < -.5;
-        if (rawSpeed < 4.0 && !forward && (reversing || (track.context.pushback && rawSpeed >= .5)))
+        // A tug can exceed 4 m/s or cross the neighbouring stand lead-in.
+        // Do not mistake that reverse travel for an off-route taxi. Keep the
+        // low-speed heuristic only for unconfirmed pushes away from stands.
+        const bool onStand = track.match.valid && data.edges[track.match.edge].kind == 1 &&
+            track.match.distance <= 15.0;
+        if (!forward && ((track.context.pushback && rawSpeed >= .5) ||
+            (reversing && (onStand || rawSpeed < 4.0))))
             track.pushing = true;
         if (track.pushing) {
             ClearDeviation(track);
