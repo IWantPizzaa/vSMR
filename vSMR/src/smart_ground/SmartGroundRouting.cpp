@@ -159,7 +159,7 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
             // Prefer R for the eastbound trunk, retaining T for final access.
             // In the opposite configuration converge on a main axis early
             // instead of using successive apron connectors for long transits.
-            double preference = 0.0;
+            double preference = edge.length * (edge.weight - 1.0);
             if (towards26R && edge.name == "T" && nodes[nextNode].p.x > nodes[current.state.node].p.x) preference = edge.length;
             if (towards08L && edge.connector && !current.state.flow.mainPhase) preference = edge.length * 0.5;
             Cost cost = { current.cost[0] + apron, current.cost[1] + reentries, current.cost[2] + edge.length + curve + changes * 120.0 + preference, current.cost[3] + edge.length };

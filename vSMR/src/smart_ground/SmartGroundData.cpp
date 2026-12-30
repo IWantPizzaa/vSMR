@@ -44,11 +44,13 @@ std::uint32_t ZoneMask(const Json& values, const std::unordered_map<std::string,
 std::uint64_t AxisMask(const Json& values, const std::unordered_map<std::string, int>& ids) { std::uint64_t result = 0; for (const auto& value : values.GetArray()) result |= std::uint64_t(1) << Lookup(ids, value.GetString()); return result; }
 }
 
-void Data::Load(const std::string& directory)
+void Data::Load(const std::string& directory, const Airport& source)
 {
     *this = Data();
+    airport = &source;
+    const std::string files = source.files;
     const auto path = std::filesystem::u8path(directory);
-    const auto graph = Read(path, "lfpg.json"), operations = Read(path, "lfpg_operations.json"), corridors = Read(path, "lfpg_corridors.json"), aircraft = Read(path, "lfpg_aircraft_restrictions.json");
+    const auto graph = Read(path, (files + ".json").c_str()), operations = Read(path, (files + "_operations.json").c_str()), corridors = Read(path, (files + "_corridors.json").c_str()), aircraft = Read(path, (files + "_aircraft_restrictions.json").c_str());
     // Replays and early reports sometimes carry only the type designator.
     // Use the same dimensions as the radar before applying the unknown-type fallback.
     for (const char* file : { "ICAO_Aircraft.json", "aircraft_types.json" }) {
@@ -64,7 +66,7 @@ void Data::Load(const std::string& directory)
         } catch (const std::runtime_error&) { continue; } // Optional user catalogue.
         if (!aircraftDimensions.empty()) break;
     }
-    for (const auto* document : { &operations, &corridors, &aircraft }) if (Text(*document, "airport") != "LFPG") throw std::runtime_error("Smart Ground airport manifest mismatch");
+    for (const auto* document : { &operations, &corridors, &aircraft }) if (Text(*document, "airport") != airport->icao) throw std::runtime_error("Smart Ground airport manifest mismatch");
     for (const auto& value : Array(graph, "nodes").GetArray()) {
         Node node; node.id = Text(value, "id"); node.p = { Number(value, "x"), Number(value, "y") }; node.latitude = Number(value, "lat"); node.longitude = Number(value, "lon");
         if (node.id.empty() || nodeById.count(node.id) || !std::isfinite(node.p.x) || !std::isfinite(node.p.y)) throw std::runtime_error("Invalid Smart Ground node");
@@ -108,6 +110,8 @@ void Data::Load(const std::string& directory)
             if (role == "main") edges[e].mainAxes |= std::uint64_t(1) << index;
             if (role == "connector") edges[e].connector = true;
             if (role == "apron") edges[e].apron = true;
+            // Above 1, the axis is only chosen when it saves that much distance.
+            edges[e].weight = (std::max)(edges[e].weight, Number(value, "weight", 1.0));
         }
     }
     for (const auto& value : Array(corridors, "zones").GetArray()) {
@@ -165,7 +169,7 @@ void Data::Load(const std::string& directory)
     for (const auto& value : Array(operations, "runwayAccess").GetArray()) {
         Access access; access.locationId = Text(value, "locationId"); access.runway = Text(value, "runway"); access.role = Text(value, "role"); access.ppr = Boolean(value, "pprRequired");
         const auto location = locations.find(access.locationId); if (location == locations.end()) throw std::runtime_error("Unknown Smart Ground runway access"); access.node = location->second.node;
-        access.configuration = access.runway.rfind("08", 0) == 0 || access.runway.rfind("09", 0) == 0 ? 1 : 2; accesses.push_back(std::move(access));
+        access.configuration = ConfigurationMask(airport->ConfigurationOf(access.runway)); accesses.push_back(std::move(access));
     }
     for (const auto& value : Array(corridors, "flowPolicies").GetArray()) {
         Policy policy; policy.id = Text(value, "id"); policy.configuration = ConfigurationMask(Text(value, "configuration", "both")); policy.movement = MovementMask(Text(value, "movement")); policy.priority = static_cast<int>(Number(value, "priority"));

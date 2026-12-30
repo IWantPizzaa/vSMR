@@ -10,7 +10,10 @@ namespace VsmrSmartGroundBridge
 {
     bool IsEnabled();
     void SetEnabled(bool enabled);
-    void Initialize();
+    // An airport with a Smart Ground data set, whichever one is loaded.
+    bool Supports(const std::string& airport);
+    // The airport whose routes and alerts are live now.
+    bool IsActive(const std::string& airport);
     void Observe(EuroScopePlugIn::CRadarTarget target, bool onlyIfMissing = false);
     void Forget(const std::string& callsign);
     void UpdateHoldingPoint(const std::string& callsign, const std::string& holdingPoint);

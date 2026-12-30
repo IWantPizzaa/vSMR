@@ -96,7 +96,8 @@ public:
     ~Engine();
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
-    bool Load(const std::string& dataDirectory, std::string& error);
+    // One airport at a time: loading another one drops every track.
+    bool Load(const std::string& dataDirectory, std::string& error, const std::string& airport = "LFPG");
     bool IsReady() const;
     void SetContext(const std::string& callsign, const Context& context);
     bool Observe(const Sample& sample);

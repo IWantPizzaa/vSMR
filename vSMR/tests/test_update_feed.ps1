@@ -147,7 +147,8 @@ try {
         $reused.version -ne $compiledRuntimeVersion) {
         throw 'The compatible previous loader was not staged with the new runtime.'
     }
-    foreach ($name in @('lfpg.json', 'lfpg_aircraft_restrictions.json', 'lfpg_corridors.json', 'lfpg_operations.json')) {
+    foreach ($name in @('lfpg.json', 'lfpg_aircraft_restrictions.json', 'lfpg_corridors.json', 'lfpg_operations.json',
+        'lfll.json', 'lfll_aircraft_restrictions.json', 'lfll_corridors.json', 'lfll_operations.json')) {
         $relative = 'vSMR_Data/SmartGround/' + $name
         if (-not $reused.files.PSObject.Properties[$relative] -or
             (Get-FileHash -LiteralPath (Join-Path $reuseStage ('payload/' + $relative))).Hash -ne
