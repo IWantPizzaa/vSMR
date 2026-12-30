@@ -136,7 +136,7 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
     const std::function<POINT(const CPosition&)>& project,
     const std::function<CPosition(POINT)>& unproject)
 {
-    if (!VsmrSmartGroundBridge::IsEnabled() || !project || !unproject || getActiveAirport() != "LFPG") {
+    if (!VsmrSmartGroundBridge::IsEnabled() || !project || !unproject || !VsmrSmartGroundBridge::IsActive(getActiveAirport())) {
         if (!SmartGroundSelection.callsign.empty() || SmartGroundDragging) ResetSmartGroundInteraction();
         return;
     }
@@ -266,7 +266,7 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
 {
     (void)area;
     if (objectType != VsmrSmartGroundOverlay::RoutePointObjectType) return false;
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return true; }
+    if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport())) { ClearSmartGroundDrag(); return true; }
     VsmrSmartGroundOverlay::HandleIdentity handle;
     if (!VsmrSmartGroundOverlay::DecodeHandle(objectId, handle)) { ClearSmartGroundDrag(); return true; }
     const auto inverse = SmartGroundUnproject.find(handle.viewportId);
@@ -314,7 +314,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
 {
     if (objectType == VsmrSmartGroundOverlay::OffTrackAlertObjectType)
     {
-        if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" || objectId == nullptr || *objectId == '\0') return true;
+        if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport()) || objectId == nullptr || *objectId == '\0') return true;
         const auto snapshot = VsmrSmartGround::Service().GetSnapshot(objectId, SmartGroundNow());
         if (!snapshot.offTrackAlert) return true;
         PendingSmartGroundAlertCallsign = objectId;
@@ -326,7 +326,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
         return true;
     }
     if (objectType != VsmrSmartGroundOverlay::RoutePointObjectType) return false;
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") return true;
+    if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport())) return true;
     if (button == BUTTON_RIGHT)
     {
         VsmrSmartGroundOverlay::HandleIdentity handle;

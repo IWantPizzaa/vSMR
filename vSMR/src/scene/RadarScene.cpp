@@ -506,7 +506,7 @@ std::shared_ptr<const VsmrScene::RadarScene> CSMRRadar::BuildRadarScene(
 
         // Loading vSMR during an existing replay must not require the next
         // network callback. Keep the SDK report's age and seed it only once.
-        if (airportUpper == "LFPG") VsmrSmartGroundBridge::Observe(radarTarget, true);
+        if (VsmrSmartGroundBridge::IsActive(airportUpper)) VsmrSmartGroundBridge::Observe(radarTarget, true);
 
 		Target target;
 		if (capturedTargetCount < scene->targets.size())

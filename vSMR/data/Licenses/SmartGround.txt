@@ -1,4 +1,4 @@
-Smart Ground LFPG dataset (SmartGround/*.json)
+Smart Ground LFPG dataset (SmartGround/lfpg*.json)
 
 OpenStreetMap contributors, Overpass snapshot 2026-11-12T18:28:04Z.
 Open Data Commons Open Database License (ODbL) 1.0.
@@ -14,5 +14,20 @@ Stand positions/identifiers: French vACC RampAgent-Config, revision
 https://github.com/vaccfr/RampAgent-Config
 No configuration-repository license was identified in that source snapshot;
 the aggregate is supplied for the requested local development/testing.
+
+Smart Ground LFLL dataset (SmartGround/lfll*.json)
+
+Taxi network: centrelines of the bundled AVISO map (AVISO/LFLL.geojson),
+France-Ground-Layouts contributors and local additions, GNU GPL v3.
+The repository's notice and GPL text are in France-Ground-Layouts.txt.
+
+Stand positions/identifiers: French vACC RampAgent-Config, revision
+93d6790e28d3597d85a119e1974591827a811005, airports/LFLL.json.
+https://github.com/vaccfr/RampAgent-Config
+No license was identified in that source snapshot.
+
+Taxiway directions, wingspan limits and runway holding points: checked against
+the LFLL ground movement charts of the French AIP. No chart is included.
+Import script: smart-ground/scripts/import_lfll.py.
 
 Redistribution terms of each dataset remain applicable.

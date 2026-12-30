@@ -59,6 +59,7 @@
 #include "SmartGroundOriginTests.hpp"
 #include "SmartGroundOfflineReplayTests.hpp"
 #include "SmartGroundTests.hpp"
+#include "SmartGroundLyonTests.hpp"
 #include "SmartGroundRouteEditTests.hpp"
 #include "SmartGroundListTests.hpp"
 #include "SmartGroundPreviewTests.hpp"
@@ -524,6 +525,14 @@ namespace
 		Expect(runway.Preferred('\0').empty(), "unknown wake categories retain normal route selection");
 		runway.ReadPreferences(airports["LFPG"], "08L");
 		Expect(runway.Preferred('M').empty(), "preferences do not leak across runways");
+		for (const auto& preferred : { std::make_pair("35L", "A9"), std::make_pair("17R", "A3") })
+		{
+			VsmrHoldingPoint::RunwayCatalog lyon;
+			for (const auto& point : airports["LFLL"][preferred.first].GetArray()) lyon.points.emplace_back(point.GetString());
+			lyon.ReadPreferences(airports["LFLL"], preferred.first);
+			for (const char category : { 'L', 'M', 'H', 'J' })
+				Expect(lyon.Preferred(category) == preferred.second, std::string("LFLL ") + preferred.first + " departures use " + preferred.second + " by default");
+		}
 		rapidjson::Document custom;
 		custom.Parse(R"({"smart_ground_preferences":{"26R":{"m":" t11 ","H":"UNKNOWN","J":4,"X":"T9"}}})");
 		runway.ReadPreferences(custom, "26R");
@@ -2445,6 +2454,8 @@ int wmain(int argc, wchar_t** argv)
 	for (const std::string& failure : RunSmartGroundOverlayTests())
 		Expect(false, failure);
 	for (const std::string& failure : RunSmartGroundTests(repositoryRoot))
+		Expect(false, failure);
+	for (const std::string& failure : RunSmartGroundLyonTests(repositoryRoot))
 		Expect(false, failure);
     for (const std::string& failure : RunSmartGroundRouteEditTests(repositoryRoot))
         Expect(false, failure);

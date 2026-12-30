@@ -144,7 +144,6 @@ CSMRPlugin::CSMRPlugin(void) :CPlugIn(
 		}
 	}
 	Logger::DLL_PATH = DllPath;
-	VsmrSmartGroundBridge::Initialize();
 	{
 		const std::filesystem::path installRoot = std::filesystem::u8path(DllPath);
 		std::filesystem::path catalogPath = installRoot / "vSMR_Data" / "airports_hp.json";

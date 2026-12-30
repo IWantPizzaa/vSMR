@@ -1,5 +1,6 @@
 #pragma once
 #include "smart_ground/SmartGroundEngine.hpp"
+#include "smart_ground/SmartGroundAirports.hpp"
 #include <array>
 #include <cmath>
 #include <limits>
@@ -17,12 +18,12 @@ struct Point { double x = 0.0, y = 0.0; };
 inline double Distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
 inline double Wrap(double x) { return std::atan2(std::sin(x), std::cos(x)); }
 inline double Clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
-inline Point Project(double latitude, double longitude) { return { (longitude - 2.5479) * 111320.0 * std::cos(49.0097 * Pi / 180.0), (latitude - 49.0097) * 111320.0 }; }
-inline RoutePoint Geographic(Point point) { RoutePoint p; p.latitude = 49.0097 + point.y / 111320.0; p.longitude = 2.5479 + point.x / (111320.0 * std::cos(49.0097 * Pi / 180.0)); return p; }
-inline int ConfigurationMask(const std::string& s) { return s == "east" ? 1 : s == "west" ? 2 : 3; }
+inline Point Project(double latitude, double longitude, const Airport& airport = Airports[0]) { return { (longitude - airport.longitude) * 111320.0 * std::cos(airport.latitude * Pi / 180.0), (latitude - airport.latitude) * 111320.0 }; }
+inline RoutePoint Geographic(Point point, const Airport& airport = Airports[0]) { RoutePoint p; p.latitude = airport.latitude + point.y / 111320.0; p.longitude = airport.longitude + point.x / (111320.0 * std::cos(airport.latitude * Pi / 180.0)); return p; }
+inline int ConfigurationMask(const std::string& s) { return s == "east" || s == "north" ? 1 : s == "west" || s == "south" ? 2 : 3; }
 inline int MovementMask(const std::string& s) { return s == "departure" ? 1 : s == "arrival" ? 2 : s == "transfer" ? 4 : 7; }
 struct Node { std::string id; Point p; double latitude = 0.0, longitude = 0.0; int parkingComponent = -1; std::vector<int> edges; };
-struct Edge { std::string id, name, sourceSegment; int from = -1, to = -1, kind = 0; double length = 0.0; std::uint64_t mainAxes = 0; std::uint32_t zones = 0; bool connector = false, apron = false, excluded = false, t12Access = false; std::vector<int> rules; };
+struct Edge { std::string id, name, sourceSegment; int from = -1, to = -1, kind = 0; double length = 0.0, weight = 1.0; std::uint64_t mainAxes = 0; std::uint32_t zones = 0; bool connector = false, apron = false, excluded = false, t12Access = false; std::vector<int> rules; };
 std::string TaxiwayName(const Edge& edge);
 struct Condition
 {
@@ -71,6 +72,7 @@ struct Data
     std::vector<Stop> stops;
     void AddStop(const std::string& name, Point label, Point position, int node = -1);
     bool ready = false;
+    const Airport* airport = &Airports[0];
     std::vector<Node> nodes; std::vector<Edge> edges; std::vector<Rule> rules;
     std::unordered_map<std::string, int> nodeById, edgeById;
     std::unordered_map<std::string, Location> locations;
@@ -81,7 +83,7 @@ struct Data
     std::unordered_map<std::string, int> axisIds, zoneIds;
     std::vector<std::unordered_set<int>> axisEdges, zonePortals;
     std::unordered_map<std::uint64_t, std::vector<int>> cells;
-    void Load(const std::string& directory);
+    void Load(const std::string& directory, const Airport& source = Airports[0]);
     bool RuleActive(const Rule& rule, const Context& context) const;
     bool AllowArc(int edge, int from, const Context& context) const;
     bool AllowTurn(int incoming, int node, int outgoing, const Context& context) const;
