@@ -6,8 +6,6 @@
 #include "aviso/AvisoViewportRenderer.hpp"
 #include "aviso/AvisoProjection.hpp"
 #include "radar/RadarScreen.hpp"
-#include "smart_ground/TagAlerts.hpp"
-#include "integrations/SmartGroundIntegration.hpp"
 #include "rendering/TagRenderer.hpp"
 #include "rendering/TargetSymbolRenderer.hpp"
 #include "rendering/NorthIndicator.hpp"
@@ -147,8 +145,6 @@ void CInsetWindow::renderAvisoTags(std::vector<AvisoTagTarget>& visibleTagTarget
 	const auto& roundedTagCornersEnabled = pass.roundedTagCornersEnabled;
 	const auto& rimcasStageOneColor = pass.rimcasStageOneColor;
 	const auto& rimcasStageTwoColor = pass.rimcasStageTwoColor;
-	const bool showStopAlerts = VsmrSmartGroundBridge::IsEnabled() &&
-		(!radar_screen->CurrentConfig || radar_screen->CurrentConfig->getInactiveAlert().count(VsmrSmartGround::OffTrackAlertSetting) == 0);
 	auto& tagFonts = pass.tagFonts;
 	auto clipToViewport = [&](CRect rect) -> CRect
 	{
@@ -355,15 +351,13 @@ void CInsetWindow::renderAvisoTags(std::vector<AvisoTagTarget>& visibleTagTarget
 
 		const CRimcas::RimcasAlertTypes stage =
 			static_cast<CRimcas::RimcasAlertTypes>(sceneTarget.rimcas.alertStage);
-		const bool stopPassed = showStopAlerts && sceneTarget.smartGround.stopOverrun;
-		const bool rimcas = stage == CRimcas::StageOne || stage == CRimcas::StageTwo;
-		if (rimcas || stopPassed)
+		if (stage == CRimcas::StageOne || stage == CRimcas::StageTwo)
 		{
 			VsmrTagRendering::DetachedTopBand alertBand;
-			alertBand.text = stopPassed ? (rimcas ? "ALERT | STOP PASSED" : "STOP PASSED") : "ALERT";
-			alertBand.background = stopPassed ? Gdiplus::Color(255, 205, 24, 44) :
-				(stage == CRimcas::StageOne ? rimcasStageOneColor : rimcasStageTwoColor);
-			alertBand.textColor = stopPassed || stage == CRimcas::StageTwo
+			alertBand.text = "ALERT";
+			alertBand.background =
+				stage == CRimcas::StageOne ? rimcasStageOneColor : rimcasStageTwoColor;
+			alertBand.textColor = stage == CRimcas::StageTwo
 				? Gdiplus::Color(255, 255, 255, 255)
 				: Gdiplus::Color(255, 30, 30, 30);
 			VsmrTagRendering::PaintDetachedTopBand(
@@ -822,19 +816,8 @@ void CInsetWindow::renderAvisoViewport(HDC hDC, CSMRRadar* radar_screen, Gdiplus
 		drawCenteredMessage("AVISO unavailable");
 
 	// ----- Drawing aircraft and tags -----
-	if (cacheDrawn)
-		radar_screen->RenderSmartGroundRouteProjected(*gdi, radar_screen->GetCurrentRadarScene(), viewportRect, m_Id,
-			[projection](const CPosition& position) -> POINT
-			{
-				const auto point = projection.Project({ position.m_Longitude, position.m_Latitude });
-				return { static_cast<LONG>(std::lround(point.X)), static_cast<LONG>(std::lround(point.Y)) };
-			},
-			[projection](POINT point) -> CPosition
-			{
-				const auto geographic = projection.Unproject({ static_cast<double>(point.x), static_cast<double>(point.y) });
-				CPosition position; position.m_Latitude = geographic.latitude; position.m_Longitude = geographic.longitude;
-				return position;
-			});
+
+
 	if (cacheDrawn)
 		renderAvisoAircraft(hDC, dc, radar_screen, gdi, mouseLocation, view);
 

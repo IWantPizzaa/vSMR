@@ -6,7 +6,6 @@
 #include "aircraft/GroundState.hpp"
 #include "aircraft/HoldingPoint.hpp"
 #include "aircraft/Language.hpp"
-#include "integrations/SmartGroundIntegration.hpp"
 #include "aircraft/Released.hpp"
 #include "integrations/CdmBridgeClient.hpp"
 #include "radar/RadarScreen.Registry.hpp"
@@ -37,7 +36,7 @@ namespace
 	std::map<std::string, std::chrono::steady_clock::time_point> SharedGroundStateMismatches;
 	std::mutex HoldingPointEditMutex;
 	std::string PendingHoldingPointCallsign;
-	using HoldingPointRunways = std::map<std::string, VsmrHoldingPoint::RunwayCatalog>;
+	using HoldingPointRunways = std::map<std::string, std::vector<std::string>>;
 	std::mutex HoldingPointCatalogMutex;
 	std::map<std::string, HoldingPointRunways> HoldingPointCatalog;
 
@@ -104,8 +103,7 @@ namespace
 				if (runwayKey.empty())
 					continue;
 
-				VsmrHoldingPoint::RunwayCatalog catalog;
-				auto& points = catalog.points;
+				std::vector<std::string> points;
 				for (rapidjson::SizeType index = 0; index < runway->value.Size(); ++index)
 				{
 					const rapidjson::Value& entry = runway->value[index];
@@ -120,10 +118,7 @@ namespace
 					}
 				}
 				if (!points.empty())
-				{
-					catalog.ReadPreferences(airport->value, runwayKey);
-					runways.emplace(runwayKey, std::move(catalog));
-				}
+					runways.emplace(runwayKey, std::move(points));
 			}
 			if (!runways.empty())
 				loaded.emplace(airportKey, std::move(runways));
@@ -152,20 +147,8 @@ namespace
 		if (airportIt == HoldingPointCatalog.end())
 			return {};
 		const auto runwayIt = airportIt->second.find(runway);
-		return runwayIt != airportIt->second.end() ? runwayIt->second.points : std::vector<std::string>();
-	}
-}
-
-std::string VsmrHoldingPoint::SmartGroundPreference(const std::string& airport, const std::string& runway, char wake)
-{
-	// The integration supplies normalized airport/runway IDs, including vSID overrides.
-	std::lock_guard<std::mutex> guard(HoldingPointCatalogMutex);
-	const auto airportIt = HoldingPointCatalog.find(airport);
-	if (airportIt == HoldingPointCatalog.end())
-		return {};
-	const auto runwayIt = airportIt->second.find(runway);
-	return runwayIt != airportIt->second.end() ? runwayIt->second.Preferred(wake) : std::string();
-}
+		return runwayIt != airportIt->second.end() ? runwayIt->second : std::vector<std::string>();
+	}}
 
 void VsmrGroundState::ObserveSharedState(const char* callsign)
 {
@@ -265,8 +248,7 @@ bool CSMRPlugin::HandleHoldingPointFunctionCall(
 				true, true, false, false, false);
 			return false;
 		}
-        VsmrHoldingPoint::RememberPending(callsign, holdingPoint);
-        VsmrSmartGroundBridge::UpdateHoldingPoint(callsign, holdingPoint);
+		VsmrHoldingPoint::RememberPending(callsign, holdingPoint);
 
 		for (CSMRRadar* radar : RadarScreensOpened)
 		{

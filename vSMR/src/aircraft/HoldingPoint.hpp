@@ -1,7 +1,5 @@
 #pragma once
 
-#include "rapidjson/document.h"
-
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -22,10 +20,6 @@ namespace VsmrHoldingPoint
 	inline constexpr const char* LegacyMarker = "HP:";
 	inline constexpr std::size_t MaximumValueLength = 8;
 	inline constexpr auto PendingValueLifetime = std::chrono::seconds(15);
-
-	// Routing preferences are local suggestions. They never enter pending edits,
-	// flight plan remarks or the list of assignments to clean up after takeoff.
-	std::string SmartGroundPreference(const std::string& airport, const std::string& runway, char wake);
 
 	// Keeping local edits visible while EuroScope synchronizes the remarks
 	struct PendingValue
@@ -130,43 +124,6 @@ namespace VsmrHoldingPoint
 
 		return true;
 	}
-
-	struct RunwayCatalog
-	{
-		std::vector<std::string> points;
-		std::unordered_map<char, std::string> preferences;
-
-		void ReadPreferences(const rapidjson::Value& airport, const std::string& runway)
-		{
-			preferences.clear();
-			if (!airport.IsObject())
-				return;
-			const auto rules = airport.FindMember("smart_ground_preferences");
-			if (rules == airport.MemberEnd() || !rules->value.IsObject())
-				return;
-			const auto entry = rules->value.FindMember(runway.c_str());
-			if (entry == rules->value.MemberEnd() || !entry->value.IsObject())
-				return;
-			for (auto it = entry->value.MemberBegin(); it != entry->value.MemberEnd(); ++it)
-			{
-				if (it->name.GetStringLength() != 1 || !it->value.IsString())
-					continue;
-				const char wake = static_cast<char>(std::toupper(static_cast<unsigned char>(it->name.GetString()[0])));
-				if (wake != 'L' && wake != 'M' && wake != 'H' && wake != 'J')
-					continue;
-				std::string point;
-				if (Normalize(std::string(it->value.GetString(), it->value.GetStringLength()), point) &&
-					std::find(points.begin(), points.end(), point) != points.end())
-					preferences[wake] = std::move(point);
-			}
-		}
-
-		std::string Preferred(char wake) const
-		{
-			const auto found = preferences.find(static_cast<char>(std::toupper(static_cast<unsigned char>(wake))));
-			return found != preferences.end() ? found->second : std::string();
-		}
-	};
 
 	inline std::vector<std::string> SplitRemarks(const std::string& remarks)
 	{

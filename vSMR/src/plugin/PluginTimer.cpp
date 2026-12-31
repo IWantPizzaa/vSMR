@@ -14,7 +14,6 @@
 #include "integrations/DmanBridgeClient.hpp"
 #include "integrations/NeoChatClient.hpp"
 #include "integrations/PluginBridgeClient.hpp"
-#include "integrations/SmartGroundIntegration.hpp"
 #include "integrations/RampAgentBridgeClient.hpp"
 #include "integrations/VsidBridgeClient.hpp"
 #include "radar/RadarScreen.Registry.hpp"
@@ -153,8 +152,6 @@ void CSMRPlugin::OnTimerImpl(int Counter)
 	VsmrRdf::OnTimer();
 	// NeoChat autocomplete for .smr commands; survives NeoChat loading late or reloading.
 	VsmrNeoChat::RegisterCommandsIfNeeded();
-	if (VsmrSmartGroundBridge::Advance())
-		FlightDataRefreshPending.store(true, std::memory_order_release);
 
 	// Consume runway notifications after EuroScope's dialog callback has returned.
 	// Coalesce notifications and read the latest committed state for every ASR;

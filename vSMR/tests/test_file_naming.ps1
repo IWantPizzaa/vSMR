@@ -27,7 +27,7 @@ function Test-ProjectFileName([string]$Path) {
     }
 }
 
-$owned = @($files | Where-Object { $_ -cnotmatch '^(lib/|smart-ground/|vSMR/data/Licenses/)' })
+$owned = @($files | Where-Object { $_ -cnotmatch '^(lib/|vSMR/data/Licenses/)' })
 $invalid = @($owned | Where-Object { -not (Test-ProjectFileName $_) })
 if ($invalid.Count) { throw "See README.md, File naming. Invalid paths: $($invalid -join ', ')" }
 foreach ($bad in 'File Name.txt','myClass.cpp','task_runner.js','test-file.ps1','new_file.JSON',
