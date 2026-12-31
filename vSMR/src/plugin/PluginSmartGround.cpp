@@ -18,14 +18,14 @@ namespace
 bool CSMRRadar::OpenSmartGroundAircraftMenu(const std::string& callsign, POINT, RECT area)
 {
     using namespace VsmrSmartGroundList;
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") return false;
+    if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport())) return false;
     const auto snapshot = VsmrSmartGround::Service().GetListSnapshot(callsign, RouteNow());
     if (snapshot.callsign.empty()) return false;
     auto* plugin = GetPlugIn();
     const auto flight = plugin->FlightPlanSelect(callsign.c_str());
     if (!flight.IsValid()) return false;
     const auto origin = flight.GetFlightPlanData().GetOrigin();
-    const auto items = AircraftMenu(snapshot, origin && strcmp(origin, "LFPG") == 0);
+    const auto items = AircraftMenu(snapshot, origin && getActiveAirport() == origin);
     if (items.size() == 1) return false;
 
     SmartGroundRouteActions.Clear();
@@ -52,7 +52,7 @@ bool CSMRRadar::HandleSmartGroundFunction(int functionId, const char* itemString
             pending.callsign.c_str(), nullptr, EuroScopePlugIn::TAG_ITEM_FUNCTION_HANDOFF_POPUP_MENU, pt, area);
         return true;
     }
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") return true;
+    if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport())) return true;
     if (pending.action == Action::HoldingPoint) {
         plugin->SetASELAircraft(flight);
         plugin->OnFunctionCall(TAG_FUNC_HOLDING_POINT_EDIT, "", pt, area);

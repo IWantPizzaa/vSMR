@@ -199,11 +199,11 @@ void Engine::Impl::EnsureRoute(Track& track, double now)
 
 void Engine::Impl::BuildStandardRoute(Track& track, double now)
 {
-    if (!data.ready || !track.hasContext || track.context.airport != "LFPG" || !track.hasSample || now < track.routeRetryAfter) return;
+    if (!data.ready || !track.hasContext || track.context.airport != data.airport->icao || !track.hasSample || now < track.routeRetryAfter) return;
     track.routeRetryAfter = now + 10.0;
     const Context& context = track.context; const bool arrival = context.movement == "arrival";
-    if (context.movement != "departure" && !arrival) { track.routeError = "No LFPG departure or arrival intent identified"; return; }
-    if (context.configuration != "east" && context.configuration != "west") { track.routeError = "No active LFPG runway configuration identified"; return; }
+    if (context.movement != "departure" && !arrival) { track.routeError = std::string("No ") + data.airport->icao + " departure or arrival intent identified"; return; }
+    if (ConfigurationMask(context.configuration) == 3) { track.routeError = std::string("No active ") + data.airport->icao + " runway configuration identified"; return; }
     auto stand = data.locations.find(data.ResolveStand(context.standId));
     if (arrival && (stand == data.locations.end() || stand->second.kind != 1)) {
         track.routeError = context.standId.empty() ? "Arrival requires an assigned stand" :
@@ -348,11 +348,14 @@ void Engine::Impl::BuildStandardRoute(Track& track, double now)
 Engine::Engine() : impl_(new Impl()) {}
 Engine::~Engine() = default;
 Engine& Service() { static Engine engine; return engine; }
-bool Engine::Load(const std::string& directory, std::string& error)
+bool Engine::Load(const std::string& directory, std::string& error, const std::string& airport)
 {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->tracks.clear(); impl_->pairs.clear(); impl_->standardCache.clear(); impl_->lastAdvance = -Infinity;
-    try { impl_->data.Load(directory); impl_->tracks.clear(); impl_->pairs.clear(); impl_->lastAdvance = -Infinity; error.clear(); return true; }
+    impl_->standardCache.clear();
+    const Airport* const source = FindAirport(airport);
+    if (!source) { impl_->data.ready = false; error = "No Smart Ground data for " + airport; return false; }
+    impl_->tracks.clear(); impl_->pairs.clear(); impl_->lastAdvance = -Infinity;
+    try { impl_->data.Load(directory, *source); impl_->tracks.clear(); impl_->pairs.clear(); impl_->lastAdvance = -Infinity; error.clear(); return true; }
     catch (const std::exception& exception) { impl_->data.ready = false; error = exception.what(); return false; }
 }
 bool Engine::IsReady() const { std::lock_guard<std::mutex> lock(impl_->mutex); return impl_->data.ready; }
@@ -398,9 +401,10 @@ void Engine::SetContext(const std::string& callsign, const Context& input)
 bool Engine::Observe(const Sample& sample)
 {
     if (sample.callsign.empty() || !std::isfinite(sample.receivedAt) || sample.receivedAt < 0 || !std::isfinite(sample.latitude) || !std::isfinite(sample.longitude) || !std::isfinite(sample.groundSpeedKnots) || sample.groundSpeedKnots < 0 || sample.groundSpeedKnots > 100.0 || !std::isfinite(sample.reportedAgeSeconds) || sample.reportedAgeSeconds < 0 || sample.reportedAgeSeconds > 20.0) return false;
-    const Point raw = Project(sample.latitude, sample.longitude);
-    if (!sample.surfaceTarget || std::abs(raw.x) > 6500 || std::abs(raw.y) > 4000 || sample.altitudeFeet > 1200.0 || sample.altitudeFeet < -200.0) { Forget(sample.callsign); return false; }
-    std::lock_guard<std::mutex> lock(impl_->mutex); auto& track = impl_->tracks[sample.callsign];
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    const Point raw = Project(sample.latitude, sample.longitude, *impl_->data.airport);
+    if (!sample.surfaceTarget || std::abs(raw.x) > 6500 || std::abs(raw.y) > 4000 || sample.altitudeFeet > 1200.0 || sample.altitudeFeet < -200.0) { lock.unlock(); Forget(sample.callsign); return false; }
+    auto& track = impl_->tracks[sample.callsign];
     if (track.hasSample && track.sample.sessionId != sample.sessionId) { const Context context = track.context; const bool hasContext = track.hasContext; track = Track(); track.context = context; track.hasContext = hasContext; for (auto it = impl_->pairs.begin(); it != impl_->pairs.end();) { if (it->second.first == sample.callsign || it->second.second == sample.callsign) it = impl_->pairs.erase(it); else ++it; } }
     if (track.hasSample && (sample.sequence <= track.sample.sequence || sample.receivedAt <= track.sample.receivedAt)) return false;
     const double dt = track.hasSample ? sample.receivedAt - track.sample.receivedAt : 0.0, displacement = track.hasSample ? Distance(track.raw, raw) : 0.0;
@@ -700,7 +704,7 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
     const auto current = data.PointAt(display, progress);
     if (!current.valid) return result;
     result.remainingRoute.reserve(display.nodes.size() + display.stops.size());
-    result.remainingRoute.push_back(Geographic(current.p));
+    result.remainingRoute.push_back(Geographic(current.p, *data.airport));
     next = 0;
     for (std::size_t i = 0; i < display.edges.size(); ++i) {
         const bool changed = !result.recoveryProposed && i < display.controllerSegments.size() && display.controllerSegments[i];
@@ -708,7 +712,7 @@ Snapshot Engine::Impl::SnapshotFor(const std::string& callsign, const Track& tra
         while (next < display.stops.size() && display.stops[next].edgeIndex == i) {
             const auto& stop = display.stops[next];
             if (stop.distance > drawn + .00001) {
-                auto p = Geographic(data.PointAt(display, stop.distance).p);
+                auto p = Geographic(data.PointAt(display, stop.distance).p, *data.airport);
                 p.controllerSegment = changed;
                 p.beyondStop = next > 0;
                 result.remainingRoute.push_back(std::move(p));
@@ -746,8 +750,8 @@ bool Engine::CompatibleHoldingPoints(const std::string& callsign, const std::str
     const auto it = impl_->tracks.find(callsign);
     if (!impl_->data.ready || it == impl_->tracks.end() || !it->second.hasContext) return false;
     auto context = it->second.context;
-    if (context.airport != "LFPG" || context.movement != "departure" ||
-        (context.configuration != "east" && context.configuration != "west")) return false;
+    if (context.airport != impl_->data.airport->icao || context.movement != "departure" ||
+        ConfigurationMask(context.configuration) == 3) return false;
     if (!runway.empty()) context.runway = VsmrHoldingPoint::NormalizeRunway(runway);
     if (context.runway.empty()) return false;
     for (const auto& access : impl_->data.accesses) {
@@ -774,7 +778,7 @@ RoutePoint Engine::FindIntersection(double latitude, double longitude, double ma
     std::lock_guard<std::mutex> lock(impl_->mutex);
     RoutePoint result;
     if (!std::isfinite(latitude) || !std::isfinite(longitude) || !std::isfinite(maximum) || maximum <= 0) return result;
-    const Point p = Project(latitude, longitude);
+    const Point p = Project(latitude, longitude, *impl_->data.airport);
     for (std::size_t i = 0; i < impl_->data.nodes.size(); ++i) if (impl_->data.IsJunction(static_cast<int>(i))) {
         const auto& node = impl_->data.nodes[i]; const double distance = Distance(p, node.p);
         if (distance < maximum || distance == maximum && !result.nodeId.empty() && node.id < result.nodeId) {

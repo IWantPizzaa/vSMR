@@ -292,6 +292,7 @@
     <ClInclude Include="src\plugin\SmartGroundListLogic.hpp" />
     <ClInclude Include="src\plugin\SmartGroundTaxiText.hpp" />
     <ClInclude Include="src\radar\SmartGroundOverlayLogic.hpp" />
+    <ClInclude Include="src\smart_ground\SmartGroundAirports.hpp" />
     <ClInclude Include="src\smart_ground\SmartGroundEngine.hpp" />
     <ClInclude Include="src\smart_ground\SmartGroundActivation.hpp" />
     <ClInclude Include="src\smart_ground\SmartGroundInternal.hpp" />

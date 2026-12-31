@@ -6,6 +6,7 @@
 - Remove the manual route editor and accept M1 through M4 as shortcuts for MIDDLE 1 through MIDDLE 4 in Set stop and Change stop.
 - Draft taxi messages from EuroScope aliases in the aircraft menu. Stop at the assigned limit and leave sending to the controller.
 - Consume the double-click that hides a visible Smart Ground route and limit the repaint to radar views.
+- Add Smart Ground for LFLL in both runway directions. The data set of the displayed airport is loaded on demand, one airport at a time.
 
 - Integrate Smart Ground for LFPG, including progressive taxi stops, holding points and route monitoring.
 - Group aircraft actions with Assume / Handoff on callsign right-click. Show only the actions available for that aircraft.

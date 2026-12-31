@@ -77,7 +77,7 @@ namespace
 		edit.runway = RunwayKey(runway ? runway : "");
 		const auto remarks = data.GetRemarks();
 		edit.value = VsmrHoldingPoint::Resolve(callsign, remarks ? remarks : "");
-		edit.smartGround = edit.airport == "LFPG" && VsmrSmartGroundBridge::IsEnabled();
+		edit.smartGround = VsmrSmartGroundBridge::IsActive(edit.airport) && VsmrSmartGroundBridge::IsEnabled();
 		if (edit.smartGround)
 		{
 			// Follow the same departure-runway precedence as the route planner.

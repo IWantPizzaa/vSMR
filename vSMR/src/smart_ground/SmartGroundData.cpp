@@ -210,18 +210,20 @@ std::string Data::ResolveStand(const std::string& id) const
     return found == standAliases.end() ? std::string() : found->second;
 }
 
-void Data::Load(const std::string& directory)
+void Data::Load(const std::string& directory, const Airport& source)
 {
     *this = Data();
+    airport = &source;
+    const std::string files = source.files;
     const auto path = std::filesystem::u8path(directory);
-    const auto operations = Read(path, "lfpg_operations.json"), corridors = Read(path, "lfpg_corridors.json"), aircraft = Read(path, "lfpg_aircraft_restrictions.json");
+    const auto operations = Read(path, (files + "_operations.json").c_str()), corridors = Read(path, (files + "_corridors.json").c_str()), aircraft = Read(path, (files + "_aircraft_restrictions.json").c_str());
     const auto digest = GraphDigest(operations, corridors, aircraft);
-    const auto graph = Read(path, "lfpg.json", digest);
+    const auto graph = Read(path, (files + ".json").c_str(), digest);
     // Standalone, unversioned graphs have no manifest contract. A packaged
     // cycle must always pin all three rule sets to the same LFPG graph.
     if (graph.HasMember("metadata")) {
         const auto& meta = graph["metadata"];
-        if (Text(meta, "airport") != "LFPG" || Number(meta, "schemaVersion") != 1)
+        if (Text(meta, "airport") != source.icao || Number(meta, "schemaVersion") != 1)
             throw std::runtime_error("Invalid Smart Ground graph metadata");
         if (digest.empty()) throw std::runtime_error("Missing Smart Ground dataSha256");
         for (const auto* manifest : { &operations, &corridors, &aircraft })
@@ -243,7 +245,7 @@ void Data::Load(const std::string& directory)
         } catch (const std::runtime_error&) { continue; } // Optional user catalogue.
         if (!aircraftDimensions.empty()) break;
     }
-    for (const auto* document : { &operations, &corridors, &aircraft }) if (Text(*document, "airport") != "LFPG") throw std::runtime_error("Smart Ground airport manifest mismatch");
+    for (const auto* document : { &operations, &corridors, &aircraft }) if (Text(*document, "airport") != airport->icao) throw std::runtime_error("Smart Ground airport manifest mismatch");
     for (const auto& value : Array(graph, "nodes").GetArray()) {
         Node node; node.id = Text(value, "id"); node.p = { Number(value, "x"), Number(value, "y") }; node.latitude = Number(value, "lat"); node.longitude = Number(value, "lon");
         if (node.id.empty() || nodeById.count(node.id) || !std::isfinite(node.p.x) || !std::isfinite(node.p.y)) throw std::runtime_error("Invalid Smart Ground node");
@@ -289,6 +291,8 @@ void Data::Load(const std::string& directory)
             if (role == "main") edges[e].mainAxes |= std::uint64_t(1) << index;
             if (role == "connector") edges[e].connector = true;
             if (role == "apron") edges[e].apron = true;
+            // Above 1, the axis is only chosen when it saves that much distance.
+            edges[e].weight = (std::max)(edges[e].weight, Number(value, "weight", 1.0));
         }
     }
     for (const auto& value : Array(corridors, "zones").GetArray()) {
@@ -364,7 +368,7 @@ void Data::Load(const std::string& directory)
     for (const auto& value : Array(operations, "runwayAccess").GetArray()) {
         Access access; access.locationId = Text(value, "locationId"); access.runway = Text(value, "runway"); access.role = Text(value, "role"); access.ppr = Boolean(value, "pprRequired");
         const auto location = locations.find(access.locationId); if (location == locations.end()) throw std::runtime_error("Unknown Smart Ground runway access"); access.node = location->second.node;
-        access.configuration = access.runway.rfind("08", 0) == 0 || access.runway.rfind("09", 0) == 0 ? 1 : 2; accesses.push_back(std::move(access));
+        access.configuration = ConfigurationMask(airport->ConfigurationOf(access.runway)); accesses.push_back(std::move(access));
     }
     for (const auto& value : Array(corridors, "flowPolicies").GetArray()) {
         Policy policy; policy.id = Text(value, "id"); policy.configuration = ConfigurationMask(Text(value, "configuration", "both")); policy.movement = MovementMask(Text(value, "movement")); policy.priority = static_cast<int>(Number(value, "priority"));

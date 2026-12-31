@@ -182,7 +182,7 @@ Path Data::Search(int from, int to, const Context& context, const std::string& o
             // Prefer R for the eastbound trunk, retaining T for final access.
             // In the opposite configuration converge on a main axis early
             // instead of using successive apron connectors for long transits.
-            double preference = 0.0;
+            double preference = edge.length * (edge.weight - 1.0);
             // Prefer joining R via RP11 from E over following P to RP15.
             // Keep the apron path available when restrictions block the trunk.
             if (towards26R && (edge.name == "T" || edge.name == "P") &&

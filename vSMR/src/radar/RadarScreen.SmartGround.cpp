@@ -118,7 +118,7 @@ void CSMRRadar::BeginSmartGroundGesture(int objectType, const char* objectId, PO
     SmartGroundGesture = {};
     SmartGroundStopClick = {};
     VsmrSmartGroundOverlay::HandleIdentity handle;
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" ||
+    if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport()) ||
         (button != BUTTON_LEFT && button != BUTTON_RIGHT) ||
         !VsmrSmartGroundOverlay::DecodeHandle(objectId, handle) || !SmartGroundOwnsPoint(handle.viewportId, point)) return;
     const auto selected = SelectedSmartGroundCallsign(*this, GetCurrentRadarScene());
@@ -213,7 +213,7 @@ void CSMRRadar::RenderSmartGroundRouteProjected(
     const std::function<POINT(const CPosition&)>& project,
     const std::function<CPosition(POINT)>& unproject)
 {
-    if (!VsmrSmartGroundBridge::IsEnabled() || !project || !unproject || getActiveAirport() != "LFPG") {
+    if (!VsmrSmartGroundBridge::IsEnabled() || !project || !unproject || !VsmrSmartGroundBridge::IsActive(getActiveAirport())) {
         if (!SmartGroundViewAreas.empty() || !SmartGroundSelection.callsign.empty() || SmartGroundDragging)
             ResetSmartGroundInteraction();
         return;
@@ -320,7 +320,7 @@ bool CSMRRadar::HandleSmartGroundMove(int objectType, const char* objectId, POIN
     if (SmartGroundGesture.right || SmartGroundGesture.cancelled) return true;
     if (!SmartGroundGesture.moving && std::abs(point.x - SmartGroundGestureStart.x) <= 3 &&
         std::abs(point.y - SmartGroundGestureStart.y) <= 3) return true;
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG") { ClearSmartGroundDrag(); return true; }
+    if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport())) { ClearSmartGroundDrag(); return true; }
     VsmrSmartGroundOverlay::HandleIdentity handle;
     if (!VsmrSmartGroundOverlay::DecodeHandle(objectId, handle)) { ClearSmartGroundDrag(); return true; }
     const auto selected = SelectedSmartGroundCallsign(*this, GetCurrentRadarScene());
@@ -377,7 +377,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
 {
     if (objectType == VsmrSmartGroundOverlay::OffTrackAlertObjectType)
     {
-        if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" || objectId == nullptr || *objectId == '\0') return true;
+        if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport()) || objectId == nullptr || *objectId == '\0') return true;
         const auto snapshot = VsmrSmartGround::Service().GetSnapshot(objectId, SmartGroundNow());
         if (!snapshot.offTrackAlert || snapshot.stopOverrun) return true;
         OpenSmartGroundAircraftMenu(objectId, point, area);
@@ -386,7 +386,7 @@ bool CSMRRadar::HandleSmartGroundClick(int objectType, const char* objectId, POI
     using namespace VsmrSmartGroundOverlay;
     if (!IsControl(objectType)) return false;
     HandleIdentity handle;
-    if (!VsmrSmartGroundBridge::IsEnabled() || getActiveAirport() != "LFPG" ||
+    if (!VsmrSmartGroundBridge::IsEnabled() || !VsmrSmartGroundBridge::IsActive(getActiveAirport()) ||
         !DecodeHandle(objectId, handle) || !SmartGroundOwnsPoint(handle.viewportId, point) ||
         SmartGroundGesture.moving || (button != BUTTON_RIGHT && button != BUTTON_LEFT) ||
         (button == BUTTON_RIGHT) != SmartGroundGesture.right) return true;

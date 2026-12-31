@@ -25,7 +25,7 @@ void Data::AddStop(const std::string& name, Point label, Point position, int nod
         const double distance = Distance(position, location) + (edge.name == name ? 0.0 : 6.0);
         if (distance > nearest || (distance == nearest && best.edge >= 0 && best.edge < i)) continue;
         nearest = distance;
-        best = { i, fraction, Geographic(location), label };
+        best = { i, fraction, Geographic(location, *airport), label };
     }
     if (best.edge < 0) return;
     best.point.nodeId = name;
@@ -41,11 +41,12 @@ std::string Engine::NearestStop(double latitude, double longitude, double radius
     if (!std::isfinite(radius) || radius <= 0 || !std::isfinite(latitude) || !std::isfinite(longitude)) return {};
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->data.ready) return {};
-    const Point click = Project(latitude, longitude);
+    const Airport& airport = *impl_->data.airport;
+    const Point click = Project(latitude, longitude, airport);
     std::string result;
     for (const auto& stop : impl_->data.stops) {
         const double distance = (std::min)(Distance(click, stop.label),
-            Distance(click, Project(stop.point.latitude, stop.point.longitude)));
+            Distance(click, Project(stop.point.latitude, stop.point.longitude, airport)));
         if (distance < radius) { radius = distance; result = stop.point.nodeId; }
     }
     return result;

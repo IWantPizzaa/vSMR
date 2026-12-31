@@ -2,6 +2,7 @@
 #include "integrations/SmartGroundIntegration.hpp"
 #include "aircraft/HoldingPointIdentifiers.hpp"
 #include "aircraft/HoldingPoint.hpp"
+#include "smart_ground/SmartGroundAirports.hpp"
 #include "smart_ground/SmartGroundEngine.hpp"
 #include "smart_ground/SmartGroundActivation.hpp"
 #include "bootstrap/RuntimeContext.hpp"
@@ -28,22 +29,27 @@ namespace
     std::unordered_map<std::string, SourceState> Sources;
     std::uint64_t NextGeneration = 1;
     VsmrSmartGround::Activation Activation;
-    bool Attempted = false;
+    // The engine holds one airport. Another screen takes it over only once
+    // no screen shows the active airport any more, so two screens never fight.
+    constexpr double TakeoverSeconds = 10.0;
+    const VsmrSmartGround::Airport* Active = nullptr;
+    double ActiveSeen = 0.0;
     bool Ready = false;
     double Now() { return static_cast<double>(::GetTickCount64()) / 1000.0; }
     using VsmrHoldingPoint::NormalizeRunway;
     VsmrSmartGround::OperatingConditions Conditions;
     std::string LoadError;
-    std::string Configuration(const VsmrScene::RadarScene& scene)
+    std::string Configuration(const VsmrScene::RadarScene& scene, const VsmrSmartGround::Airport& airport)
     {
-        bool east = false, west = false;
+        bool first = false, second = false;
         for (const auto& item : scene.airport.runwayStatuses) {
             if (item.second == CRimcas::CLSD) continue;
-            const auto runway = NormalizeRunway(item.first);
-            east = east || runway.rfind("08", 0) == 0 || runway.rfind("09", 0) == 0;
-            west = west || runway.rfind("26", 0) == 0 || runway.rfind("27", 0) == 0;
+            const auto direction = airport.ConfigurationOf(NormalizeRunway(item.first));
+            first = first || direction == airport.configurations[0];
+            second = second || direction == airport.configurations[1];
         }
-        if (east != west) return east ? "east" : "west";
+        if (first != second) return airport.configurations[first ? 0 : 1];
+        if (airport.icao != std::string("LFPG")) return {};
         const auto provider = VsmrVsid::GetInterfaceState("LFPG");
         if (provider.paris && provider.paris->pg == VsmrParis::Flow::East) return "east";
         if (provider.paris && provider.paris->pg == VsmrParis::Flow::West) return "west";
@@ -59,22 +65,39 @@ bool VsmrSmartGroundBridge::IsEnabled()
 void VsmrSmartGroundBridge::SetEnabled(bool enabled)
 {
     if (!Activation.SetEnabled(enabled)) return;
-    if (enabled) Initialize();
-    else Shutdown();
+    if (!enabled) Shutdown();
 }
 
-void VsmrSmartGroundBridge::Initialize()
+bool VsmrSmartGroundBridge::Supports(const std::string& airport)
 {
-    if (!IsEnabled()) return;
+    return VsmrSmartGround::FindAirport(airport) != nullptr;
+}
+
+bool VsmrSmartGroundBridge::IsActive(const std::string& airport)
+{
     std::lock_guard<std::mutex> lock(StateMutex);
-    if (Attempted) return;
-    Attempted = true;
+    return Ready && Active != nullptr && airport == Active->icao;
+}
+
+namespace
+{
+// Loads the airport of the scene on first use. False while another one is on screen.
+bool Activate(const VsmrSmartGround::Airport& airport)
+{
+    std::lock_guard<std::mutex> lock(StateMutex);
+    const double now = Now();
+    if (Active == &airport) { ActiveSeen = now; return Ready; }
+    if (Active != nullptr && now - ActiveSeen < TakeoverSeconds) return false;
+    Active = &airport; ActiveSeen = now;
+    Sources.clear();
     auto root = VsmrRuntimeContext::IsConfigured() ? VsmrRuntimeContext::DataRoot()
         : std::filesystem::u8path(Logger::DLL_PATH) / "vSMR_Data";
     std::string error;
-    Ready = VsmrSmartGround::Service().Load((root / "SmartGround").u8string(), error);
+    Ready = VsmrSmartGround::Service().Load((root / "SmartGround").u8string(), error, airport.icao);
     LoadError = error;
     if (!Ready) Logger::info("Smart Ground unavailable: " + error);
+    return Ready;
+}
 }
 
 std::string VsmrSmartGroundBridge::Status()
@@ -106,9 +129,10 @@ bool VsmrSmartGroundBridge::SetConditions(VsmrSmartGround::ConditionCommand comm
 
 void VsmrSmartGroundBridge::Observe(EuroScopePlugIn::CRadarTarget target, bool onlyIfMissing)
 {
-    if (!IsEnabled()) return;
-    Initialize();
-    if (!Ready || !target.IsValid()) return;
+    if (!IsEnabled() || !target.IsValid()) return;
+    const VsmrSmartGround::Airport* airport = nullptr;
+    { std::lock_guard<std::mutex> lock(StateMutex); if (Ready) airport = Active; }
+    if (airport == nullptr) return;
     const auto position = target.GetPosition();
     const char* raw = target.GetCallsign();
     if (!position.IsValid() || raw == nullptr || *raw == '\0') return;
@@ -121,8 +145,7 @@ void VsmrSmartGroundBridge::Observe(EuroScopePlugIn::CRadarTarget target, bool o
     const double speed = static_cast<double>(position.GetReportedGS() == 0 ? target.GetGS() : position.GetReportedGS());
     const double altitude = static_cast<double>(position.GetPressureAltitude());
     const bool surface = std::isfinite(geo.m_Latitude) && std::isfinite(geo.m_Longitude)
-        && geo.m_Latitude >= 48.965 && geo.m_Latitude <= 49.06 && geo.m_Longitude >= 2.43 && geo.m_Longitude <= 2.70
-        && altitude >= 100.0 && altitude <= 950.0 && speed >= 0.0 && speed <= 80.0;
+        && airport->Contains(geo.m_Latitude, geo.m_Longitude, altitude) && speed >= 0.0 && speed <= 80.0;
     if (!surface) { Forget(callsign); return; }
     const double now = Now();
     VsmrSmartGround::Sample sample;
@@ -190,9 +213,9 @@ bool VsmrSmartGroundBridge::Advance()
 void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
 {
     for (auto& target : scene.targets) target.smartGround = {};
-    if (!IsEnabled() || scene.airport.icao != "LFPG") return;
-    Initialize(); if (!Ready) return;
-    const std::string configuration = Configuration(scene);
+    const auto* const airport = VsmrSmartGround::FindAirport(scene.airport.icao);
+    if (!IsEnabled() || airport == nullptr || !Activate(*airport)) return;
+    const std::string configuration = Configuration(scene, *airport);
     std::vector<std::string> arrivals, departures;
     for (const auto& runway : scene.airport.runwayStatuses) {
         const auto id = NormalizeRunway(runway.first);
@@ -207,18 +230,18 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
     for (const auto& target : scene.targets) {
         if (observed.count(target.normalizedCallsign) == 0) continue;
         VsmrSmartGround::Context context;
-        context.airport = "LFPG"; context.configuration = configuration;
+        context.airport = airport->icao; context.configuration = configuration;
         // Presentation roles require correlation. Replay flight plans can still
         // identify an arrival while uncorrelated: never infer a departure from it.
-        context.movement = ToUpperAsciiCopy(target.origin) == "LFPG" ? "departure"
-            : ToUpperAsciiCopy(target.destination) == "LFPG" ? "arrival" : "unknown";
+        context.movement = ToUpperAsciiCopy(target.origin) == airport->icao ? "departure"
+            : ToUpperAsciiCopy(target.destination) == airport->icao ? "arrival" : "unknown";
         context.profile = { ToUpperAsciiCopy(target.aircraftType), target.style.wingspanMeters, target.style.lengthMeters };
         VsmrRampAgent::AircraftData ramp;
         if (VsmrRampAgent::TryGetAircraftData(target.callsign, ramp)) context.standId = ToUpperAsciiCopy(TrimAsciiWhitespaceCopy(ramp.stand));
         context.runway = NormalizeRunway(context.movement == "arrival" ? target.arrivalRunway : target.departureRunway);
         VsmrVsid::AircraftData vsid;
         if (context.movement == "departure" && VsmrVsid::TryGetAircraftData(target.callsign, vsid) && !NormalizeRunway(vsid.runway).empty()) context.runway = NormalizeRunway(vsid.runway);
-        if (context.configuration.empty() && !context.runway.empty()) context.configuration = context.runway.rfind("08", 0) == 0 || context.runway.rfind("09", 0) == 0 ? "east" : "west";
+        if (context.configuration.empty()) context.configuration = airport->ConfigurationOf(context.runway);
         if (context.movement == "departure") {
             context.holdingPointId = target.holdingPoint;
             context.preferredHoldingPointId = VsmrHoldingPoint::SmartGroundPreference(context.airport, context.runway, target.wakeCategory);
@@ -259,6 +282,6 @@ void VsmrSmartGroundBridge::UpdateScene(VsmrScene::RadarScene& scene)
 void VsmrSmartGroundBridge::Shutdown()
 {
     Activation.SetEnabled(false);
-    { std::lock_guard<std::mutex> lock(StateMutex); Sources.clear(); Ready = false; Attempted = false; Conditions = {}; LoadError.clear(); }
+    { std::lock_guard<std::mutex> lock(StateMutex); Sources.clear(); Ready = false; Active = nullptr; Conditions = {}; LoadError.clear(); }
     VsmrSmartGround::Service().Clear();
 }
